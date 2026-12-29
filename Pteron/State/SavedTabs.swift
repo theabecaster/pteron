@@ -205,10 +205,13 @@ final class SavedTabs {
                            title: WindowTitle.of(current.window, server: current.server), canvas: .zero, reach: 0,
                            look: .init(font: name, size: app.prefs.fontSize), date: front.lastCurrent ?? Date(), panes: [])
         var cores: [GhosttyCore] = []
-        if let places = appWindow.panePlaces, places.tab == sel, places.panes.contains(where: { $0.block == active }) {
-            let hosts = places.panes.compactMap { p in host(p.block, in: sel).map { (p, $0) } }.filter { $0.1.hasScreen }
-            if hosts.count == places.panes.count {
-                (tab.canvas, tab.reach) = (places.canvas, places.reach)
+        if let area = appWindow.paneArea,
+           let places = area.places(of: current.window, active: active, zoomed: PhoneState.shared.zoomed.contains(sel.windowID),
+                                    fontSize: app.prefs.fontSize),
+           places.contains(where: { $0.block == active }) {
+            let hosts = places.compactMap { p in host(p.block, in: sel).map { (p, $0) } }.filter { $0.1.hasScreen }
+            if hosts.count == places.count {
+                (tab.canvas, tab.reach) = (area.canvas, area.reach)
                 tab.panes = hosts.map { .init(block: $0.0.block, rect: $0.0.rect, text: "", cols: 0, rows: 0) }
                 cores = hosts.map { $0.1.term.core }
             }

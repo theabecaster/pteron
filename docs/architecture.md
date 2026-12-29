@@ -903,8 +903,9 @@ disk, until the computer answers.
   without a file, and no request changes.
 - **Layout** (`SavedTabLayout`). In the area and with the font the text was saved with, every pane is
   where it was, at its grid: the swap moves nothing. Otherwise the active pane alone fills the area
-  and its text reflows. `WindowScreen` writes where the panes stand with the keyboard down
-  (`WindowModel.panePlaces`). A tab with a floating window on screen is always the second case.
+  and its text reflows. `WindowScreen` writes only the area it measured
+  (`WindowModel.paneArea`); where the panes stand in it with the keyboard down is worked out as the text
+  is taken (`PaneArea.places`), so drawing a tab costs nothing for it. A tab with a floating window on screen is always the second case.
 - **The line** (`OfflineBar`) has the offline screen's title and one button: what helps where trying
   again can't (`OfflineAction.instead`), else Try Again. "Last seen 5 min ago" counts from when the
   pane was last current (`TerminalHost.lastCurrent`).

@@ -212,7 +212,7 @@ struct WindowScreen: View {
                                         blocks: window.map { visiblePanes($0, p) } ?? [],
                                         covered: window.map { coveredPanes($0, p) } ?? []),
                   initial: true) { _, panes in appWindow.shownPanes = panes }
-        .onChange(of: window.flatMap { places($0, p) }, initial: true) { _, places in appWindow.panePlaces = places }
+        .onChange(of: paneArea, initial: true) { _, area in appWindow.paneArea = area }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
         // The server's view put the raised float in front: its order holds from here.
@@ -370,9 +370,7 @@ struct WindowScreen: View {
     /// Splits as the Mac lays them out would show, zoom aside. Wide (unfolded), always; folded, only
     /// while every pane keeps a legible grid.
     private func splitsFit(_ w: WindowInfo) -> Bool {
-        guard let layout = w.layout, w.pageBlockIDs.count > 1 else { return false }
-        guard !w.isZoomed else { return false }
-        return SplitGeometry.legible(layout.leaves.map(\.rect), canvas: legibleCanvas, fontSize: prefs.fontSize)
+        w.splitsFit(legibleCanvas, fontSize: prefs.fontSize)
     }
 
     /// The keyboard-down canvas inside the bottom safe area, as main measured it: what the
@@ -444,23 +442,9 @@ struct WindowScreen: View {
                                       mediumAllowed: vSize != .compact && !w.tiledPageIDs.isEmpty))
     }
 
-    /// How they stand with the keyboard down; nil under floating windows, whose places the saved text of
-    /// a tab doesn't take over.
-    private func places(_ w: WindowInfo, _ p: TabPresentation?) -> PanePlaces? {
-        guard p == nil, canvasSize != .zero, let active = activeBlock(w) else { return nil }
-        let tab = Selection(serverID: server.id, sessionID: sessionID, windowID: windowID)
-        guard useSplits(w), let layout = w.layout else {
-            return PanePlaces(tab: tab, canvas: canvasSize, reach: restReach, panes: [.init(block: active, rect: nil)])
-        }
-        // As `canvas` draws them, on a bent fold too.
-        let pad = PaneLayout.splitPadding
-        let book = canvasMaxX.flatMap {
-            BookSplit.decide(leaves: layout.leaves.map(\.rect), splits: layout.splits, areaWidth: canvasSize.width - pad * 2,
-                             areaMinX: $0 - canvasSize.width + pad - rootOrigin.x,
-                             crease: bookCrease, canvas: legibleCanvas, fontSize: prefs.fontSize)
-        }
-        return PanePlaces(tab: tab, canvas: canvasSize, reach: restReach,
-                          panes: layout.leaves.map { .init(block: $0.id, rect: book?.rect($0.rect) ?? $0.rect) })
+    /// What a saved text of the tab needs to know of where its panes stand.
+    private var paneArea: PaneArea {
+        PaneArea(canvas: canvasSize, reach: restReach, minX: canvasMaxX.map { $0 - canvasSize.width - rootOrigin.x }, crease: bookCrease)
     }
 
     private func activeBlock(_ w: WindowInfo) -> String? { ActivePane.of(w, phone: model.focusedPane[w.id]) }

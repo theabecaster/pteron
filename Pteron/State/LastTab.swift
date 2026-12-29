@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import RexKit
 
 /// A tab as it was last seen, to read while its computer doesn't answer: the text of the panes that
 /// showed, where they stood, and since when that text is not the newest (docs/architecture.md, Last tab).
@@ -36,18 +37,29 @@ struct SavedTab: Codable, Equatable, Sendable {
     var panes: [Pane]
 }
 
-/// How the panes of the tab on screen stand with the keyboard down. Written by `WindowScreen`.
-struct PanePlaces: Equatable {
-    struct Pane: Equatable {
-        var block: String
-        /// As `SavedTab.Pane.rect`.
-        var rect: CGRect?
-    }
-
-    var tab: Selection
+/// The panes' area as it is on screen with the keyboard down: only what `WindowScreen` measured, which is
+/// all it writes as it draws. Where the panes stand in it is worked out when a tab's text is taken.
+struct PaneArea: Equatable {
     var canvas: CGSize
+    /// How far `canvas` runs past the safe area.
     var reach: CGFloat
-    var panes: [Pane]
+    /// Where it starts, in the root's coordinates, as `crease` is.
+    var minX: CGFloat?
+    var crease: CGRect?
+
+    /// The panes of `w` with their normalized places, as `WindowScreen` draws them, on a bent fold too: a
+    /// pane alone has none. Nil under floating windows, whose places a saved tab doesn't take over.
+    func places(of w: WindowInfo, active: String, zoomed: Bool, fontSize: Double) -> [(block: String, rect: CGRect?)]? {
+        guard w.visibleFloating.isEmpty, canvas != .zero else { return nil }
+        let legible = PaneBottom.inside(canvas, restReach: reach)
+        guard !zoomed, w.splitsFit(legible, fontSize: fontSize), let layout = w.layout else { return [(active, nil)] }
+        let pad = PaneLayout.splitPadding, leaves = layout.leaves
+        let book = minX.flatMap {
+            BookSplit.decide(leaves: leaves.map(\.rect), splits: layout.splits, areaWidth: canvas.width - pad * 2, areaMinX: $0 + pad,
+                             crease: crease, canvas: legible, fontSize: fontSize)
+        }
+        return leaves.map { ($0.id, book?.rect($0.rect) ?? $0.rect) }
+    }
 }
 
 /// A tab's text still in the terminals that hold it. They are named on the main thread; `read` is for

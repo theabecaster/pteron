@@ -341,6 +341,31 @@ final class SavedTabTests: XCTestCase {
 
     // MARK: Where the panes go
 
+    /// Two panes side by side, "a" active, as the screen would draw them.
+    func testThePlacesTakenAreTheOnesDrawn() throws {
+        func leaf(_ id: String, _ rect: CGRect) -> JSONObject { ["block_id": id, "rect": [rect.minX, rect.minY, rect.width, rect.height]] }
+        let split: JSONObject = ["split_id": "s", "direction": "horizontal", "ratio": 0.5, "before": leaf("a", left), "after": leaf("b", right)]
+        let layout: JSONObject = ["rect": [0, 0, 1, 1], "split": split]
+        func block(_ id: String) -> JSONObject { ["block_id": id, "creator_name": "com.superlogical.terminal"] }
+        let tiled: JSONObject = ["layer_id": "l", "kind": "tiled", "layout": layout, "blocks": [block("a"), block("b")]]
+        let w = WindowInfo(["window_id": "w", "label": "w", "focused_block_id": "a", "layers": [tiled]])
+        func rects(_ area: PaneArea, zoomed: Bool = false) -> [String: CGRect?]? {
+            area.places(of: w, active: "a", zoomed: zoomed, fontSize: 12).map { Dictionary(uniqueKeysWithValues: $0.map { ($0.block, $0.rect) }) }
+        }
+        let wide = PaneArea(canvas: CGSize(width: 900, height: 600), reach: 0, minX: 0, crease: nil)
+        XCTAssertEqual(rects(wide), ["a": left, "b": right])
+        XCTAssertEqual(rects(wide, zoomed: true), ["a": nil])
+        var narrow = wide
+        narrow.canvas.width = 390
+        XCTAssertEqual(rects(narrow), ["a": nil], "one pane at a time")
+        XCTAssertNil(rects(PaneArea(canvas: .zero, reach: 0)), "not measured yet")
+        // Partly folded, the divider is on the crease.
+        var bent = wide
+        bent.crease = CGRect(x: 470, y: 0, width: 20, height: 600)
+        let a = try XCTUnwrap(rects(bent)?["a"] ?? nil)
+        XCTAssertGreaterThan(a.width, left.width)
+    }
+
     private let sel = Selection(serverID: UUID(), sessionID: "s", windowID: "w")
     private let left = CGRect(x: 0, y: 0, width: 0.5, height: 1), right = CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
 

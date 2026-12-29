@@ -200,8 +200,8 @@ final class WindowModel {
         }
     }
     @ObservationIgnored private(set) lazy var savedTabs = SavedTabs(appWindow: self)
-    /// How the panes of the tab on screen stand. Written by `WindowScreen`, read as they are saved.
-    @ObservationIgnored var panePlaces: PanePlaces?
+    /// The area the panes of the tab on screen have. Written by `WindowScreen`, read as they are saved.
+    @ObservationIgnored var paneArea: PaneArea?
 
     // MARK: The tab on screen
 
