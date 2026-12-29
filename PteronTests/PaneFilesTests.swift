@@ -251,7 +251,7 @@ final class PaneFilesTests: XCTestCase {
         defer { rig.stop(); wake(); Notice.shared.dismiss() }
         var current: (@MainActor () -> Void)?
         files.whenCurrent = { current = $0 }
-        files.underSaved = { true }
+        files.isBehind = { true }
         files.send([stagedFile()])
         XCTAssertNil(Notice.shared.message)
         current?()
@@ -259,9 +259,13 @@ final class PaneFilesTests: XCTestCase {
         XCTAssertTrue(said)
         XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
         XCTAssertEqual(rig.fake.count(Self.upload), 0)
-        // The same files go once the saved text has gone.
-        files.underSaved = { false }
+        // The same files wait for the pane again, and go once the saved text has gone.
+        files.isBehind = { false }
+        current = nil
         Notice.shared.runAction()
+        XCTAssertNotNil(current, "a new send, which waits")
+        XCTAssertEqual(rig.fake.count(Self.upload), 0)
+        current?()
         let went = await eventually { rig.fake.count(Self.upload) == 1 }
         XCTAssertTrue(went)
         files.cancel()

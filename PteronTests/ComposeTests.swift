@@ -325,6 +325,29 @@ struct ComposeTests {
         #expect(spy.sent.count == 1)
     }
 
+    /// A folder's upload ends while a message is being saved: its paths would be part of the command.
+    @Test func aFoldersPathsAreNotTypedBeforeAMessageThatIsBeingSaved() async throws {
+        let (host, writes, model) = try fileHost(program: "zsh")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        let files = try #require(host.files), server = files.server, spy = Spy()
+        server.capabilities.record(method: FileMethod.listDir.full, host: nil, .present, serial: server.capabilities.serial)
+        host.term.engineDelegate = spy
+        let disk = Disk(), slots = ComposeSlots(keptIn: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        slots.secure = { await disk.write() }
+        host.composeSlot = slots.slot(for: .init(server: UUID(), session: "s", block: "b"))
+        writes.slots = slots
+        type(host, "message")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        files.insertSent(["/tmp/a"], done: "Sent a")
+        #expect(spy.sent.isEmpty)
+        #expect(Notice.shared.message == "Sent a." && Notice.shared.actionTitle == "Copy Path")
+        disk.end()
+        #expect(await eventually { writes.all.count == 1 })
+        files.insertSent(["/tmp/a"], done: "Sent a")
+        #expect(spy.sent == [b("/tmp/a ")], "typed as ever once the message went")
+    }
+
     /// What can happen to a pane between the tap and the write.
     enum Since: CaseIterable { case fenceDown, fenceUp, reconnected, stopped, partArrived, otherProgram, locked, board, offScreen }
 

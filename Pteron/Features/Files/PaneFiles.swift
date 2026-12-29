@@ -94,8 +94,11 @@ final class PaneFiles {
     private var closes = 0
     /// Runs its argument once the pane's stream has caught up: at once when it is current.
     var whenCurrent: ((@escaping @MainActor () -> Void) -> Void)?
-    /// The tab's saved text lies over the pane (`TerminalHost.underSaved`): nothing is sent to it.
-    var underSaved: () -> Bool = { false } { didSet { sender.underSaved = underSaved } }
+    /// The tab's saved text lies over the pane (`TerminalHost.underSaved`), or its stream catches up, also
+    /// under an early picture: nothing is sent to it.
+    var isBehind: () -> Bool = { false } { didSet { sender.isBehind = isBehind } }
+    /// Compose's message is being saved (`GhosttyTerminalView.saving`): nothing may be typed before it.
+    var isSaving: () -> Bool = { false }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -140,6 +143,7 @@ final class PaneFiles {
         lister = DirLister(control: server.control, sessionID: sessionID, blockID: blockID)
         sender.target = { [weak self] in self?.target ?? "this computer" }
         sender.computer = { [weak self] in self?.machineName ?? "this computer" }
+        sender.sendAgain = { [weak self] files in self?.sendAsFiles(files) }
         picker.onPicked = { [weak self] files in self?.send(files) }
         picker.onPickedInPlace = { [weak self] urls in
             guard let self else { return Outgoing.release(urls) }
@@ -532,7 +536,7 @@ final class PaneFiles {
         // The user picked files, not a place on the screen: they go once the pane is current.
         let go: @MainActor () -> Void = { [weak self] in
             guard let self else { return Outgoing.release(items) }
-            guard !self.underSaved() else {
+            guard !self.isBehind() else {
                 return self.sayNotSent(items) { [weak self] items in
                     if let self { self.sendTree(items) } else { Outgoing.release(items) }
                 }
@@ -546,8 +550,8 @@ final class PaneFiles {
     }
 
     /// Writes the paths that just landed into the pane, by `PathInsert`'s rules for the program
-    /// there now. Where it takes no path (an ssh in front, a Windows computer), the notice says
-    /// where they are and offers to copy them.
+    /// there now. Where it takes no path (an ssh in front, a Windows computer), or while a message is
+    /// being saved, the notice says where they are and offers to copy them.
     func insertSent(_ paths: [String], done: String) {
         let decision = insertDecision
         let texts = paths.compactMap { p -> String? in
@@ -555,7 +559,7 @@ final class PaneFiles {
             return nil
         }
         let copy = Notice.Action(title: "Copy Path") { UIPasteboard.general.string = paths.joined(separator: " ") }
-        guard decision.offered, texts.count == paths.count else {
+        guard decision.offered, texts.count == paths.count, !isSaving() else {
             return Notice.shared.show(done + ".", style: .neutral, action: copy)
         }
         let text = texts.joined()

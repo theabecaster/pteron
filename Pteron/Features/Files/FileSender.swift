@@ -17,9 +17,12 @@ final class FileSender {
     var target: () -> String = { "this computer" }
     /// The pane's computer by name, for what Rex there can't do.
     var computer: () -> String = { "this computer" }
-    /// The tab's saved text lies over the pane (`TerminalHost.underSaved`). Asked as an upload starts,
-    /// and before the computer is told that the last file is whole, which makes it type the paths.
-    var underSaved: () -> Bool = { false }
+    /// The pane shows no current screen (`PaneFiles.isBehind`). Asked as an upload starts, and before
+    /// the computer is told that the last file is whole, which makes it type the paths.
+    var isBehind: () -> Bool = { false }
+    /// Sends the files of a Try Again as a new send of the pane's, which waits for its screen. Nil:
+    /// they go at once.
+    var sendAgain: (([StagedFile]) -> Void)?
     private let notice: Notice
     private var uploader: FileUploader?
     /// The tree send under way (its block may still be being made).
@@ -210,17 +213,18 @@ final class FileSender {
 
     /// Why nothing may be typed into the pane now, for a notice; nil while it may.
     private func refusal(_ owner: Owner?) -> String? {
-        underSaved() ? Messages.stillReconnecting : owner?.refusal()
+        isBehind() ? Messages.stillReconnecting : owner?.refusal()
     }
 
-    /// The pane's saved text shows: the files stay for Try Again.
+    /// The pane shows no current screen: the files stay for Try Again.
     private func notSent(_ files: [StagedFile], over view: UIView?) {
         notice.show(PaneFiles.notSentText(files.map(\.name)), style: .neutral, action: tryAgain(files, over: view))
     }
 
     private func tryAgain(_ files: [StagedFile], over view: UIView?) -> Notice.Action {
         .tryAgain(files.map(Outgoing.init)) { [weak self, weak view] items in
-            if let self { self.send(files, over: view) } else { Outgoing.release(items) }
+            guard let self else { return Outgoing.release(items) }
+            if let sendAgain = self.sendAgain { sendAgain(files) } else { self.send(files, over: view) }
         }
     }
 

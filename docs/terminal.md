@@ -480,7 +480,8 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
   program ends as the text comes, and doesn't go on when it goes.
 - A paste, Insert Path and files are refused with a notice; files keep Try Again. A send of
   files is asked as its upload starts, after every wait and question, and once more before the computer
-  is told that the last file is whole (`FileSender.underSaved`): only that makes it type.
+  is told that the last file is whole (`FileSender.isBehind`): only that makes it type. The same is
+  asked of the catch-up fence. Try Again is a new send, which waits for the pane as the first did.
 - A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
   grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
   for nothing. The hold ends with a new width or font, or 0.4 s after the text went.
@@ -1474,7 +1475,8 @@ and the file browser lists the folders of the pane's computer. Wire rules:
   - **The paths.** The server types nothing for an fs upload: once it confirms, the app writes the
     items' absolute paths into the pane as Insert Path does (`PathInsert`: escaped for a shell,
     as is for an agent, "Insert anyway?" for another program), with a space and never Enter.
-    Where Insert isn't offered (ssh and the like in front) nothing is written, and the notice
+    Where Insert isn't offered (ssh and the like in front), or while a message from Compose is being
+    saved, nothing is written, and the notice
     offers Copy Path.
   - **Before it goes.** The walk counting `roots`, `entries` and `size` runs off the main thread,
     with "Preparing …" and Cancel; a file-provider item is read through a file coordinator first,
