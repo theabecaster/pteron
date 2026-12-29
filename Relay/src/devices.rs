@@ -48,6 +48,10 @@ pub struct Device {
     /// nothing, from before this field.
     #[serde(default)]
     pub push_version: u64,
+    /// `owner` says which computer it is of, where that isn't this one (`relay::identity_at`). False in an
+    /// entry of a version from before that.
+    #[serde(default)]
+    pub placed: bool,
     /// What the phone calls each Rex server it reaches in a way that this helper can't tell (SSH), by the
     /// server's own address (`relay::Server::at`). Its pushes name the server so.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -136,6 +140,7 @@ impl Device {
             paused: false,
             presence_key: None,
             push_version: 0,
+            placed: true,
             known_as: BTreeMap::new(),
             grant: None,
             change: 0,
@@ -825,7 +830,7 @@ mod tests {
         DeviceStore::open(path.clone()).register(d).unwrap();
         let file = on_disk(&path);
         let keys: Vec<&str> = file[0].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "push_secret", "push_version", "registered_at", "updated_at"]);
+        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "placed", "push_secret", "push_version", "registered_at", "updated_at"]);
         assert_eq!(file[0]["paused"], false);
         assert_eq!(file[0]["owner"], OWNER);
         assert_eq!(file[0]["gateway"], GATEWAY);

@@ -216,3 +216,119 @@ fn a_phone_over_ssh_is_nobody_at_the_desk() {
     assert!(is_local_desktop_app(&client("macos"), 501, &app));
     assert!(!is_local_desktop_app(&client("ios"), 501, &app) && !is_local_desktop_app(&client("macos"), 501, &sshd));
 }
+
+/// A user's number is another person's on another computer.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_same_number_on_another_computer_neither_replaces_nor_removes_a_phone() {
+    let (r, _, dir, base) = relay_at("known-elsewhere", &[HERE, "https://studio.example.ts.net", "https://attic.example.ts.net"]).await;
+    let [here, studio, attic] = [0, 1, 2].map(|n| r.servers[n].clone());
+    let (mine, phone) = (args(&base, json!(NAME)), app("a1b2c3d4", Some(&own())));
+    let mut other = mine.clone();
+    other["push_secret"] = json!(NEW_SECRET);
+    let leave = async |s: &Server| r.act(s, "unregister_push", &json!({"device_id": "a1b2c3d4"}), &phone).await.0.unwrap()["removed"] == json!(true);
+    asks(&r, &here, &mine, &own()).await.unwrap();
+    // Not even with the phone's own secret.
+    for args in [&other, &mine] {
+        assert_eq!(asks(&r, &studio, args, &own()).await.unwrap_err()["code"], "not_your_device");
+    }
+    assert!(!leave(&studio).await);
+    assert_eq!(r.act(&studio, "set_push_paused", &json!({"paused": true}), &phone).await.0.unwrap_err()["code"], "not_registered");
+    assert!(devices(&r)[0].owner == own() && devices(&r)[0].push_secret == SECRET && !devices(&r)[0].paused);
+    assert!(leave(&here).await);
+
+    // One of its own stays its own, against the same number on a third computer too.
+    asks(&r, &studio, &mine, &own()).await.unwrap();
+    asks(&r, &studio, &other, &own()).await.unwrap();
+    assert_eq!(devices(&r)[0].owner, format!("{}@https://studio.example.ts.net", own()));
+    assert!(asks(&r, &attic, &other, &own()).await.is_err() && !leave(&attic).await);
+    assert!(leave(&studio).await);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A version before this wrote the number alone. Such a phone comes back with the secret it has.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_phone_registered_through_another_computer_before_goes_on() {
+    let (r, seen, dir, base) = relay_at("known-before", &[HERE, "https://studio.example.ts.net"]).await;
+    let studio = r.servers[1].clone();
+    let old = serde_json::to_value(Device { owner: own(), push_secret: SECRET.into(), ..phone("a1b2c3d4", &base) }).unwrap();
+    let old: Device = serde_json::from_value({ let mut v = old; v.as_object_mut().unwrap().remove("placed"); v }).unwrap();
+    assert!(!old.placed);
+    r.store().register(old).unwrap();
+    r.store().set_private("a1b2c3d4", &own(), true).unwrap();
+    desk_push(&r, &question(HERE), false, &[], moment(0.0)).await;
+    assert_eq!(sent(&seen), 1, "it is pushed to as before");
+    let (mine, phone) = (args(&base, json!(NAME)), app("a1b2c3d4", Some(&own())));
+    let mut other = mine.clone();
+    other["push_secret"] = json!(NEW_SECRET);
+    assert_eq!(asks(&r, &studio, &other, &own()).await.unwrap_err()["code"], "not_your_device");
+    assert_eq!(r.act(&studio, "unregister_push", &json!({"device_id": "a1b2c3d4"}), &phone).await.0.unwrap()["removed"], false);
+    assert_eq!(asks(&r, &studio, &mine, &format!("peer:{}", crate::platform::user_id() + 1)).await.unwrap_err()["code"], "not_your_device");
+
+    asks(&r, &studio, &mine, &own()).await.unwrap();
+    let d = devices(&r)[0].clone();
+    assert!(d.placed && d.owner == format!("{}@https://studio.example.ts.net", own()));
+    assert!(r.store().is_private("a1b2c3d4", &d.owner), "still without words");
+    asks(&r, &studio, &other, &own()).await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A server's address can become another one's while a push is under way or held.
+#[tokio::test]
+async fn a_push_has_the_name_of_the_server_it_came_from_whoever_has_its_address_now() {
+    const THERE: &str = "unix:/home/alex/second.sock";
+    let (r, seen, dir, base) = relay_at("known-moved", &[HERE, THERE]).await;
+    asks(&r, &r.servers[0], &args(&base, json!(NAME)), &own()).await.unwrap();
+    asks(&r, &r.servers[1], &args(&base, json!(OTHER)), &own()).await.unwrap();
+    r.adopt_name(&r.servers[0], DESK_SERVER);
+    let mut held = question(DESK_SERVER);
+    held.block.at = HERE.into();
+    // As it is in parked.json, also from a version that knew the address alone.
+    let kept: PushIntent = serde_json::from_str(&serde_json::to_string(&held).unwrap()).unwrap();
+    assert_eq!(kept.block.at, HERE);
+    let mut older = serde_json::to_value(&held).unwrap();
+    older["block"].as_object_mut().unwrap().remove("at");
+    let older: PushIntent = serde_json::from_value(older).unwrap();
+    let send = async |i: &PushIntent| {
+        let m = PushMessage::compose(i, &BlockContext::default()).stacked();
+        r.hand_over(&m, &devices(&r)[0]).await;
+        names(&seen).pop().unwrap()
+    };
+    assert_eq!((send(&kept).await, send(&older).await), (both(NAME), both(NAME)));
+
+    r.adopt_name(&r.servers[0], "https://new.example.ts.net");
+    r.adopt_name(&r.servers[1], DESK_SERVER);
+    assert_eq!(send(&kept).await, both(NAME));
+    assert!(Arc::ptr_eq(&r.server_of(&kept.block).unwrap(), &r.servers[0]), "it is asked too whether the agent waits");
+    // Which one the older means can't be told: none is guessed.
+    assert_eq!(send(&older).await, both(DESK_SERVER));
+    assert!(r.server_of(&older.block).is_none());
+    // What a pane of the first says now names both.
+    let b = r.block_ref(&r.servers[0], "session:1", "block:b1");
+    assert_eq!((b.server.as_str(), b.at.as_str()), ("https://new.example.ts.net", HERE));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn each_request_of_a_push_has_the_name_of_its_moment() {
+    let (dir, answered) = (temp("known-again"), Arc::new(tokio::sync::Notify::new()));
+    let refusal = || crate::net::testing::Canned { after: Some(answered.clone()), ..canned(400, r#"{"error":"invalid_request"}"#) };
+    let (base, seen) = serve(vec![refusal(), refusal(), canned(200, "{}")]).await;
+    let r = relay_watching(vec![None], &dir, false, Sender::Gateway, &[&base]);
+    let s = r.servers[0].clone();
+    place(&s, HERE);
+    asks(&r, &s, &args(&base, Value::Null), &own()).await.unwrap();
+    let mut i = question(HERE);
+    (i.block.at, i.fp, i.at) = (HERE.into(), Some("d110a7daf17e741b".into()), Some("2026-12-06T03:41:07Z".into()));
+    let (relay, d, m) = (r.clone(), devices(&r)[0].clone(), PushMessage::compose(&i, &BlockContext::default()).stacked());
+    let push = tokio::spawn(async move { relay.hand_over(&m, &d).await });
+    for (n, name) in [(1, json!(NAME)), (2, Value::Null)] {
+        assert!(until(|| sent(&seen) == n).await);
+        asks(&r, &s, &args(&base, name), &own()).await.unwrap();
+        answered.notify_one();
+    }
+    assert_eq!(push.await.unwrap(), SendResult::Sent(None));
+    assert_eq!(names(&seen), [both(HERE), both(NAME), both(HERE)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

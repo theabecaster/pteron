@@ -145,7 +145,7 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
 }
 
 /// What a phone is to get, as it is registered at the moment of the call.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Gets {
     /// Names and words are kept out of its notifications.
     pub private: bool,
@@ -153,6 +153,8 @@ pub struct Gets {
     pub answers: bool,
     /// No other request is open in the same pane. Which of several a button would answer can't be seen.
     pub alone: bool,
+    /// What it calls the server the push is from (`Device::known_as`).
+    pub known_as: Option<String>,
 }
 
 /// Asked right before each single request. None: the phone isn't registered any more with the
@@ -162,7 +164,7 @@ pub type AtLast<'a> = &'a (dyn Fn() -> Option<Gets> + Sync);
 impl Gets {
     /// The push as the phone is to get it. None: it is no use without its buttons (`Ask::needed`), and
     /// this phone can't have them.
-    fn of(self, m: &PushMessage) -> Option<PushMessage> {
+    fn of(&self, m: &PushMessage) -> Option<PushMessage> {
         let mut m = if self.private { m.private() } else { m.clone() };
         if !self.answers && m.ask.take().is_some_and(|ask| ask.needed) {
             return None;
@@ -172,6 +174,11 @@ impl Gets {
         }
         let is_bare = m.ask.as_ref().is_some_and(|ask| ask.needed) && m.payload()["aps"]["category"] != crate::push::CHOICE;
         (!is_bare).then_some(m)
+    }
+
+    /// The push under the phone's name for its server.
+    fn named(&self, m: &PushMessage) -> PushMessage {
+        self.known_as.as_ref().map_or_else(|| m.clone(), |name| m.known_as(name))
     }
 }
 
@@ -230,7 +237,7 @@ impl Sender {
                     d.device_name.as_deref().unwrap_or("?"),
                     d.environment,
                     Url::parse(&d.gateway).map(|u| u.host).unwrap_or_default(),
-                    describe(m)
+                    describe(&gets.named(m))
                 );
                 SendResult::Sent(None)
             }
@@ -317,7 +324,8 @@ async fn post(mut m: PushMessage, d: &Device, last: AtLast<'_>) -> SendResult {
 }
 
 /// One request and what came of it, with the status when the gateway answered. Whether the phone
-/// wants names and words is asked once the gateway is reached, and `m` is left as it went out.
+/// wants names and words, and what it calls the server, is asked once the gateway is reached, and `m` is left
+/// as it went out but for that name.
 async fn post_once(m: &mut PushMessage, d: &Device, last: AtLast<'_>) -> (Option<u16>, SendResult) {
     let Some(url) = Url::parse(&format!("{}/v1/push", d.gateway)) else {
         return (None, SendResult::Failed("bad gateway address".into()));
@@ -339,7 +347,8 @@ async fn post_once(m: &mut PushMessage, d: &Device, last: AtLast<'_>) -> (Option
         };
         *m = wanted;
         began = true;
-        Ok(Some(push_body(m, now()).to_string().into_bytes()))
+        // `m` keeps Beacon's own name, for a request that may follow.
+        Ok(Some(push_body(&gets.named(m), now()).to_string().into_bytes()))
     };
     let exchange = async {
         let x = Exchange::open_with("POST", &url, &headers, &mut body).await?;
@@ -368,11 +377,11 @@ mod tests {
 
     /// A registered phone that wants its words.
     fn words() -> Option<Gets> {
-        Some(Gets { private: false, answers: true, alone: true })
+        Some(Gets { private: false, answers: true, alone: true, known_as: None })
     }
 
     fn message(category: PushCategory) -> PushMessage {
-        let r = BlockRef { server: "https://rex.example.ts.net".into(), session_id: "session:1".into(), block_id: "block:01a1".into() };
+        let r = BlockRef { server: "https://rex.example.ts.net".into(), at: String::new(), session_id: "session:1".into(), block_id: "block:01a1".into() };
         let mut i = PushIntent::new(category, r);
         i.state = Some("blocked".into());
         i.record_id = Some("rec".into());
@@ -491,7 +500,7 @@ mod tests {
 
     /// A question that names its wait, as the policy makes one.
     fn question() -> PushMessage {
-        let mut i = PushIntent::new(PushCategory::Blocked, BlockRef { server: "https://rex.example.ts.net".into(), session_id: "session:s1".into(), block_id: "block:01a1-b1".into() });
+        let mut i = PushIntent::new(PushCategory::Blocked, BlockRef { server: "https://rex.example.ts.net".into(), at: String::new(), session_id: "session:s1".into(), block_id: "block:01a1-b1".into() });
         i.state = Some("blocked".into());
         i.record_id = Some("claude".into());
         i.text = Some("Which DB?".into());
@@ -537,7 +546,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_finish_refused_for_naming_its_report_is_the_relays_to_send_again() {
-        let mut i = PushIntent::new(PushCategory::Done, BlockRef { server: "https://rex.example.ts.net".into(), session_id: "session:s1".into(), block_id: "block:01a1-b1".into() });
+        let mut i = PushIntent::new(PushCategory::Done, BlockRef { server: "https://rex.example.ts.net".into(), at: String::new(), session_id: "session:s1".into(), block_id: "block:01a1-b1".into() });
         i.state = Some("done".into());
         i.record_id = Some("claude".into());
         i.fp = Some(crate::policy::fingerprint("done", None, None));
@@ -631,7 +640,7 @@ mod tests {
             assert_eq!(seen.lock().unwrap().len(), 1, "{status}");
         }
         // A 400 for a push that names no wait: one request. There is nothing to leave out.
-        for m in [question().without_wait(), message(PushCategory::Done), message(PushCategory::Notice), PushMessage::test("https://rex.example.ts.net")] {
+        for m in [question().without_wait(), message(PushCategory::Done), message(PushCategory::Notice), PushMessage::test("https://rex.example.ts.net", "")] {
             let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(200, "{}")]).await;
             assert_eq!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Failed("gateway answered 400 invalid_request".into()));
             assert_eq!(seen.lock().unwrap().len(), 1);
@@ -730,7 +739,7 @@ mod tests {
             let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
             (result, bodies)
         };
-        let gets = |private, answers| move || Some(Gets { private, answers, alone: true });
+        let gets = |private, answers| move || Some(Gets { private, answers, alone: true, known_as: None });
         let (result, bodies) = sent(true, &gets(false, true)).await;
         assert!(result == SendResult::Sent(None) && bodies[0].contains("secret-command") && bodies[0].contains("AGENT_CHOICE"));
         for private in [false, true] {
@@ -741,9 +750,9 @@ mod tests {
         }
         // One that only its buttons can answer goes with them or not at all, and says that a tap opens the pane.
         assert!(bodies[0].contains("\"opens\":\"pane\""));
-        for gets in [Gets { private: true, answers: true, alone: true }, Gets { private: false, answers: true, alone: false }] {
-            assert_eq!(sent(true, &|| Some(gets)).await, (SendResult::Failed(NOT_ASKED.into()), vec![]));
-            let (_, bodies) = sent(false, &|| Some(gets)).await;
+        for gets in [Gets { private: true, answers: true, alone: true, known_as: None }, Gets { private: false, answers: true, alone: false, known_as: None }] {
+            assert_eq!(sent(true, &|| Some(gets.clone())).await, (SendResult::Failed(NOT_ASKED.into()), vec![]));
+            let (_, bodies) = sent(false, &|| Some(gets.clone())).await;
             assert!(bodies.len() == 1 && bodies[0].contains("AGENT_PICK") && !bodies[0].contains("\"opens\""), "{bodies:?}");
         }
     }
@@ -762,7 +771,7 @@ mod tests {
                 ask: Some(Ask { id: "00112233445566ff".into(), whole, kind: Some("Secret09"), needed: false }),
                 ..question()
             };
-            assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true, alone: true })).await, SendResult::Sent(None));
+            assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true, alone: true, known_as: None })).await, SendResult::Sent(None));
         }
         let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
         assert_eq!(bodies.len(), 2);

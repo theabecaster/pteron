@@ -158,6 +158,8 @@ pub struct PushMessage {
     pub thread_id: String,
     pub collapse_id: Option<String>,
     pub server: String,
+    /// Where that server is (`BlockRef::at`). Never sent.
+    pub at: String,
     pub session_id: String,
     pub window_id: Option<String>,
     pub block_id: String,
@@ -309,8 +311,8 @@ impl PushMessage {
     }
 
     /// The notification `send_test` sends: it says which computer it came from and opens
-    /// nothing. `server` is the Rex server's address as every push carries it.
-    pub fn test(server: &str) -> PushMessage {
+    /// nothing. `server` is the Rex server's address as every push carries it, and `at` where it is.
+    pub fn test(server: &str, at: &str) -> PushMessage {
         PushMessage {
             category: PushCategory::Notice,
             title: crate::app_name!().into(),
@@ -321,6 +323,7 @@ impl PushMessage {
             thread_id: TEST_THREAD.into(),
             collapse_id: None,
             server: server.into(),
+            at: at.into(),
             session_id: String::new(),
             window_id: None,
             block_id: String::new(),
@@ -345,6 +348,7 @@ impl PushMessage {
             thread_id: i.block.block_id.clone(),
             collapse_id: None,
             server: i.block.server.clone(),
+            at: i.block.at.clone(),
             session_id: i.block.session_id.clone(),
             window_id: c.window_id.clone(),
             block_id: i.block.block_id.clone(),
@@ -511,6 +515,7 @@ mod tests {
     fn block() -> BlockRef {
         BlockRef {
             server: "https://rex.example.ts.net".into(),
+            at: String::new(),
             session_id: "session:s1".into(),
             block_id: "block:01a1-b1".into(),
         }
@@ -790,7 +795,7 @@ mod tests {
                 "window_id": "window:w1",
             })
         );
-        assert_eq!(PushMessage::test("https://rex.example.ts.net").wait, None);
+        assert_eq!(PushMessage::test("https://rex.example.ts.net", "").wait, None);
     }
 
     /// A finish is named by its report's time, and only for an app that can answer it.
@@ -938,7 +943,7 @@ mod tests {
 
     #[test]
     fn a_test_notification_names_the_computer_and_no_session() {
-        let m = PushMessage::test("https://rex.example.ts.net");
+        let m = PushMessage::test("https://rex.example.ts.net", "");
         assert_eq!(
             m.payload(),
             json!({
@@ -960,7 +965,7 @@ mod tests {
         for none in ["", "https://", "/"] {
             assert_eq!(computer_name(none), "this computer", "{none:?}");
         }
-        assert_eq!(PushMessage::test("").payload()["aps"]["alert"]["body"], "Test notification from this computer");
+        assert_eq!(PushMessage::test("", "").payload()["aps"]["alert"]["body"], "Test notification from this computer");
     }
 
     #[test]
@@ -981,7 +986,7 @@ mod tests {
         let plain = PushMessage::compose(&n, &ctx);
         assert_eq!((plain.thread_id.as_str(), plain.collapse_id), ("block:01a1-b1", None));
         // A test notification keeps its own thread; the app shows it while open.
-        let test = PushMessage::test("https://rex.example.ts.net");
+        let test = PushMessage::test("https://rex.example.ts.net", "");
         assert_eq!(test.clone().stacked().payload(), test.payload());
         // Long addresses and block ids stay within what APNs takes.
         let mut long = PushIntent::new(PushCategory::Notice, BlockRef { server: format!("https://{}\u{e9}.ts.net", "a".repeat(300)), ..block() });

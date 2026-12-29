@@ -85,12 +85,13 @@ enum NotificationTidy {
               let server = n.server, PushRoute.isName(server) || PushRoute.host(server) != nil else { return false }
         let route = PushRoute(server: server, sessionID: "")
         let from = servers.filter { route.matches(id: $0.id, serverURL: $0.url, hostName: $0.hostName) }
-        guard !from.isEmpty else { return PushRoute.isName(server) || servers.allSatisfy { $0.waiting != nil } }
+        guard let block = n.blockID, !block.isEmpty else { return false }
+        // The draft went with the computer: a kept reply has the only copy of the person's words.
+        guard !from.isEmpty else { return !kept && (PushRoute.isName(server) || servers.allSatisfy { $0.waiting != nil }) }
         if kept {
-            guard let id = PushAction.replyID(n.identifier), let block = n.blockID else { return false }
+            guard let id = PushAction.replyID(n.identifier) else { return false }
             return from.allSatisfy { $0.drafts?.contains(id) == false && $0.panes?.contains(block) == true }
         }
-        guard let block = n.blockID, !block.isEmpty else { return false }
         return from.allSatisfy { $0.waiting.map { !$0.contains(block) } ?? false }
     }
 

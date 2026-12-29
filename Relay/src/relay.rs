@@ -270,6 +270,21 @@ fn ask_again_after(n: u32) -> Duration {
     Duration::from_millis(if cfg!(test) { 10 } else { 1000 }) * (1 << n.saturating_sub(1).min(6))
 }
 
+/// Who a client of `s` is among the clients of all the servers Beacon watches. A user's number says who it is
+/// on its own computer alone, so that of another computer goes with where its server is.
+fn identity_at(s: &Server, identity: &str) -> String {
+    if identity.starts_with("peer:") && !s.is_here() {
+        return format!("{identity}@{}", s.at());
+    }
+    identity.into()
+}
+
+/// Whether `old` is the registration that this very client of another computer made before its identity said
+/// so (`identity_at`): the same number, and the phone's own secret, which nobody else has.
+fn made_before(old: &Device, identity: &str, secret: &str) -> bool {
+    !old.placed && old.push_secret == secret && identity.split_once('@').is_some_and(|(number, _)| number.starts_with("peer:") && number == old.owner)
+}
+
 /// Whether `identity`, a client of `s`, is the very user Beacon runs as, on this computer. It may replace or
 /// remove anyone's registration, as it can with `forget`: a phone that came through Tailscale has this
 /// identity once it comes through SSH.
@@ -335,6 +350,13 @@ impl ServerState {
     }
 }
 
+impl ServerState {
+    /// `Server::at`.
+    fn at(&self) -> String {
+        self.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default()
+    }
+}
+
 impl Server {
     /// Names this connection among the relay's, for what belongs to one server (port shares).
     fn key(&self) -> String {
@@ -344,7 +366,7 @@ impl Server {
     /// The address it is reached at, which stays the same while Tailscale comes and goes. Empty before the
     /// first connection.
     fn at(&self) -> String {
-        self.st.lock().unwrap().endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default()
+        self.st.lock().unwrap().at()
     }
 
     /// Whether it is reached through this computer's own socket. One behind an address can be
@@ -1125,7 +1147,7 @@ impl Relay {
     /// The pane `b` that session `sid` told of, in the session it is in as far as is known.
     fn block_ref(&self, s: &Server, sid: &str, b: &str) -> BlockRef {
         let st = s.st.lock().unwrap();
-        BlockRef { server: st.name.clone(), session_id: st.homes.get(b).map_or(sid, String::as_str).into(), block_id: b.into() }
+        BlockRef { server: st.name.clone(), at: st.at(), session_id: st.homes.get(b).map_or(sid, String::as_str).into(), block_id: b.into() }
     }
 
     /// A pane closed in session `sid`. The new session may have told of it first: then it has
@@ -1507,7 +1529,7 @@ impl Relay {
     // MARK: Sending
 
     async fn dispatch(self: Arc<Self>, intent: PushIntent) {
-        let Some(s) = self.server_named(&intent.block.server) else { return };
+        let Some(s) = self.server_of(&intent.block) else { return };
         let intent = self.renamed(intent);
         // With every registered phone paused there is nobody to compose a notification for.
         if self.all_paused() {
@@ -1639,7 +1661,8 @@ impl Relay {
         let who = requester.who();
         // A client the server could not name can't own a registration, and nothing here is
         // for someone who may be anyone.
-        let Some(identity) = requester.identity.as_deref() else {
+        let identity = requester.identity.as_deref().map(|i| identity_at(s, i));
+        let Some(identity) = identity.as_deref() else {
             // The action's name is the caller's text: only a name the helper knows is repeated.
             let known = KNOWN_ACTIONS.contains(&action);
             info!("refused {} from {who}: the Rex server did not identify it", if known { action } else { "an unknown action" });
@@ -1833,7 +1856,7 @@ impl Relay {
         }
         self.take_test_slot(&d.device_id, Instant::now())?;
         let server = s.st.lock().unwrap().name.clone();
-        let msg = PushMessage::test(&server);
+        let msg = PushMessage::test(&server, &s.at());
         info!("test notification asked for by {who}");
         let result = self.hand_over(&msg, &d).await;
         self.settle(&d, &result, now());
@@ -1965,7 +1988,8 @@ impl Relay {
             }
             // A phone belongs to whoever registered it first. Anyone else would be taking
             // over where its pushes go, or cutting them off (but see `is_own_user`).
-            if store.get(dev_id).is_some_and(|old| old.owner != identity && !own_user) {
+            let before = store.get(dev_id).filter(|old| made_before(old, identity, secret)).map(|old| old.owner.clone());
+            if store.get(dev_id).is_some_and(|old| old.owner != identity && !own_user && before.is_none()) {
                 info!("refused a registration from {who}: #{dev_id} is registered to someone else");
                 return Err(error(
                     "not_your_device",
@@ -1978,7 +2002,9 @@ impl Relay {
                 Some(name) => d.known_as.insert(at, name),
                 None => d.known_as.remove(&at),
             };
-            // Left out, what the phone said last stands, also after its registration was gone.
+            // Left out, what the phone said last stands, also after its registration was gone, and under the
+            // identity it had before.
+            let private = private.or_else(|| before.filter(|old| store.is_private(dev_id, old)).map(|_| true));
             if private.is_some_and(|private| store.set_private(dev_id, identity, private).is_err()) {
                 info!("no registration for {who}: what it asked for could not be saved");
                 return Err(not_saved());
@@ -2652,7 +2678,7 @@ impl Relay {
             m.wait = Wait::of(&asked);
             return Some(waits);
         }
-        let s = self.server_named(&intent.block.server)?;
+        let s = self.server_of(&intent.block)?;
         let home = |b: &BlockRef| s.st.lock().unwrap().homes.get(&b.block_id).cloned();
         let mut surveyed = false;
         loop {
@@ -2749,19 +2775,17 @@ impl Relay {
     /// The last step of every push, a test's too. Whether the phone wants names and words in it,
     /// whether it may still answer the request it is about, and whether that is alone in its pane, is read here for each single request, from
     /// its registration as it is then. Without one that has this secret nothing is sent.
-    /// Here too the server gets the name this phone has for it: everything before goes by Beacon's own.
+    /// Here too the server gets the name this phone has for it: everything before goes by Beacon's own. It
+    /// is found by where the push came from, since a server's name can become another one's.
     async fn hand_over(&self, m: &PushMessage, d: &Device) -> SendResult {
-        let at = self.server_named(&m.server).map(|s| s.at());
-        let name = at.and_then(|at| self.store().get(&d.device_id)?.known_as.get(&at).cloned());
-        let named = name.map(|name| m.known_as(&name));
-        let m = named.as_ref().unwrap_or(m);
+        let at = if m.at.is_empty() { self.server_named(&m.server).map(|s| s.at()) } else { Some(m.at.clone()) };
         let last = || {
             let store = self.store();
             let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
             let choices = &self.agents.choices;
             let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some());
             let alone = m.ask.as_ref().is_some_and(|ask| choices.is_alone(&ask.id));
-            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone })
+            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone, known_as: at.as_ref().and_then(|at| now.known_as.get(at)).cloned() })
         };
         self.sender.send(m, d, &last).await
     }
@@ -2971,14 +2995,14 @@ impl Relay {
             Some(kind) => held.into_iter().map(|p| (p, kind)).collect(),
             None => {
                 let mut away: HashSet<String> = HashSet::new();
-                let names: HashSet<String> = held.iter().filter(|p| !p.remote).map(|p| p.intent.block.server.clone()).collect();
-                for name in names {
-                    let shown = match self.server_named(&name) {
+                let places: HashMap<(&str, &str), &BlockRef> = held.iter().filter(|p| !p.remote).map(|p| &p.intent.block).map(|b| ((b.server.as_str(), b.at.as_str()), b)).collect();
+                for b in places.into_values() {
+                    let shown = match self.server_of(b) {
                         Some(s) => self.here(&s).await,
                         None => false,
                     };
                     if !shown {
-                        away.insert(name);
+                        away.insert(b.server.clone());
                     }
                 }
                 self.holds.lock().unwrap().due(Moment::now(), |server| away.contains(server))
@@ -3009,7 +3033,7 @@ impl Relay {
             if self.holds.lock().unwrap().waits(&d.device_id, Moment::now()).is_some() {
                 continue;
             }
-            let server = self.server_named(&p.intent.block.server);
+            let server = self.server_of(&p.intent.block);
             if is_app_claimed(&d, clients, &claims, at) {
                 debug!("still holding for {}: {APP} is open", d.who());
                 continue;
@@ -3048,7 +3072,7 @@ impl Relay {
                 debug!("still holding for {}: {APP} is open", d.who());
                 continue;
             }
-            let asked_on = self.server_named(&server);
+            let asked_on = self.server_of(&p.intent.block);
             let on_server = match &asked_on {
                 Some(s) => app_clients(s).await.unwrap_or_default(),
                 None => vec![],
@@ -3096,17 +3120,27 @@ impl Relay {
         !has_status
     }
 
+    /// The server a pane is on. None: Beacon isn't connected to one there, or can't tell which it is.
+    fn server_of(&self, b: &BlockRef) -> Option<Arc<Server>> {
+        if b.at.is_empty() {
+            return self.server_named(&b.server);
+        }
+        self.servers.iter().find(|s| s.at() == b.at).cloned()
+    }
+
+    /// The one server that has this name or had it, for a question held by a version that kept no more of
+    /// its server (`BlockRef::at`). None when two could be meant.
     fn server_named(&self, name: &str) -> Option<Arc<Server>> {
-        let is = |s: &&Arc<Server>, old: bool| {
+        let mut meant = self.servers.iter().filter(|s| {
             let st = s.st.lock().unwrap();
-            if old { st.old_names.iter().any(|n| n == name) } else { st.name == name }
-        };
-        self.servers.iter().find(|s| is(s, false)).or_else(|| self.servers.iter().find(|s| is(s, true))).cloned()
+            st.name == name || st.old_names.iter().any(|n| n == name)
+        });
+        meant.next().filter(|_| meant.next().is_none()).cloned()
     }
 
     /// The intent with its server's name and its pane's session as they are now.
     fn renamed(&self, mut i: PushIntent) -> PushIntent {
-        if let Some(s) = self.server_named(&i.block.server) {
+        if let Some(s) = self.server_of(&i.block) {
             let st = s.st.lock().unwrap();
             i.block.server = st.name.clone();
             if let Some(home) = st.homes.get(&i.block.block_id) {
@@ -4149,7 +4183,7 @@ mod tests {
     }
 
     fn message(text: &str) -> PushMessage {
-        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: "s".into(), session_id: "session:1".into(), block_id: "block:1".into() });
+        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: "s".into(), at: String::new(), session_id: "session:1".into(), block_id: "block:1".into() });
         i.headline = Some("Deploy".into());
         i.text = Some(text.into());
         PushMessage::compose(&i, &BlockContext::default())
@@ -4157,7 +4191,7 @@ mod tests {
 
     /// One push of `m` to `devices` at time `t`, nobody at a desk, as `dispatch` sends it.
     async fn push_at(r: &Arc<Relay>, m: &PushMessage, devices: Vec<Device>, clients: &[ClientSnapshot], t: f64) {
-        let intent = PushIntent::new(m.category, BlockRef { server: m.server.clone(), session_id: m.session_id.clone(), block_id: m.block_id.clone() });
+        let intent = PushIntent::new(m.category, BlockRef { server: m.server.clone(), at: String::new(), session_id: m.session_id.clone(), block_id: m.block_id.clone() });
         r.deliver(&intent, m, devices, clients, &[], false, Moment { wall: t, mono: None }).await;
     }
 
@@ -4926,7 +4960,7 @@ mod tests {
 
     /// An agent's notification about a pane of the server named `server`.
     fn agent_event(server: &str) -> PushIntent {
-        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: server.into(), session_id: "session:1".into(), block_id: "block:1".into() });
+        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: server.into(), at: String::new(), session_id: "session:1".into(), block_id: "block:1".into() });
         i.headline = Some("Deploy".into());
         i.text = Some("Hello".into());
         i
@@ -5303,7 +5337,7 @@ mod tests {
     }
 
     fn desk_event(category: PushCategory, record: &str) -> PushIntent {
-        let mut i = PushIntent::new(category, BlockRef { server: DESK_SERVER.into(), session_id: "session:1".into(), block_id: "block:b1".into() });
+        let mut i = PushIntent::new(category, BlockRef { server: DESK_SERVER.into(), at: String::new(), session_id: "session:1".into(), block_id: "block:b1".into() });
         i.agent = Some("claude".into());
         i.text = Some("Which database?".into());
         if category != PushCategory::Notice {
@@ -5516,7 +5550,7 @@ mod tests {
     /// holds text: the payload stays within Apple's limit, and only the body gives way.
     #[test]
     fn the_largest_question_fits_the_limit_and_the_gateway_takes_it() {
-        let mut q = PushIntent::new(PushCategory::Blocked, BlockRef { server: format!("https://{}", "h".repeat(504)), session_id: format!("session:{}", "s".repeat(248)), block_id: format!("block:{}", "b".repeat(250)) });
+        let mut q = PushIntent::new(PushCategory::Blocked, BlockRef { server: format!("https://{}", "h".repeat(504)), at: String::new(), session_id: format!("session:{}", "s".repeat(248)), block_id: format!("block:{}", "b".repeat(250)) });
         q.state = Some("blocked".into());
         q.record_id = Some("r".repeat(128));
         q.agent = Some("🦖".repeat(200));
@@ -7260,7 +7294,7 @@ mod tests {
     /// The agent of `block:1` finished with this report. Returns once every phone was dealt with.
     async fn finished(r: &Arc<Relay>, done: Value) {
         let e = RelayEvent::Status(
-            BlockRef { server: DESK_SERVER.into(), session_id: "session:1".into(), block_id: "block:1".into() },
+            BlockRef { server: DESK_SERVER.into(), at: String::new(), session_id: "session:1".into(), block_id: "block:1".into() },
             StatusReport::from_event(&json!({"id": done["id"], "record": done})).unwrap(),
         );
         let decision = r.policy.lock().unwrap().decide(e, now());

@@ -857,12 +857,13 @@ that say nothing true any more, with `removeDeliveredNotifications`. It shows an
   `AGENT_PICK` and `AGENT_REPLY_KEPT` are ever removed. A `NOTICE` is its only copy and always stays, and so does the test notification.
 - `AGENT_REPLY_KEPT` holds a reply that waits as a draft: it goes once that draft was seen, sent or
   emptied, whatever the agent does, and only while its pane is there. When the pane or its session is
-  gone the draft may be gone with it, so the notification, the last copy of the person's words, stays.
+  gone the draft may be gone with it, so the notification, the last copy of the person's words, stays. So it does when
+  its computer is no longer in the app.
 - On a server whose agents' states have all been read on a live connection
   (`ServerConnection.agentsCurrent`), a question or a "finished" goes when the agent in its pane
   does not wait now; a pane that is gone counts as not waiting. The pane is the payload's
   `block_id`, whatever the notification's identifier is.
-- A notification from a server no longer in the app goes too, but only while every server of the
+- Any other notification from a server no longer in the app goes too, but only while every server of the
   app is known: one that is not connected has not said its name yet, so the push may be its own. One with the
   app's own name for its computer goes at once: it can be from no other.
 - Anything that can't be told stays: no `server` or `block_id` in the payload, a server that is

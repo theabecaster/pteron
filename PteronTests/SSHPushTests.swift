@@ -137,8 +137,23 @@ struct SSHPushTests {
         // Removed, and maybe added again: gone at once, though the one that is left has yet to connect.
         #expect(NotificationTidy.stale(notes, servers: [server(Self.studio, nil)]) == ["attic"])
         #expect(NotificationTidy.stale(notes, servers: [server(UUID().uuidString, nil)]) == ["studio", "attic"])
+        // Not one that names no pane.
+        #expect(NotificationTidy.stale([note("none", PushRoute.name(of: UUID().uuidString), block: "")], servers: [server(Self.studio, [])]).isEmpty)
         // Words go with the computer they came from.
         #expect(NotificationTidy.wordy(notes, from: server(Self.attic, nil)) == ["attic"])
+    }
+
+    /// The draft goes with its computer, so the notification has the only copy of the person's words.
+    @Test func aKeptReplyOutlastsItsComputer() {
+        let id = PushAction.replyIdentifier(UUID())
+        for from in [PushRoute.name(of: Self.studio), "https://gone.example.ts.net"] {
+            let note = NotificationTidy.Delivered(identifier: id, category: PushAction.replyKept, threadID: from, server: from, blockID: "block:a")
+            for waiting in [[], nil] as [Set<String>?] {
+                let attic = NotificationTidy.Server(id: Self.attic, url: "ssh://sam@attic.local", hostName: nil, waiting: waiting, drafts: [], panes: ["block:a"])
+                #expect(NotificationTidy.stale([note], servers: [attic]).isEmpty, "\(from)")
+                #expect(NotificationTidy.stale([note], servers: []).isEmpty, "\(from)")
+            }
+        }
     }
 
     // MARK: The tap
