@@ -173,6 +173,11 @@ SCRIPTS = {
              + typed("see @not") + [("pause", 1.5), ("type", "\x7f" * 8, K), ("pause", 1.5)]
              + typed("!ls") + [("pause", 1.5), ("type", "\x7f" * 4, .3), ("pause", 1.5)]
              + typed("first line") + [("pause", 1.5), NEW_LINE, ("pause", 1.5)] + typed("second line") + [("pause", 1.5)],
+    # Swiped words, words the keyboard corrects, a double space made a period: each one write.
+    "words": [("pause", .4), ("edit", "please", .9), ("edit", " read", .5), ("type", " teh", K), ("edit", "\x7f\x7fhe", .03), ("type", " ", K), ("edit", "notes", .5),
+              ("type", " ", .2), ("edit", "\x7f. ", .4), ("pause", 1.5)]
+             + typed("then tell me waht") + [("edit", "\x7f\x7f\x7fhat", .03), ("type", " ", K), ("edit", "you", .4), ("edit", " think", .4), ("edit", " of", .4),
+              ("edit", " the", .4), ("edit", " plan", .4), ("pause", 1.5)],
     # Typing while the agent works and its text pushes the field about.
     "busy": [("pause", .4), ("type", "write the report", .03), ("pause", 1.5), ("type", "\r", K), ("mark", "busy"), ("pause", 2.5)]
             + typed("and then compare it with the old one and list what is new") + [("pause", 1.0)],
@@ -187,7 +192,7 @@ SMALL, WIDE, NEAR, FAR = (48, 36), (100, 40), 0.150, 1.0
 ALL = {}
 for agent in AGENTS:
     for title, places in {"message": [(SMALL, NEAR), (SMALL, FAR), (WIDE, FAR)], "edits": [(SMALL, NEAR), (WIDE, FAR)],
-                          "busy": [(WIDE, FAR)], "question": [(WIDE, FAR)]}.items():
+                          "words": [(WIDE, FAR)], "busy": [(WIDE, FAR)], "question": [(WIDE, FAR)]}.items():
         for (cols, rows), rtt in places:
             ALL[f"{agent}-{title}-{cols}-{round(rtt * 1000)}"] = (agent, SCRIPTS[title], cols, rows, rtt)
 ALL["codex-secret-48-150"] = ("codex", SCRIPTS["secret"], *SMALL, NEAR)

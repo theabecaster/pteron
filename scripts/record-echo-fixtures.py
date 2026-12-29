@@ -38,7 +38,12 @@ def drain(fd, secs):
             try: out += os.read(fd, 65536)
             except OSError: return out
 
+class Edit(bytes):
+    """Several characters the keyboard typed in one input call: a swiped or a corrected word."""
+
 def kind(b):
+    if isinstance(b, Edit): return {"edit": b.hex()}
+    if isinstance(b, bytes): return {"boundary": True, "newLine": any(x in (0x0d, 0x0a, 3, 4, 0x1a) for x in b)}
     if 0x20 <= b <= 0x7e: return {"key": b}
     if b == 0x7f: return {"back": True}
     return {"boundary": True, "newLine": b in (0x0d, 0x0a, 0x03, 0x04, 0x1a)}
@@ -82,6 +87,7 @@ def timeline(script, first=None, rtt=RTT, echo_delay=0.0):
                 seq += 1; keys.append((T, seq, ch)); T += act[2]
         elif act[0] == "send":   # several bytes in one input call: a boundary
             seq += 1; keys.append((T, seq, act[1].encode())); T += 0.05
+        elif act[0] == "edit": seq += 1; keys.append((T, seq, Edit(act[1].encode()))); T += act[2]
         elif act[0] == "mark": extras.append({"t": round(T, 4), "mark": act[1]})
         elif act[0] == "resize":
             extras.append({"t": round(T, 4), "resize": [act[1], act[2]]})
@@ -90,8 +96,7 @@ def timeline(script, first=None, rtt=RTT, echo_delay=0.0):
 
     steps = []
     for (t, s, b) in keys:
-        k = kind(b) if isinstance(b, int) else {"boundary": True, "newLine": any(x in (0x0d, 0x0a, 3, 4, 0x1a) for x in b)}
-        steps.append(dict(t=round(t, 4), seq=s, **k))
+        steps.append(dict(t=round(t, 4), seq=s, **kind(b)))
     # The stream's queue: one write out at a time.
     writes, free, i = [], 0.0, 0
     while i < len(keys):
@@ -142,7 +147,7 @@ def play(fd, steps, actions, end, state, rtt=RTT, echo_delay=0.0, saw=None):
         note_state()
 
 def save(name, source, cols, rows, rtt, echo_delay, steps):
-    order = {"mode": 0, "out": 1, "resize": 2, "answered": 3, "mark": 4, "key": 5, "back": 5, "boundary": 5}
+    order = {"mode": 0, "out": 1, "resize": 2, "answered": 3, "mark": 4, "key": 5, "back": 5, "boundary": 5, "edit": 5}
     def rank(s): return next(order[k] for k in order if k in s)
     steps.sort(key=lambda s: (s["t"], rank(s)))
     fixture = {"name": name, "source": source, "cols": cols, "rows": rows, "rtt": rtt, "echoDelay": echo_delay, "steps": steps}
