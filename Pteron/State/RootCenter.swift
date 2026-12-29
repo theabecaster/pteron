@@ -101,6 +101,12 @@ final class RootCenter {
     @ObservationIgnored var carry: Carrier
     @ObservationIgnored var now: @MainActor () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored var pause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// How often the app has locked (`AppLock.locks`). A lock ends every answer that hasn't left, whether or not
+    /// its sheet still shows.
+    @ObservationIgnored var locks: @MainActor () -> Int = { 0 }
+    /// The requests this phone has given its answer to, or is giving it now, by their identity. Every window
+    /// answers through here, so none is answered twice.
+    @ObservationIgnored private var answered: Set<Data> = []
     /// When a pairing with each computer was started.
     @ObservationIgnored private var starts: [UUID: [ContinuousClock.Instant]] = [:]
 
@@ -151,6 +157,7 @@ final class RootCenter {
                 guard let plain = open(sealed, .request, about: about, pairing) else { return .notForThisPhone }
                 guard let waits = try? RootAsked(plain), waits.request.owner == pairing.owner else { return .unread }
                 guard waits.request.version >= RootVersion.oldest else { return .tooOld }
+                guard !isAnswered(waits.request) else { return .answered }
                 return .asked(waits.request, until: asked + .seconds(waits.seconds))
             case .failed("nothing_waits"): return .nothing
             case .failed("not_allowed"): return .notPaired
@@ -162,6 +169,8 @@ final class RootCenter {
             }
         }
     }
+
+    func isAnswered(_ request: RootRequest) -> Bool { answered.contains(request.identity) }
 
     /// Signs the approval of exactly this request, after a Face ID of its own. What the app can't say in a
     /// sentence is never signed, whoever asks: nobody should approve what they can't read.
@@ -176,7 +185,14 @@ final class RootCenter {
 
     /// Sends one approval, once. Only when Beacon says that it passed nothing on do the same bytes go again.
     func approve(_ id: UUID, _ request: RootRequest, _ signature: Data, mayLeave: @MainActor () -> Bool) async -> RootApproval {
-        let identity = request.identity
+        guard answered.insert(request.identity).inserted else { return .answered }
+        let began = locks()
+        let end = await send(id, request.identity, signature) { locks() == began && mayLeave() }
+        if end == .expired { answered.remove(request.identity) }
+        return end
+    }
+
+    private func send(_ id: UUID, _ identity: Data, _ signature: Data, mayLeave: @MainActor () -> Bool) async -> RootApproval {
         // Beacon only says that it passed nothing on. Once it had the approval, the command may have run.
         var hasLeft = false
         while true {
@@ -203,9 +219,18 @@ final class RootCenter {
         }
     }
 
+    /// One that may not have arrived can be given again.
     func deny(_ id: UUID, _ request: RootRequest) async -> RootDenial {
+        guard answered.insert(request.identity).inserted else { return .answered }
+        let end = await sendDenial(id, request.identity)
+        if end == .unsure { answered.remove(request.identity) }
+        return end
+    }
+
+    private func sendDenial(_ id: UUID, _ identity: Data) async -> RootDenial {
+        let began = locks()
         for _ in 0..<Self.busyTries {
-            switch await carry(id, .deny(identity: request.identity), { true }) {
+            switch await carry(id, .deny(identity: identity), { self.locks() == began }) {
             case .message(let answer): return answer.isEmpty ? .denied : .unsure
             case .failed("nothing_waits"): return .nothing
             case .failed("busy"): await pause(.seconds(1))

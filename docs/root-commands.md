@@ -22,6 +22,14 @@ never taken for "nothing ran".
 The notification names the computer and nothing else. It opens the app, which then asks what waits. That may be a
 newer request than the one it came for.
 
+**Never from a notification or the watch.** An agent's request can be allowed on a notification that shows it whole
+([agent-choices.md](agent-choices.md), What a notification shows whole). For root there is no such notification: the
+command isn't in it, `ROOT_REQUEST` has no buttons, and the gateway refuses the push with any other field. So nothing of a
+command can be cut there, and the sheet shows all of it above the buttons. An answer to an agent's request goes to Beacon
+as `choice_answer` by that request's id, and an answer to a root command as `root_answer`, signed after Face ID in the
+app. Neither can stand for the other. The watch gets nothing of root commands: its Enter and Interrupt go to an agent's pane,
+where `pteron-sudo` reads no answer.
+
 ## Reading
 
 `State/RootWire.swift` reads and writes the messages. It is strict: one protocol number, one set of surroundings,
@@ -42,6 +50,14 @@ finds under the name …".
 `RootLook` (`State/RootLook.swift`) is one look at one request; `RootSheet` draws it; `RootApprovals`, owned by
 `WindowModel`, puts it up.
 
+- It belongs to one window, the one the notification or **Show** was tapped in ([architecture.md](architecture.md), Several
+  windows). A computer has a sheet in one window only: opened in another, the first goes, and can't be tapped from that moment. One whose
+  answer is on its way stays. When the window closes, Face ID's question goes with it.
+- One request is answered once, in whatever window: every answer goes through `RootCenter`, which keeps the identity of those
+  answered since the launch. A second one is not sent, and the sheet says "Already answered. Look in the pane." Only a denial that
+  may not have arrived and an approval that never left can be given again.
+- The lock closes it in every window, and an answer that hasn't left by then doesn't leave any more, also when its sheet was closed before
+  (`AppLock.locks`).
 - It opens only after a tap: on the notification, or on **Show** in the notice that takes the notification's
   place while the app is in front. The notice also shows only for a computer this phone is paired with.
 - The request on it is never replaced. One that comes meanwhile is told of in a notice, once the first has ended.
@@ -50,7 +66,7 @@ finds under the name …".
   it follows: "ubuntu (Home Server)".
 - Its time runs from before the question left the phone, so the phone's count is never too long. When it is
   over, the sheet says that nothing waits any more.
-- The app covers the sheet when it resigns, so the command isn't in the app switcher. The command is in memory
+- The app covers the sheet when its window resigns, so the command isn't in the app switcher. The command is in memory
   only: not in the log, a notice, a widget, the watch or a file.
 
 **Approve** makes a new `LAContext` and signs with it. There is no passcode in the place of Face ID, and nothing stays unlocked.
@@ -63,6 +79,7 @@ that still comes is dropped. After it, the app must be in front again before any
 | the sealed word that it didn't | Not run. (Not run: the time was over. if the phone's count was) |
 | anything else: no answer, an empty one, one that doesn't open, a lost connection | Couldn't confirm. Look in the pane. |
 | a denial that arrived | Denied. Nothing was approved. |
+| nothing was asked: this phone answered it before | Already answered. Look in the pane. |
 
 After an approval has left there is no second one for that request, and no Try Again. Only `busy`, with which Beacon says
 that it passed nothing on, sends the same bytes again; when the time ends meanwhile, the sheet says "Couldn't confirm."
@@ -92,7 +109,9 @@ holds anything that came from a computer. `RootSetupTests` compares the second w
 
 **For a release of the root program**: `Root/package.sh` writes `Root/dist/setup-<arch>.txt`. Put both hashes into
 `RootProgram.hashes` and the version of `Root/Cargo.toml` into `RootProgram.version`; it must not be older than `RootVersion.oldest`,
-or every command is refused as too old (`RootSetupTests`). While `hashes` is empty no computer is offered the setup.
+or every command is refused as too old (`RootSetupTests`). While `hashes` is empty no computer is offered the setup, and nothing
+in the app names root commands. With the hashes, `NSFaceIDUsageDescription` in `Pteron/Info.plist` gets ", and each time you approve a
+root command for a computer" at its end (`RootSetupTests` asks for it).
 
 **Pairing** (`RootSetup`): one tap on Continue answers one commitment.
 
@@ -113,6 +132,11 @@ can't reach it, so an attempt that nobody answers ends too, and the app points t
 person types that one's digits. So no push shows over the setup, test or not (`PushPresentation`), and the page with the lines says
 where the digits come. iOS shows what arrives while the app is not in front, so there only those words help. After an attempt that
 failed while the computer could have been paired so, the page says to run `remove` there if it says "Paired with your iPhone".
+
+**A computer added with SSH** works like any other: the messages go through Rex and Beacon, whichever way the phone reaches Rex. But
+the push names the computer by its Tailscale address, and that is how the app finds it, by the name that Rex reports. So it needs
+Tailscale's HTTPS address for Rex on the computer, though not on the phone. Where Rex has none, Beacon's status has no `root`, so the
+item isn't there, and `pteron-sudo` hears at once that no phone can be asked.
 
 A computer whose notifications are off on this phone is not set up: it would never be asked. The first page says so in the place
 of Continue.

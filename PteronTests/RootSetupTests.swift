@@ -10,8 +10,7 @@ import Testing
 @MainActor
 struct RootSetupTests {
     private func reach(_ setup: RootSetup, _ w: RootWorld, _ condition: (RootSetup.Phase) -> Bool) async {
-        for _ in 0..<5000 where !condition(setup.phase) { await Task.yield() }
-        #expect(condition(setup.phase), "\(setup.phase)")
+        #expect(await eventually { condition(setup.phase) }, "\(setup.phase)")
         w.now += .seconds(1)
     }
 
@@ -50,13 +49,16 @@ struct RootSetupTests {
     /// Neither key nor random number exists before the computer has committed itself.
     @Test func theKeysAreMadeAfterTheCommitment() async throws {
         let w = RootWorld(), setup = w.setup()
+        var asked = 0
+        w.computer.onMessage = { message in
+            guard case .pair = message else { return }
+            asked += 1
+            #expect(setup.phase == .waiting && w.keys.made == 0 && w.computer.heard.allSatisfy { $0.bytes == RootMessage.pair.bytes })
+            if asked == 5 { w.computer.startPairing() }
+        }
         setup.start()
-        for _ in 0..<200 { await Task.yield() }
-        #expect(setup.phase == .waiting && w.keys.made == 0 && w.computer.heard.allSatisfy { $0.bytes == RootMessage.pair.bytes })
-        w.computer.startPairing()
-        w.computer.onMessage = { message in if case .pair = message { #expect(w.keys.made == 0) } }
         await reach(setup, w) { if case .confirming = $0 { true } else { false } }
-        #expect(w.keys.made == 1)
+        #expect(w.keys.made == 1 && asked == 5)
     }
 
     /// Hazard 9: a carrier that breaks off and starts again gets nothing without a tap.
@@ -69,7 +71,7 @@ struct RootSetupTests {
         #expect(setup.phase == .about(problem: RootSetupCopy.broke, another: true))
         let heard = w.computer.heard.count
         w.computer.startPairing()
-        await w.settle()
+        await w.quiet()
         #expect(w.computer.heard.count == heard && w.keys.made == 1)
         // A tap: another try, with other keys.
         _ = try await digits(w, setup)
@@ -145,7 +147,7 @@ struct RootSetupTests {
         w.computer.type(code)
         await reach(setup, w) { $0 == .question(code) }
         let heard = w.computer.heard.count
-        await w.settle()
+        await w.quiet()
         #expect(words == 1 && w.computer.heard.count == heard, "nothing is asked after it")
         setup.yes()
         #expect(w.center.pairings[w.id] != nil)
@@ -221,8 +223,7 @@ struct RootSetupTests {
             return forged.isMultiple(of: 2) ? computer.seal([1, 3], .paired, about: Data(count: 32), to: read)
                 : computer.seal([1, 3], .paired, about: Data(count: 32), to: read, from: stranger)
         }
-        for _ in 0..<200 { await Task.yield() }
-        #expect(forged > 2)
+        #expect(await eventually { forged > 2 })
         if case .question = setup.phase { Issue.record("asked") }
         setup.yes()
         #expect(w.center.pairings[w.id] == nil)
@@ -232,7 +233,7 @@ struct RootSetupTests {
     @Test func aTapAsTheQuestionAppearsSaysNothing() async throws {
         let w = RootWorld(), setup = w.setup(), code = try await digits(w, setup)
         w.computer.type(code)
-        for _ in 0..<5000 { if case .question = setup.phase { break } else { await Task.yield() } }
+        #expect(await eventually { setup.phase == .question(code) })
         setup.yes()
         setup.no()
         #expect(setup.phase == .question(code) && w.center.pairings[w.id] == nil)
@@ -249,7 +250,7 @@ struct RootSetupTests {
         await reach(setup, w) { $0 == .confirming(isAsking: true, problem: nil) }
         setup.left()
         w.keys.answer(.success(()))
-        await w.settle()
+        await w.quiet()
         #expect(setup.phase == .confirming(isAsking: false, problem: nil) && !w.computer.isConfirmed)
         w.now += .seconds(1)
         w.keys.answers = [.success(())]
@@ -264,7 +265,7 @@ struct RootSetupTests {
         w.isOff = true
         #expect(setup.notificationsAreOff)
         setup.start()
-        await w.settle()
+        await w.quiet()
         #expect(setup.phase == .about(problem: nil) && w.computer.heard.isEmpty)
         w.isOff = false
         setup.start()
@@ -352,9 +353,12 @@ struct RootSetupTests {
     }
 
     /// Both programs are published together, and a hash is a whole one.
-    @Test func thePublishedHashesAreWholeOrNone() {
+    @Test func thePublishedHashesAreWholeOrNone() throws {
         #expect(RootProgram.hashes.isEmpty || Set(RootProgram.hashes.keys) == Set(RootArch.allCases))
         for hash in RootProgram.hashes.values { #expect(hash.count == 64 && hash.allSatisfy { "0123456789abcdef".contains($0) }) }
+        // iOS shows this to everybody who turns on Require Face ID, so it names root commands from then on only.
+        let why = try #require(Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription") as? String)
+        #expect(why.contains("root command") == !RootProgram.hashes.isEmpty, "add: and each time you approve a root command for a computer")
         // Without one there is nothing to run, and Continue starts nothing.
         let w = RootWorld(), setup = RootSetup(id: w.id, computer: "Studio", arch: .x86, hashes: [:], center: w.center, isInFront: { true })
         setup.start()

@@ -572,6 +572,8 @@ final class WindowModel {
     var sshStart: SSHModel.Start?
     /// Connect with SSH as it is open here, to end with the window (`AppModel.windowClosed`).
     @ObservationIgnored weak var sshSetup: SSHModel?
+    /// The setup of root commands as it is open here, to end with the window too.
+    @ObservationIgnored weak var rootSetup: RootSetup?
 
     struct PairingStart: Equatable {
         var candidate: PairingCode.Candidate

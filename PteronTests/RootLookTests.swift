@@ -35,7 +35,7 @@ struct RootLookTests {
         w.computer.request = RootFixture.request(["apt-get", "remove", "-y", "nginx"], id: Data(repeating: 2, count: 32))
         look.start()
         look.tryAgain()
-        await w.settle()
+        await w.quiet()
         #expect(look.request == first)
         w.keys.answers = [.success(())]
         look.approve()
@@ -93,19 +93,18 @@ struct RootLookTests {
     @Test(arguments: ["left", "closed", "locked", "late"]) func whatEndsFaceIDEndsTheApproval(_ how: String) async throws {
         let w = try await world(), look = await w.look()
         look.approve()
-        await w.settle()
-        #expect(look.isProving && w.keys.isAsking)
+        #expect(await eventually { look.isProving && w.keys.isAsking })
         switch how {
         case "left": look.left()
         case "closed": look.close()
         case "locked": look.stop()
         default:
             w.now += .seconds(90)
-            try await eventually { !look.isProving }
+            #expect(await eventually { !look.isProving })
         }
         #expect(w.keys.proofs[0].ended)
         w.keys.answer(.success(()))
-        await w.settle()
+        await w.quiet()
         #expect(w.computer.approvals.isEmpty && w.computer.heard.count == 1)
         switch how {
         case "left": #expect(look.request != nil, "the command waits for another tap")
@@ -168,7 +167,7 @@ struct RootLookTests {
         w.now += .seconds(90)
         look.approve()
         #expect(w.keys.proofs.isEmpty)
-        try await eventually { look.phase == .ended(.nothing) }
+        #expect(await eventually { look.phase == .ended(.nothing) })
         #expect(RootEnd.nothing.text("Studio") == "Nothing waits on Studio any more." && w.settled == 1)
         // Late from the start.
         let later = w.plainLook()
@@ -207,7 +206,7 @@ struct RootLookTests {
         look.approve()
         look.deny()
         look.tryAgain()
-        await w.settle()
+        await w.quiet()
         #expect(w.keys.signed.count == 1 && w.computer.heard.count == 2, "nothing goes a second time")
         #expect(RootCopy.unsure == "Couldn't confirm. Look in the pane.")
     }
@@ -233,7 +232,7 @@ struct RootLookTests {
         #expect(look.phase == .ended(.running) && w.keys.signed.count == 1)
         #expect(Set(w.computer.heard.dropFirst().map(\.bytes)).count == 1 && w.computer.heard.count == 4)
 
-        let other = await w.look()
+        let other = await w.look(id: Data(repeating: 9, count: 32))
         w.computer.codes = Array(repeating: "busy", count: 200)
         w.keys.answers = [.success(())]
         other.approve()
@@ -263,7 +262,7 @@ struct RootLookTests {
         await look.work?.value
         #expect(look.phase == .closed && w.late == [.running])
 
-        let locked = await w.look()
+        let locked = await w.look(id: Data(repeating: 9, count: 32))
         w.computer.codes = ["busy"]
         w.computer.onMessage = { if case .approve = $0 { locked.stop() } }
         w.keys.answers = [.success(())]
@@ -281,7 +280,7 @@ struct RootLookTests {
         #expect(request.line == "apt-get purge -y nginx" && look.takesTouches)
         w.keys.answers = [.success(()), .success(())]
         look.approve()
-        await w.settle()
+        await w.quiet()
         #expect(!look.isProving && look.request == request && w.keys.proofs.isEmpty)
         #expect(await w.center.sign(request, w.keys.proof(""), pairing) == .failure(.cancelled) && w.keys.signed.isEmpty)
         #expect(w.computer.approvals.isEmpty)
@@ -374,11 +373,6 @@ struct RootLookTests {
         w.now += .seconds(1)
         look.approve()
         #expect(w.keys.proofs.isEmpty)
-        try await eventually { look.phase == .ended(.nothing) }
-    }
-
-    private func eventually(_ condition: () -> Bool) async throws {
-        for _ in 0..<2000 where !condition() { try await Task.sleep(for: .milliseconds(1)) }
-        #expect(condition())
+        #expect(await eventually { look.phase == .ended(.nothing) })
     }
 }

@@ -9,6 +9,7 @@ import SwiftUI
 /// are always on and have no setting.
 struct NotificationSettingsSection: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow: WindowModel?
     let theme: TermTheme
 
     @State private var confirm: Pending?
@@ -175,8 +176,11 @@ struct NotificationSettingsSection: View {
             Task { sheet = .details(name: row.name, rows: await push.details(for: row.id)?.rows() ?? []) }
         case .agentAccess: confirmAccess(row)
         case .rootCommands:
-            sheet = .root(RootSetup(id: row.id, computer: row.name, arch: push.rootArch(row.id), center: model.root,
-                                    isOff: { [prefs = model.prefs] in prefs.notificationsOff.contains(row.id) }, isInFront: RootApprovals.isInFront))
+            let setup = RootSetup(id: row.id, computer: row.name, arch: push.rootArch(row.id), center: model.root,
+                                  isOff: { [prefs = model.prefs] in prefs.notificationsOff.contains(row.id) },
+                                  isInFront: { [weak appWindow] in await RootApprovals.isInFront(appWindow) })
+            appWindow?.rootSetup = setup
+            sheet = .root(setup)
         case .remove:
             Task {
                 let copy = await push.removeConfirm(for: row.id)

@@ -50,12 +50,20 @@ import UIKit
     // MARK: The notification
 
     @Test func theNotificationNamesOnlyAComputer() throws {
-        let category = try #require(AppDelegate.notificationCategories.first { $0.identifier == "ROOT_REQUEST" })
+        let category = try #require(AppDelegate.notificationCategories().first { $0.identifier == "ROOT_REQUEST" })
         #expect(category.actions.isEmpty, "nothing can be approved from a notification")
         #expect(PushRegistration.version == 5)
         // Whatever else came with it is left where it is.
         #expect(route(true, ["command": "apt-get update", "ask": "00112233445566ff", "seconds": 90]) == route(true))
         #expect(route(true, category: "AGENT_CHOICE") == nil && route(true, ["server": ""]) == nil && route(true, ["server": 7]) == nil)
+        // Nor is it one of the requests that a notification or the watch can answer, whatever it is told to carry.
+        let studio = [PushAction.Server(id: "1", url: Self.address, hostName: nil)]
+        #expect(PushAction.ask(["server": Self.address], servers: studio) == nil && PushAction.target(["server": Self.address], servers: studio) == nil)
+        for other in AppDelegate.notificationCategories() where other.identifier != PushAction.choice {
+            #expect(!other.actions.contains { PushAction.role($0.identifier) != nil }, "\(other.identifier)")
+        }
+        #expect([RootMessage.ask(about: Data(count: 16)), .approve(identity: Data(count: 32), signature: Data(count: 64)), .deny(identity: Data(count: 32))]
+            .allSatisfy { ["root_ask", "root_answer"].contains($0.action) })
         // Not one that opens a pane.
         #expect(PushRoute(userInfo: ["server": Self.address]) == nil)
     }
@@ -71,7 +79,7 @@ import UIKit
 
         await desk.model.open(try #require(route(true)))
         let look = try await Hosted.eventually { desk.model.front.root.shown }
-        #expect(await Hosted.settle { look.request != nil })
+        #expect(await eventually { look.request != nil })
         #expect(look.request?.line == "apt-get update" && look.computer == "studio" && desk.computer.approvals.isEmpty)
         desk.model.front.root.locked()
     }
@@ -95,7 +103,7 @@ import UIKit
         #expect(Notice.shared.message == nil)
         await desk.model.open(try #require(route(true)))
         let look = try await Hosted.eventually { desk.model.front.root.shown }
-        #expect(await Hosted.settle { look.phase == .ended(.notPaired) })
+        #expect(await eventually { look.phase == .ended(.notPaired) })
         desk.model.front.root.locked()
     }
 
@@ -106,13 +114,163 @@ import UIKit
         desk.ask("apt-get", "update")
         await desk.model.open(try #require(route(true)))
         let look = try await Hosted.eventually { desk.model.front.root.shown }
-        #expect(await Hosted.settle { look.request != nil && look.takesTouches })
+        #expect(await eventually { look.request != nil && look.takesTouches })
         await desk.model.open(try #require(route(false)))
         #expect(Notice.shared.message == nil && desk.model.front.root.waiting != nil && look.request?.line == "apt-get update")
         look.deny()
-        #expect(await Hosted.settle { look.phase == .ended(.denied) })
+        #expect(await eventually { look.phase == .ended(.denied) })
         #expect(Notice.shared.message == "studio asks for root" && desk.model.front.root.waiting == nil)
         desk.model.front.root.locked()
+    }
+
+    // MARK: Several windows
+
+    /// A second window of the app, with a screen of its own.
+    private func second(_ desk: Desk) throws -> (WindowModel, UIWindow) {
+        let w = WindowModel(app: desk.model, later: true), screen = UIWindow(windowScene: try #require(desk.window.windowScene))
+        w.rooted = true
+        w.sceneID = "scene-2"
+        screen.rootViewController = UIViewController()
+        screen.isHidden = false
+        desk.model.windowList.join(w)
+        w.uiWindow = screen
+        return (w, screen)
+    }
+
+    /// One computer's request has its sheet in one window: where the person asked for it last. The one before
+    /// can't be tapped any more, and an answer that is on its way is not interrupted.
+    @Test func theSheetIsInOneWindow() async throws {
+        let desk = try await Desk(), one = desk.model.front, (two, screen) = try second(desk)
+        defer {
+            desk.window.isHidden = true
+            screen.isHidden = true
+            Notice.shared.place = nil
+        }
+        desk.ask("apt-get", "update")
+        one.root.open(desk.server)
+        let first = try await Hosted.eventually { one.root.shown }
+        #expect(await eventually { first.request != nil && first.takesTouches })
+        // Told in the window with the sheet, once that is over, and not beside it.
+        two.root.told(desk.server)
+        #expect(two.root.waiting == nil && one.root.waiting != nil && Notice.shared.message == nil)
+
+        two.used()
+        await desk.model.open(try #require(route(true)))
+        let look = try await Hosted.eventually { two.root.shown }
+        #expect(first.phase == .closed)
+        first.approve()
+        first.deny()
+        #expect(await eventually { look.request != nil && look.takesTouches && desk.presented == nil })
+        #expect(desk.computer.heard.count == 2 && desk.computer.approvals.isEmpty, "read twice, answered never")
+
+        // Its answer is on the way: the other window opens nothing over it.
+        let held = Held()
+        desk.model.root.carry = { [computer = desk.computer] _, message, mayLeave in
+            await held.wait()
+            return await computer.carry(message, mayLeave)
+        }
+        look.deny()
+        one.root.open(desk.server)
+        #expect(look.phase == .denying && one.root.shown?.isSettled != false && two.root.waiting != nil)
+        held.go()
+        #expect(await eventually { look.phase == .ended(.denied) })
+        for w in [one, two] { w.root.locked() }
+    }
+
+    /// Two looks at one request, as two windows would have them: the first answer counts, and the second sends
+    /// nothing and asks for no Face ID.
+    @Test func noRequestIsAnsweredTwice() async throws {
+        let w = RootWorld()
+        try await w.paired()
+        let first = await w.look(), second = await w.look()
+        #expect(first.request == second.request)
+        w.keys.answers = [.success(()), .success(())]
+        first.approve()
+        await first.work?.value
+        #expect(first.phase == .ended(.running))
+        second.approve()
+        #expect(second.phase == .ended(.answered) && w.keys.proofs.count == 1)
+        // The stand-in would take it again: this phone doesn't show it any more.
+        let third = await w.look()
+        #expect(third.phase == .ended(.answered) && RootEnd.answered.text("studio") == "Already answered. Look in the pane.")
+
+        // Both had Face ID's yes already.
+        let id = Data(repeating: 7, count: 32), a = await w.look(id: id), b = await w.look(id: id)
+        let request = try #require(a.request), pairing = try #require(w.center.pairings[w.id])
+        let signature = try await w.keys.signed(RootWire.approval(request.identity), pairing.keys), heard = w.computer.heard.count
+        #expect(await w.center.approve(w.id, request, signature, mayLeave: { true }) == .started)
+        #expect(await w.center.approve(w.id, request, signature, mayLeave: { true }) == .answered)
+        b.deny()
+        await b.work?.value
+        #expect(b.phase == .ended(.answered) && w.computer.heard.count == heard + 1)
+    }
+
+    /// A denial that may not have arrived, and an approval that never left, can be given again.
+    @Test func whatDidNotLeaveCanBeAnsweredAgain() async throws {
+        let w = RootWorld()
+        try await w.paired()
+        let first = await w.look()
+        w.computer.codes = ["timed_out"]
+        first.deny()
+        await first.work?.value
+        #expect(first.phase == .ended(.denyUnsure))
+        let again = await w.look(), request = try #require(again.request), pairing = try #require(w.center.pairings[w.id])
+        let signature = try await w.keys.signed(RootWire.approval(request.identity), pairing.keys)
+        #expect(await w.center.approve(w.id, request, signature, mayLeave: { false }) == .expired)
+        again.deny()
+        await again.work?.value
+        #expect(again.phase == .ended(.denied) && w.computer.approvals.isEmpty)
+    }
+
+    /// The app locks while Beacon is busy with something else, also when the sheet was closed before: nothing
+    /// leaves any more.
+    @Test func aLockEndsAnAnswerThatHasNotLeft() async throws {
+        for denies in [false, true] {
+            let w = RootWorld()
+            try await w.paired()
+            var locks = 0
+            w.center.locks = { locks }
+            let look = await w.look()
+            w.computer.codes = ["busy"]
+            w.computer.onMessage = { message in
+                if case .ask = message { return }
+                look.close()
+                locks += 1
+            }
+            w.keys.answers = [.success(())]
+            denies ? look.deny() : look.approve()
+            await look.work?.value
+            #expect(w.computer.approvals.isEmpty && w.computer.request != nil && w.computer.heard.count == 2)
+            #expect(w.late == [denies ? .denyUnsure : .unsure])
+        }
+    }
+
+    /// The lock takes the sheet of every window. A window that closes takes Face ID's question with it, and
+    /// leaves what it had to tell to the next.
+    @Test func everyWindowsSheetGoes() async throws {
+        let desk = try await Desk(), one = desk.model.front, (two, screen) = try second(desk)
+        defer {
+            desk.window.isHidden = true
+            screen.isHidden = true
+            Notice.shared.place = nil
+        }
+        desk.ask("apt-get", "update")
+        two.root.open(desk.server)
+        let look = try await Hosted.eventually { two.root.shown }
+        #expect(await eventually { look.request != nil && look.takesTouches })
+        one.root.told(desk.server)
+        #expect(two.root.waiting != nil)
+        desk.model.windowList.sceneGone(two)
+        #expect(look.phase == .closed && two.root.waiting == nil && Notice.shared.message == "studio asks for root")
+
+        let setup = RootSetup(id: UUID(), computer: "Desk", arch: .x86, center: desk.model.root, isInFront: { true })
+        let (three, other) = try second(desk)
+        defer { other.isHidden = true }
+        three.rootSetup = setup
+        setup.opened()
+        #expect(desk.model.root.isSettingUp)
+        desk.model.windowList.sceneGone(three)
+        #expect(!desk.model.root.isSettingUp, "or no notification would show again")
     }
 
     // MARK: The lock and the app's coming and going
@@ -123,41 +281,42 @@ import UIKit
         desk.ask("apt-get", "update")
         await desk.model.open(try #require(route(true)))
         #expect(desk.model.front.root.shown == nil && desk.computer.heard.isEmpty)
-        desk.model.lock.unlock()
-        await desk.lock.settle()
-        desk.lock.answer(.passed)
-        await desk.lock.settle()
+        await desk.lock.pass(desk.model.lock)
         let look = try await Hosted.eventually { desk.model.front.root.shown }
-        #expect(await Hosted.settle { look.request != nil && desk.presented != nil })
-        try? await Task.sleep(for: .milliseconds(800))
+        #expect(await eventually { look.request != nil && desk.presented?.isBeingPresented == false && look.takesTouches })
         desk.model.lock.enteredBackground()
         desk.lock.now += .seconds(61)
         desk.model.lock.willEnterForeground()
         #expect(look.phase == .closed)
-        #expect(await Hosted.settle { desk.presented == nil })
+        #expect(await eventually { desk.presented == nil })
     }
 
     /// Hazard 20. The command is on the sheet and nowhere else: not in a file, the log, a notice, or iOS's
     /// picture for the app switcher.
     @Test func nothingLeaves() async throws {
-        let desk = try await Desk(), marker = "zz-only-on-the-sheet", began = Date()
+        let desk = try await Desk(), moments = NotificationCenter(), scene = desk.window.windowScene, marker = "zz-only-on-the-sheet", began = Date()
         defer { desk.window.isHidden = true }
+        desk.model.front.root.moments = moments
         desk.ask("apt-get", "install", "-y", marker)
         await desk.model.open(try #require(route(true)))
         let sheet = try await Hosted.eventually { desk.presented }
         let look = sheet.look
-        #expect(await Hosted.settle { look.request?.line.contains(marker) == true && look.takesTouches })
+        #expect(await eventually { look.request?.line.contains(marker) == true && look.takesTouches })
         #expect(sheet.cover.isHidden)
-        for gone in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
-            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        for gone in [UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification] {
+            moments.post(name: UIScene.didActivateNotification, object: scene)
             #expect(sheet.cover.isHidden)
-            NotificationCenter.default.post(name: gone, object: nil)
+            moments.post(name: gone, object: nil)
+            #expect(sheet.cover.isHidden, "another window's")
+            moments.post(name: gone, object: scene)
             #expect(!sheet.cover.isHidden && sheet.cover.backgroundColor?.cgColor.alpha == 1 && sheet.view.subviews.last === sheet.cover, "\(gone.rawValue)")
         }
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        #expect(await Hosted.settle { look.takesTouches })
+        moments.post(name: UIScene.didActivateNotification, object: nil)
+        #expect(!sheet.cover.isHidden, "another window came to the front")
+        moments.post(name: UIScene.didActivateNotification, object: scene)
+        #expect(await eventually { look.takesTouches })
         look.deny()
-        #expect(await Hosted.settle { look.phase == .ended(.denied) })
+        #expect(await eventually { look.phase == .ended(.denied) })
         #expect(Notice.shared.message?.contains(marker) != true)
 
         let log = try OSLogStore(scope: .currentProcessIdentifier)
@@ -177,17 +336,17 @@ import UIKit
     @Test func leavingTheAppEndsFaceID() async throws {
         let w = RootWorld()
         try await w.paired()
-        let look = await w.look(), prefs = Prefs(defaults: try #require(UserDefaults(suiteName: "root-\(UUID().uuidString)")))
-        let sheet = RootSheetController(look: look, prefs: prefs, isThere: { true }, onClose: {})
+        let look = await w.look(), moments = NotificationCenter(), prefs = Prefs(defaults: try #require(UserDefaults(suiteName: "root-\(UUID().uuidString)")))
+        let sheet = RootSheetController(look: look, prefs: prefs, moments: moments, isThere: { true }, onClose: {})
         look.approve()
-        await w.settle()
+        #expect(await eventually { w.keys.isAsking })
         // Its own panel makes the app resign: the command stays readable beside it, and the question up.
-        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        moments.post(name: UIScene.willDeactivateNotification, object: nil)
         #expect(look.isProving && sheet.cover.isHidden && !w.keys.proofs[0].ended)
-        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        moments.post(name: UIScene.didEnterBackgroundNotification, object: nil)
         #expect(!look.isProving && w.keys.proofs[0].ended && !sheet.cover.isHidden)
         w.keys.answer(.success(()))
-        await w.settle()
+        await w.quiet()
         #expect(w.computer.approvals.isEmpty)
     }
 
@@ -276,7 +435,7 @@ import UIKit
         let wanted = ["Run This as Root on studio?", "Installs or updates ripgrep.", "Command", "Program: /usr/bin/apt-get", "Folder: /", "Input: none",
                       "Asked by: a program running as abe", "This gives the command full control of studio. " + RootCopy.rest, "Approve", "Deny"]
         var labels: [String] = []
-        _ = await Hosted.settle {
+        _ = await eventually {
             labels = Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel).filter(wanted.contains)
             return Set(labels) == Set(wanted)
         }
@@ -295,7 +454,7 @@ import UIKit
         let look = try await shown("unexplained"), window = Hosted.window(sheet(look, try prefs()))
         defer { window.isHidden = true }
         var labels: [String] = []
-        #expect(await Hosted.settle {
+        #expect(await eventually {
             labels = Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel)
             return labels.contains(RootCopy.deny)
         })
@@ -310,7 +469,7 @@ import UIKit
         let window = Hosted.window(RootSetupSheet(setup: setup, theme: try prefs().theme), size: CGSize(width: 402, height: 2400))
         defer { window.isHidden = true }
         var labels: [String] = []
-        #expect(await Hosted.settle {
+        #expect(await eventually {
             labels = Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel)
             return !Hosted.views(CodeText.View.self, in: window).isEmpty && labels.contains { $0.contains("Studio") }
         })
@@ -344,11 +503,11 @@ import UIKit
         #expect(app.shows(test: true, local: false).contains(.banner))
         let setup = RootSetup(id: desk.server.id, computer: "Desk", arch: .x86, center: desk.model.root, isInFront: { true })
         let window = Hosted.window(RootSetupSheet(setup: setup, theme: desk.model.prefs.theme))
-        #expect(await Hosted.settle { desk.model.root.isSettingUp })
+        #expect(await eventually { desk.model.root.isSettingUp })
         // Not even one that says it is the test.
         #expect(app.shows(test: true, local: false) == [] && app.shows(test: false, local: false) == [])
         window.rootViewController = UIViewController()
-        #expect(await Hosted.settle { !desk.model.root.isSettingUp })
+        #expect(await eventually { !desk.model.root.isSettingUp })
         #expect(app.shows(test: true, local: false).contains(.banner))
         window.isHidden = true
     }
@@ -407,8 +566,8 @@ import UIKit
                 let look = try await shown(state)
                 RootDemo.play(state, look)
                 if RootDemo.ends.contains(state) {
-                    #expect(await Hosted.settle { look.phase == .sent || look.isSettled || state == "unavailable" && look.phase != .asking(look.request!, problem: nil) && !look.isProving })
-                    if state != "sent" { #expect(await Hosted.settle { look.phase != .sent && look.phase != .denying && !look.isProving }) }
+                    #expect(await eventually { look.phase == .sent || look.isSettled || state == "unavailable" && look.phase != .asking(look.request!, problem: nil) && !look.isProving })
+                    if state != "sent" { #expect(await eventually { look.phase != .sent && look.phase != .denying && !look.isProving }) }
                 }
                 view = AnyView(sheet(look, prefs))
             }
@@ -428,6 +587,24 @@ import UIKit
                 try draw("-end")
             }
         }
+    }
+}
+
+/// Holds whoever waits until `go`.
+@MainActor
+private final class Held {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func go() {
+        isOpen = true
+        for w in waiting { w.resume() }
+        waiting = []
     }
 }
 

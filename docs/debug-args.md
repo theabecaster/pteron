@@ -328,7 +328,7 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   (the permission; Allow works), `note` (Allow is followed by what couldn't be changed), `unread`, `pane`, and
   `unsent`, `ended` and `unsure`, which come after a button. For example `-sample web-app/filters -choiceDemo danger`.
 - `-rootDemo <state>`: opens a made-up root command in its sheet, with nothing asked of any computer and nothing signed:
-  `install`, `restart`, `names`, `long`, `unexplained`; how it ends: `sent`, `running`, `notrun`, `unsure`, `denied`, `nothing`,
+  `install`, `restart`, `names`, `long`, `unexplained`; `faceid` (iOS's own panel over it); how it ends: `sent`, `running`, `notrun`, `unsure`, `denied`, `answered`, `nothing`,
   `unreached`, `notours`, `unread`, `tooold`, `changed`, `unavailable`; or a step of the setup: `setup-about`, `setup-off`, `setup-problem`, `setup-lines`,
   `setup-confirm`, `setup-digits`, `setup-question`, `setup-no`, `setup-paired`. For example `-sample web-app/filters -rootDemo install`.
 - `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the

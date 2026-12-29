@@ -29,6 +29,8 @@ enum RootCopy {
     static let notRun = "Not run."
     static let unsure = "Couldn't confirm. Look in the pane."
     static func notForThisPhone(_ computer: String) -> String { "Nothing for this \(DeviceWord.current) to approve on \(computer)." }
+    /// In another window, or before on this phone. How it ended is told there.
+    static let answered = "Already answered. Look in the pane."
     static let unread = "This request can't be read here, so it can't be approved."
 
     static func running(_ computer: String) -> String { "Running on \(computer)" }
@@ -56,6 +58,8 @@ enum RootCopy {
 enum RootRead: Equatable, Sendable {
     /// `until`: when it stops waiting, counted from before the question left.
     case asked(RootRequest, until: ContinuousClock.Instant)
+    /// This phone has given its answer to it.
+    case answered
     case nothing
     case unreached
     /// It doesn't open here. It may be meant for another phone.
@@ -72,10 +76,12 @@ enum RootApproval: Equatable, Sendable {
     case unsure
     /// It never left this phone: the time ran out or the app locked first.
     case expired
+    /// This phone has answered it before. Nothing was sent.
+    case answered
 }
 
 enum RootDenial: Equatable, Sendable {
-    case denied, nothing, unsure
+    case denied, nothing, unsure, answered
 }
 
 /// One look at one command that waits, from the tap to the sheet's end (docs/root-commands.md). What it shows
@@ -102,6 +108,8 @@ final class RootLook {
         var proof: @MainActor (String) -> any RootProof
         /// Asks for Face ID and signs the approval of this request.
         var sign: @MainActor (RootRequest, any RootProof) async -> Result<Data, RootSignFailure>
+        /// This phone has answered it, in another window.
+        var isAnswered: @MainActor (RootRequest) -> Bool = { _ in false }
         /// The app is in front, once iOS's own panel has gone.
         var isInFront: @MainActor () async -> Bool
         /// Sends it once. `mayLeave` is asked as the last thing before it leaves.
@@ -146,6 +154,14 @@ final class RootLook {
 
     var isProving: Bool { if case .proving = phase { true } else { false } }
 
+    /// The person answered, and how it ended isn't known yet.
+    var isAnswering: Bool {
+        switch phase {
+        case .proving, .sent, .denying: true
+        default: false
+        }
+    }
+
     /// Nothing here can be answered any more.
     var isSettled: Bool {
         switch phase {
@@ -176,6 +192,7 @@ final class RootLook {
                 phase = .asking(request, problem: nil)
                 moved()
                 startClock(until)
+            case .answered: end(.answered)
             case .nothing: end(.nothing)
             case .unreached:
                 phase = .unreached
@@ -222,6 +239,7 @@ final class RootLook {
     /// Asks for Face ID, for this request alone, and sends the approval if everything is still as it was.
     func approve() {
         guard case .asking(let request, _) = phase, RootCommand.sentence(request) != nil, takesTouches, !isOver else { return }
+        guard !parts.isAnswered(request) else { return end(.answered) }
         let proof = parts.proof(RootCopy.reason(computer))
         self.proof = proof
         phase = .proving(request)
@@ -259,6 +277,7 @@ final class RootLook {
         case .expired: if !isStopped { finish(.nothing) }
         // Never "not run", and nothing here leads to a second approval: it may have run.
         case .unsure: finish(.unsure)
+        case .answered: finish(.answered)
         }
     }
 
@@ -271,6 +290,7 @@ final class RootLook {
             case .denied: finish(.denied)
             case .nothing: finish(.nothing)
             case .unsure: finish(.denyUnsure)
+            case .answered: finish(.answered)
             }
         }
     }
@@ -331,6 +351,7 @@ extension RootLook.Parts {
                 guard let pairing, pairing == center.pairings[id] else { return .failure(.unavailable) }
                 return await center.sign(request, proof, pairing)
             },
+            isAnswered: { center.isAnswered($0) },
             isInFront: isInFront,
             approve: { await center.approve(id, $0, $1, mayLeave: $2) },
             deny: { await center.deny(id, $0) },
@@ -342,7 +363,7 @@ extension RootLook.Parts {
 enum RootEnd: Equatable {
     case nothing, notForThisPhone, unread, tooOld, notPaired
     case changed(String)
-    case running, late, notRun, unsure
+    case running, late, notRun, unsure, answered
     case denied, denyUnsure
 
     func text(_ computer: String) -> String {
@@ -357,6 +378,7 @@ enum RootEnd: Equatable {
         case .late: RootCopy.late
         case .notRun: RootCopy.notRun
         case .unsure: RootCopy.unsure
+        case .answered: RootCopy.answered
         case .denied: RootCopy.denied
         case .denyUnsure: RootCopy.denyUnsure(computer)
         }
@@ -365,7 +387,7 @@ enum RootEnd: Equatable {
     var symbol: String {
         switch self {
         case .nothing, .notForThisPhone: "clock"
-        case .running: "checkmark.circle"
+        case .running, .answered: "checkmark.circle"
         case .late, .notRun, .denied: "xmark.circle"
         case .unsure: "questionmark.circle"
         case .unread, .tooOld, .notPaired, .changed, .denyUnsure: "exclamationmark.triangle"

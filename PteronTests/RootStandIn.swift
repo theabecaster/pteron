@@ -198,7 +198,8 @@ final class RootWorld {
         center.now = { self.now }
         center.pause = {
             self.now += $0
-            await Task.yield()
+            // A moment of real time too, so a test that waits gets its looks in between.
+            try? await Task.sleep(for: .milliseconds(1))
         }
     }
 
@@ -206,7 +207,8 @@ final class RootWorld {
         try center.pairings.put(id, computer.pair(try await keys.make()))
     }
 
-    func settle() async { for _ in 0..<400 { await Task.yield() } }
+    /// For what must not happen: as long as it would have taken.
+    func quiet() async { try? await Task.sleep(for: .milliseconds(200)) }
 
     func look(_ command: String = "apt-get install -y ripgrep", id request: Data = Data(32..<64)) async -> RootLook {
         let words = command.split(separator: " ").map(String.init)

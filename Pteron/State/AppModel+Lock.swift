@@ -20,6 +20,7 @@ extension AppModel {
         glance.redacts = { [prefs] in prefs.requireFaceID }
         actionList.redacts = { [prefs] in prefs.requireFaceID }
         choiceAnswers.locks = { [lock] in lock.locks }
+        root.locks = { [lock] in lock.locks }
         actions.refuses = { [prefs] in prefs.requireFaceID }
         push.reconciler.textHidden = { [weak self] id in
             guard let self, let s = self.server(id) else { return }

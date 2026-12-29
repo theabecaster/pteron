@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import LocalAuthentication
 import SwiftUI
 
 /// `-rootDemo <state>` (testing, screenshots; docs/debug-args.md): a root command in its sheet, or a step of
@@ -51,7 +52,7 @@ enum RootDemo {
         "long": "apt-get install -y --no-install-recommends " + (1...40).map { "libexample-part\($0)-dev" }.joined(separator: " "),
     ]
     /// How an approval or a denial ends, or why there is nothing to answer.
-    nonisolated static let ends = ["sent", "running", "notrun", "unsure", "denied", "nothing", "unreached", "notours", "unread", "tooold", "changed", "unavailable"]
+    nonisolated static let ends = ["sent", "running", "notrun", "unsure", "denied", "answered", "nothing", "unreached", "notours", "unread", "tooold", "changed", "unavailable"]
 
     private final class NoProof: RootProof { func end() {} }
 
@@ -69,6 +70,7 @@ enum RootDemo {
             read: {
                 switch state {
                 case "nothing": .nothing
+                case "answered": .answered
                 case "unreached": .unreached
                 case "notours": .notForThisPhone
                 case "unread": .unread
@@ -76,8 +78,13 @@ enum RootDemo {
                 default: request(commands[state] ?? commands["install"]!).map { .asked($0, until: .now + .seconds(600)) } ?? .unread
                 }
             },
-            proof: { _ in NoProof() },
-            sign: { _, _ in
+            proof: { state == "faceid" ? FaceProof($0) : NoProof() },
+            sign: { _, proof in
+                // iOS's own panel, to be looked at. It signs nothing.
+                if let asked = (proof as? FaceProof)?.context {
+                    let passed = try? await asked.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: asked.localizedReason)
+                    return passed == true ? .success(Data(count: 64)) : .failure(.cancelled)
+                }
                 try? await Task.sleep(for: .milliseconds(300))
                 return switch state {
                 case "changed": .failure(.changed)
@@ -95,7 +102,7 @@ enum RootDemo {
 
     /// Taps the button that leads to `state`, as soon as it takes a tap.
     static func play(_ state: String, _ look: RootLook) {
-        guard ["sent", "running", "notrun", "unsure", "denied", "changed", "unavailable"].contains(state) else { return }
+        guard ["faceid", "sent", "running", "notrun", "unsure", "denied", "changed", "unavailable"].contains(state) else { return }
         Task {
             for _ in 0..<100 where !look.takesTouches || look.request == nil { try? await Task.sleep(for: .milliseconds(100)) }
             state == "denied" ? look.deny() : look.approve()
