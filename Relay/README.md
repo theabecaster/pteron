@@ -1088,6 +1088,13 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
   owner's own. Without it, or with something that is not such a key, this phone gets no desk
   presence across computers and is pushed to as before. Kept in devices.json, never logged;
   each registration sets it anew, so leaving it out takes it away.
+- `known_as` (from 0.13.0): optional, 1 to 128 visible ASCII characters. What this phone's pushes call this Rex
+  server: it stands as `server`, and as `thread-id` where that is the server's name (step 7), in every push
+  to this phone, a test's too. The app sends one for a computer it reaches over SSH
+  (`pteron-computer:<its own id for the computer>`), since such a server may have no address that the app
+  knows. It counts for the Rex server the registration came through: a Beacon that watches several keeps one for each. Each
+  registration sets it anew for that server. Anything else is left out, and logged without its text.
+  Beacon's own files and the holds go on by its own name for the server.
 - `push_version`: optional, a number (from 0.11.0). What the phone's app can take in a push. 2: a
   question whose record has no id (step 7). 3: also a finish that names its report, category
   `AGENT_DONE_ACT` (step 7). Left out, or not a number, it is 0. Each registration
@@ -1127,7 +1134,7 @@ Errors arrive as normal `client.perform` errors:
 | --- | --- |
 | `refused` | The Rex server did not identify the caller (`anonymous`). |
 | `bad_request` | A gateway that is not on the allowlist, a malformed secret, environment or device id, or a device id that is not the one at the end of the caller's label. |
-| `not_your_device` | That device id is registered to another identity. On the computer: `rex-duo-helper forget <device id>`. |
+| `not_your_device` | That device id is registered to another identity. On the computer: `rex-duo-helper forget <device id>`. From 0.13.0 the user Beacon runs as (`peer:<uid>`), on a Rex server on this computer, isn't refused: it could run `forget` there. So a phone that came through Tailscale can come through SSH. What it was allowed (`allow_agents`) doesn't go over, and the way back stays refused. `unregister_push` goes by the same rule. |
 | `secret_dropped` | The gateway already refused that secret. Mint a new one. |
 | `not_saved` | The registration could not be written to `devices.json`: `Pteron Beacon couldn't save that. Try again.` Nothing changed, in the file or in memory. `set_push_paused`, `set_push_private`, `set_keep_awake` and `unregister_push` answer the same way. What a phone said of `private` is the exception: when that can't be saved, its notifications go without words, whatever it asked for. |
 | `not_supported` | An app that predates the gateway (a `token`, no `push_secret`): `This Pteron Beacon needs a newer Pteron app.` |
@@ -2385,7 +2392,7 @@ minutes; the app renews it every 60 s. A connection alone, or a claim older than
 `{active: false}`, `client_left`, a client the list shows as `lost` (removed then) and a Beacon
 restart all end it. A renewal is logged only at `--verbose`.
 
-**One stack per server.** `thread-id` is the server's address (at most 256 bytes), and a
+**One stack per server.** `thread-id` is the server's address, or the phone's name for it (`known_as`) (at most 256 bytes), and a
 pane's notices share the collapse id `<block>-n`, so a second replaces the first.
 
 **No notices from status panes.** A desktop notification is looked at after 1 s: from a pane

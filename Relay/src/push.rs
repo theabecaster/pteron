@@ -213,6 +213,13 @@ impl PushMessage {
         PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ask, ..self.without_wait() }
     }
 
+    /// The same push with its server called `name`, as the phone it goes to knows it (`Device::known_as`),
+    /// and its stack with it where that is the server's.
+    pub fn known_as(&self, name: &str) -> PushMessage {
+        let thread_id = if self.thread_id == stack(&self.server) { stack(name) } else { &self.thread_id };
+        PushMessage { server: name.into(), thread_id: thread_id.into(), ..self.clone() }
+    }
+
     /// The same push without the wait: the category without actions and no `record`, `fp` or
     /// `at`, which is the payload every gateway takes.
     pub fn without_wait(&self) -> PushMessage {
@@ -377,6 +384,15 @@ impl PushMessage {
     }
 }
 
+/// The stack of a server's pushes: its name, at most 256 bytes of it.
+fn stack(server: &str) -> &str {
+    let mut end = server.len().min(256);
+    while !server.is_char_boundary(end) {
+        end -= 1;
+    }
+    &server[..end]
+}
+
 impl PushMessage {
     /// What an agent push or a notice looks like on the phone: a server's pushes form one stack
     /// (`thread-id` is the server's address, at most 256 bytes), and a pane's notices replace
@@ -386,11 +402,7 @@ impl PushMessage {
             return self;
         }
         if !self.server.is_empty() {
-            let mut end = self.server.len().min(256);
-            while !self.server.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.thread_id = self.server[..end].to_string();
+            self.thread_id = stack(&self.server).into();
         }
         if self.category == PushCategory::Notice && !self.block_id.is_empty() {
             self.collapse_id = Some(notice_collapse_id(&self.block_id));

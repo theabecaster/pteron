@@ -171,6 +171,13 @@ describe("the payload the helper sends", () => {
     expect(gw.calls[0]?.body).toBe(JSON.stringify(JSON.parse(body).payload));
   });
 
+  it("passes on a name the phone gave its computer, in place of an address", async () => {
+    const server = "pteron-computer:6B29FC40-CA47-1067-B31D-00DD010662DA";
+    const payload = { ...BLOCKED.payload, aps: { ...BLOCKED.payload.aps, "thread-id": server }, server };
+    expect((await gw.push(device.push_secret, { ...BLOCKED, payload })).status).toBe(200);
+    expect(gw.calls[0]?.body).toBe(JSON.stringify(payload));
+  });
+
   it("is accepted with every field at its longest", async () => {
     const payload = {
       aps: {
