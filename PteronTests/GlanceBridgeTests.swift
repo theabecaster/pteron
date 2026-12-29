@@ -38,12 +38,6 @@ import Testing
             transfers.append(WatchPayload.snapshot(in: info) ?? Data())
         }
 
-        /// A session that says there is no watch.
-        func openAlone() {
-            isActivated = true
-            onEvent?(.activated)
-        }
-
         /// A paired watch with the app, activated.
         func open() {
             isActivated = true
@@ -84,27 +78,6 @@ import Testing
             for _ in 0..<20 { await Task.yield() }
             try? await Task.sleep(nanoseconds: 30_000_000)
         }
-    }
-
-    /// Allow Once on a notification asks for it (`NotificationRoom`).
-    @Test func whetherAWatchIsPairedIsKnownOnceTheSessionSaysSo() {
-        let paired = World(), alone = World(), none = World()
-        none.link.isSupported = false
-        var told = 0
-        paired.bridge.watchChanged = { told += 1 }
-        var toldNone = 0
-        none.bridge.watchChanged = { toldNone += 1 }
-        for world in [paired, alone, none] {
-            #expect(world.bridge.isWatchPaired == nil)
-            world.bridge.listen()
-        }
-        #expect(paired.bridge.isWatchPaired == nil && alone.bridge.isWatchPaired == nil && none.bridge.isWatchPaired == false && toldNone == 1)
-        paired.link.open()
-        alone.link.openAlone()
-        #expect(paired.bridge.isWatchPaired == true && alone.bridge.isWatchPaired == false && told == 1)
-        paired.link.isPaired = false
-        paired.link.onEvent?(.watchChanged)
-        #expect(paired.bridge.isWatchPaired == false && told == 2)
     }
 
     @Test func theSessionIsNotMadeBeforeTheFirstSnapshot() {

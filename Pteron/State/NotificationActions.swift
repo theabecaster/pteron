@@ -306,7 +306,7 @@ final class NotificationActions {
         var choose: @MainActor (PushAction.Ask, AgentChoice.Decision.Role, _ shown: String,
                                 _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd = { _, _, _, _ in .unreached }
         /// Whether this iPhone shows a request's notification whole now (`NotificationRoom.showsWhole`).
-        var showsWhole: @MainActor () -> Bool? = { nil }
+        var showsWhole: @MainActor () -> Bool = { false }
     }
 
     /// One action's end: what became of the notification is decided once, and iOS is told once.
@@ -375,7 +375,6 @@ final class NotificationActions {
     private let background: @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void
     private var model: Model?
     private var waiting: [CheckedContinuation<Model?, Never>] = []
-    private var roomWaiting: [CheckedContinuation<Void, Never>] = []
     /// The replies taken since the launch, by their notification's identifier.
     private var replies: Set<String> = []
     /// The same for Deny and Allow Once, by tap.
@@ -461,7 +460,7 @@ final class NotificationActions {
     /// Deny or Allow Once, from the tap to what the notification becomes, with the limits of the other
     /// actions. An answer that may have left is told as such, also when the time runs out. Allow Once is refused
     /// when the notification may not have been whole, before anything is asked and again as the last thing
-    /// before the answer leaves. Each time it has to be certain.
+    /// before the answer leaves.
     private func choose(_ role: AgentChoice.Decision.Role, _ response: PushActionResponse, handled: @escaping @MainActor () -> Void) async {
         let job = Job(handled)
         let expiry = Expiry()
@@ -493,7 +492,7 @@ final class NotificationActions {
                 guard let model = await self.attached(), let ask = PushAction.ask(response.info, servers: model.servers()) else { return nil }
                 if role != .deny {
                     let fits = NotificationRoom.holds(title: response.title, subtitle: response.subtitle, body: response.body)
-                    guard fits, await self.showsWhole(model) else {
+                    guard fits, model.showsWhole() else {
                         cut = true
                         return nil
                     }
@@ -501,7 +500,7 @@ final class NotificationActions {
                 return await model.choose(ask, role, response.body) { [hidesText = self.hidesText] in
                     // Turned on since the notification came, Require Face ID holds for it too.
                     guard !expiry.expired, !over, !hidesText() else { return false }
-                    guard role == .deny || model.showsWhole() == true else {
+                    guard role == .deny || model.showsWhole() else {
                         cut = true
                         return false
                     }
@@ -610,25 +609,6 @@ final class NotificationActions {
                 self.waiting.append(c)
             }
         }
-    }
-
-    /// More may be known of the watch: an Allow Once that waits for it looks again.
-    func roomChanged() {
-        let waiting = roomWaiting
-        roomWaiting = []
-        for w in waiting { w.resume() }
-    }
-
-    /// Whether the notification is surely shown whole. After a launch for the tap it takes a moment until
-    /// it is known whether there is a watch: that is waited for, `modelLimit` at most.
-    private func showsWhole(_ model: Model) async -> Bool {
-        await within(parts.modelLimit) { [weak self] () -> Bool? in
-            while model.showsWhole() == nil {
-                guard let self else { return nil }
-                await withCheckedContinuation { self.roomWaiting.append($0) }
-            }
-            return model.showsWhole()
-        } ?? false
     }
 
     /// Which of the work and the limit ended first. Used on the main actor only.

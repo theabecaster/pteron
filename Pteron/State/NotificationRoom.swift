@@ -8,8 +8,6 @@ struct NotificationRoom: Equatable {
     var text: UIContentSizeCategory
     /// The screen upright, in points: less with Display Zoom.
     var screen: CGSize
-    /// Whether a watch is paired with this iPhone. Nil: not known yet.
-    var hasWatch: Bool?
 
     /// The smallest screen that was measured, whole up to the standard text size, and the height from which it
     /// was whole at every size but the accessibility ones.
@@ -18,12 +16,11 @@ struct NotificationRoom: Equatable {
     /// Wider is an iPad or the open Duo, which show a notification in another form that wasn't measured.
     static let widest: CGFloat = 500
 
-    /// Nil: not known yet. A notification shows on the watch as well, with its buttons, and nothing tells the
-    /// app where one was tapped. How much of the text is seen there isn't known.
-    var showsWhole: Bool? {
-        guard !text.isAccessibilityCategory, text != .unspecified, (Self.smallest.width...Self.widest).contains(screen.width), screen.height >= Self.smallest.height,
-              text <= .large || screen.height >= Self.tall else { return false }
-        return hasWatch.map { !$0 }
+    /// It holds for the iPhone. A watch showed the whole text above its buttons wherever it was measured, and
+    /// nothing tells the app where a button was tapped, so this is asked for a tap there too.
+    var showsWhole: Bool {
+        !text.isAccessibilityCategory && text != .unspecified && (Self.smallest.width...Self.widest).contains(screen.width) && screen.height >= Self.smallest.height
+            && (text <= .large || screen.height >= Self.tall)
     }
 
     /// Whether these texts are within what was measured. Beacon keeps to it (`WHOLE_COLUMNS` in
@@ -49,7 +46,7 @@ struct NotificationRoom: Equatable {
     }
 
     @MainActor
-    static func now(hasWatch: Bool?) -> NotificationRoom {
-        NotificationRoom(text: UIApplication.shared.preferredContentSizeCategory, screen: UIScreen.main.fixedCoordinateSpace.bounds.size, hasWatch: hasWatch)
+    static func now() -> NotificationRoom {
+        NotificationRoom(text: UIApplication.shared.preferredContentSizeCategory, screen: UIScreen.main.fixedCoordinateSpace.bounds.size)
     }
 }

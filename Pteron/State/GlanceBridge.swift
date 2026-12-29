@@ -66,16 +66,6 @@ final class GlanceBridge {
     /// Answers an action from the watch, given as bytes. Set by `AppModel`.
     var answer: (@MainActor (Data) async -> WatchActionResult)?
 
-    /// Something about the watch changed, or became known.
-    var watchChanged: (@MainActor () -> Void)?
-
-    /// Whether a watch is paired with this iPhone. Nil until the session says so.
-    var isWatchPaired: Bool? {
-        guard started else { return nil }
-        guard let link else { return false }
-        return link.isActivated ? link.isPaired : nil
-    }
-
     /// `link` is asked once, at the first snapshot or at `listen()`.
     init(parts: Parts = Parts(), link: @escaping @MainActor () -> WatchLink?) {
         self.parts = parts
@@ -116,10 +106,7 @@ final class GlanceBridge {
     private func start() {
         guard !started else { return }
         started = true
-        guard let link = makeLink(), link.isSupported else {
-            watchChanged?()
-            return
-        }
+        guard let link = makeLink(), link.isSupported else { return }
         self.link = link
         link.onEvent = { [weak self] in self?.handle($0) }
         link.onAction = { [weak self] data in
@@ -137,7 +124,6 @@ final class GlanceBridge {
         NSLog("GLANCE_WATCH %@ activated=%d paired=%d installed=%d", String(describing: event), link.isActivated ? 1 : 0,
               link.isPaired ? 1 : 0, link.isWatchAppInstalled ? 1 : 0)
         #endif
-        defer { watchChanged?() }
         switch event {
         case .activated:
             installed = link.isWatchAppInstalled

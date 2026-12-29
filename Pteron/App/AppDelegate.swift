@@ -19,7 +19,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// notification is expanded.
     ///
     /// Show comes before them and opens the app, as a tap does: a Double Tap at the wrist runs the
-    /// first action that isn't marked as destructive, and that must never send anything.
+    /// first action that isn't marked as destructive, and that must never send anything. On a
+    /// request, a destructive Show would hand the Double Tap to Deny, and a destructive Deny after it to Allow Once.
     ///
     /// `allows`: false leaves Allow Once out, where a request's notification may not be whole
     /// (`NotificationRoom`). A tap on it is checked again.
@@ -47,11 +48,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private let actions = NotificationActions()
     /// Whether the registered category has Allow Once. Nil: none is registered yet.
     private var offersAllow: Bool?
-    /// Keeps a launch in the background running until it is known whether there is a watch: Allow Once
-    /// is registered only then, and stays away until the next launch if iOS suspends the app before.
-    private(set) var watchTask: BackgroundTask?
-    /// Hands the categories to the system. Tests have their own.
-    var register: @MainActor (Set<UNNotificationCategory>) -> Void = { UNUserNotificationCenter.current().setNotificationCategories($0) }
 
     /// The model `PteronApp.init` made, handed over through this one slot. It exists because
     /// SwiftUI builds the `App` value before this delegate exists, so `init` has no delegate
@@ -95,25 +91,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 guard let model else { return .unreached }
                 return await model.answerChoice(ask, role, shown: shown, mayLeave: mayLeave)
             },
-            showsWhole: { [weak model] in NotificationRoom.now(hasWatch: model?.bridge.isWatchPaired).showsWhole }))
-        model.bridge.watchChanged = { [weak self] in self?.registerCategories() }
-        if model.bridge.isWatchPaired == nil, watchTask == nil { watchTask = BackgroundTask(name: "watch_known") {} }
-        registerCategories()
+            showsWhole: { NotificationRoom.now().showsWhole }))
     }
 
-    /// Again when the text size or the watch changes: what is registered then holds for the
+    /// Again when the text size changes: what is registered then holds for the
     /// notifications that are there too.
     @objc private func registerCategories() {
-        let hasWatch = (model ?? Self.launchModel)?.bridge.isWatchPaired
-        let allows = NotificationRoom.now(hasWatch: hasWatch).showsWhole == true
-        if allows != offersAllow {
-            offersAllow = allows
-            register(Self.notificationCategories(allows: allows))
-        }
-        actions.roomChanged()
-        guard hasWatch != nil else { return }
-        watchTask?.end()
-        watchTask = nil
+        let allows = NotificationRoom.now().showsWhole
+        guard allows != offersAllow else { return }
+        offersAllow = allows
+        UNUserNotificationCenter.current().setNotificationCategories(Self.notificationCategories(allows: allows))
     }
 
     func application(_ application: UIApplication,
