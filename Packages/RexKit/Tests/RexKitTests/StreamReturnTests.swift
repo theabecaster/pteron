@@ -13,6 +13,7 @@ final class StreamReturnTests: XCTestCase {
     private var logs: [SleepLog] = []
 
     override func tearDown() async throws {
+        for s in streams { s.stop() }
         for log in logs {
             for d in log.held { log.release(d) }
         }
@@ -188,7 +189,56 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertTrue(dropped)
     }
 
+    /// The app leaves again while a return's check is open, and the pong of that check comes there.
+    func testAPongThatComesWhileTheFrameIsKeptLowersNothing() async {
+        let link = FakeLink()
+        let (s, sink, _) = await current(link)
+        sink.screenItHeld = true
+        s.wake()
+        await settle()
+        s.send(text: "x")
+        s.leftFront()
+        s.control.enteredBackground()
+        link.sockets[0].pong()
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertEqual(link.written, [])
+        // The return asks again, and that pong is the one that counts.
+        s.wake()
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, 2)
+        XCTAssertEqual(link.written, [])
+        link.sockets[0].pong()
+        let sent = await eventually { link.written == ["x"] }
+        XCTAssertTrue(sent)
+        XCTAssertFalse(s.isFenced)
+    }
+
     // MARK: The control connection
+
+    /// The data socket answered before the control connection was replaced: it is the old client's all
+    /// the same, and nothing queued may go to a pane that shows a stream the server has ended.
+    func testANewClientsWelcomeEndsASocketThatHadAnswered() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.wake()
+        await settle()
+        link.sockets[0].pong()
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+        link.disconnect()
+        s.send(text: "x")
+        link.clientGeneration += 1
+        link.plans = [.silent]
+        link.connect()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertTrue(link.sockets[0].aborted)
+        let again = await eventually { link.sockets.count == 2 && !link.sockets[1].sent.isEmpty }
+        XCTAssertTrue(again)
+        XCTAssertTrue(link.sockets.last?.isHello == true)
+        await settle()
+        XCTAssertEqual(link.written, [])
+    }
 
     /// The control connection was replaced before it gave its verdict, by one that goes on with the
     /// same client or by one with a new one.

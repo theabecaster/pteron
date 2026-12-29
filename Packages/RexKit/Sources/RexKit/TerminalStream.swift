@@ -1187,7 +1187,8 @@ public final class TerminalStream {
 
     /// The app leaves the front, or the pane's window does, and the host keeps this frame on show
     /// until the return has caught up, while the stream runs on. What the program writes until the
-    /// next `wake()` is on no screen the user sees, whether the fence was up for it or not.
+    /// next `wake()` is on no screen the user sees, whether the fence was up for it or not. That
+    /// `wake()` has to come, on screen or off it: a fence that is up for a check waits for it.
     public func leftFront() { keptFrame = true }
 
     /// Raises the fence and asks the data socket, on that socket, whether it still works.
@@ -1204,7 +1205,10 @@ public final class TerminalStream {
             guard let self, self.wakeCheck?.serial == serial else { return }
             self.wakeCheck = nil
             // The waiting `receive` fails with the socket and handles the drop.
-            if answered { self.arriveIfCurrent() } else { self.drop(socket, gen: myGen) }
+            guard answered else { return self.drop(socket, gen: myGen) }
+            // Under a kept frame it is an earlier return's pong, and may be as old as that: the
+            // next `wake()` checks anew.
+            if !self.keptFrame { self.arriveIfCurrent() }
         }
         // The control connection's verdict decides (`settleCheck()`, `hostDied()`).
         if !control.awaitsVerdict { judge(after: wakeTimeout) }
@@ -1214,12 +1218,12 @@ public final class TerminalStream {
     /// behind them: it is looked at again every `wakeTimeout`, for `wakeCap` in all. A newer wait
     /// takes the place of this one.
     private func judge(after first: Duration) {
-        guard wakeCheck != nil else { return }
+        guard let check = wakeCheck else { return }
         wakeSerial += 1
         let mine = wakeSerial, sleep = self.sleep
         wakeCheck?.wait = mine
         Task { [weak self] in
-            var next = first
+            var next = min(first, Self.wakeCap - check.waited)
             while true {
                 await sleep(next)
                 guard let self, var check = self.wakeCheck, check.wait == mine, let socket = self.ws else { return }
@@ -1233,7 +1237,7 @@ public final class TerminalStream {
                 }
                 check.seen = self.received
                 self.wakeCheck = check
-                next = self.wakeTimeout
+                next = min(self.wakeTimeout, Self.wakeCap - check.waited)
             }
         }
     }
@@ -1300,13 +1304,15 @@ public final class TerminalStream {
         retrySerial += 1
         attachRetries = 0
         echoCleared(.reconnected)
-        // The connection that owed a verdict on the return is gone, and this one is the verdict. A
-        // new client's welcome says that the server has ended this stream.
-        if clientSurvives {
-            settleCheck()
-        } else if wakeCheck != nil, let socket = ws {
+        if live, !clientSurvives, let socket = ws {
+            // A new client's welcome says that the server has ended this stream, whatever the
+            // socket answered before.
             wakeCheck = nil
+            fence.raise(exact: hasScreen)
             drop(socket, gen: gen)
+        } else {
+            // The connection that owed a verdict on the return is gone, and this one is the verdict.
+            settleCheck()
         }
         if waitingForControl, !stopped {
             waitingForControl = false

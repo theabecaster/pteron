@@ -1905,6 +1905,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             PerfProbe.active?.mounted(self, kind: .resumed)  // PERF
         } else {
             quietUntil = 0
+            // Out of its window meanwhile: its stream still waits for the return (`leftFront`).
+            if backgroundedAt != nil, started { stream.wake() }
         }
         // The kept frame stays while the stream catches up behind its fence, and goes now if
         // there is nothing to catch up.

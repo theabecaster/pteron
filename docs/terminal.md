@@ -178,9 +178,11 @@ socket to a host whose control connection has no welcome; it waits on
     link takes far longer than those waits. A socket that delivered since the last look has 2.5 s
     more, 60 s in all (`TerminalStream.judge`); then it is dropped, and the RESUME goes on.
   - While reading is paused no pong can come: the wait starts over when reading goes on.
-  - Each return has a check of its own: an older one's pong or wait says nothing about it.
-  - A control connection that is replaced before its verdict settles the check too: the 0.5 s start,
-    or the socket is dropped at once if the server started a new client.
+  - Each return has a check of its own: an older one's pong or wait says nothing about it, and a
+    pong that comes while the app is away again lowers no fence.
+  - A control connection that is replaced before its verdict settles the check too: the 0.5 s start.
+  - If the server started a new client, the old one's data socket is dropped at the welcome, behind
+    the fence, even one that has answered: its stream is over.
   - The pong is asked for behind the messages (`StreamSocket.pingBehindMessages`): it counts once
     everything before it was read and used.
 - When a ping of the control connection is late and waits on only because other sockets deliver,
