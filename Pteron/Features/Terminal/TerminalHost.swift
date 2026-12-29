@@ -1703,14 +1703,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// locked under it, and while it shows the program hears nothing of its focus, once afterwards
     /// where it is; and a keyboard that goes away meanwhile doesn't resize a program on the alternate
     /// screen, twice for nothing: the pane keeps its grid until the keyboard has had time to be back.
-    func setUnderSaved(_ on: Bool) {
+    /// `keyboard`: a pane beside it has the keyboard, whose room is this one's too.
+    func setUnderSaved(_ on: Bool, keyboard: Bool = false) {
         guard on != underSaved else { return }
         underSaved = on
         savedHoldEnd?.cancel()
         savedHoldEnd = nil
         if on {
-            let keyboard = term.isFirstResponder || composeHoldsKeyboard || findFieldHoldingKeyboard != nil
-            if savedHold == nil, keyboard, fitted, let grid = claimWanted { savedHold = (grid, bounds.width) }
+            if savedHold == nil, keyboard || hasKeyboard, fitted, !isParked, let grid = claimWanted { savedHold = (grid, bounds.width) }
             term.focusUntold = true
             term.builtScroller?.endProgramScroll()
         }
@@ -1723,6 +1723,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         savedHoldEnd = end
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.uncoverSettle, execute: end)
     }
+
+    /// The keyboard is this pane's: the terminal's, Compose's or find's.
+    var hasKeyboard: Bool { term.isFirstResponder || composeHoldsKeyboard || findFieldHoldingKeyboard != nil }
 
     private func releaseSavedHold() {
         guard savedHold != nil else { return }

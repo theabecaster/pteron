@@ -93,7 +93,9 @@ final class WindowPanes {
     func setUnderSaved(_ on: Bool) {
         guard on != underSaved else { return }
         underSaved = on
-        for host in hosts.allObjects { host.setUnderSaved(on) }
+        // Asked before the first of them gives the keyboard up.
+        let all = hosts.allObjects, keyboard = on && all.contains(where: \.hasKeyboard)
+        for host in all { host.setUnderSaved(on, keyboard: keyboard) }
     }
 
     /// A pane has news of its screen: it is current, or it closed. The saved text over it may go.
