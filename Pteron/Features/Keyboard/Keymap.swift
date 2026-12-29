@@ -114,6 +114,14 @@ enum AppAction {
     /// A key bound to a Lua function: send the key itself with `client.key`.
     case forwardKey
 
+    /// Writes input for the pane's program by itself.
+    var types: Bool {
+        switch self {
+        case .sendKey, .paste, .forwardKey: true
+        default: false
+        }
+    }
+
     /// Nil when the app can't perform the action; the next binding on the key, or the terminal, gets it.
     /// The pane and tab order commands resolve only where the pane's server can run them
     /// (`panes`, `PaneArrange.isAvailable`), so elsewhere their keys fall through as before.

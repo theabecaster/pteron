@@ -111,17 +111,19 @@ extension GhosttyTerminalView {
         sendTyped(GhosttyInputKeymap.typed(txt))
     }
 
-    func pasteText(_ s: String) {
+    /// `bracketed`: the mode a check of `s` went by; nil for the program's now.
+    func pasteText(_ s: String, bracketed: Bool? = nil) {
         resetInputDocument()
-        sendInput(core.input.paste(s))
+        sendInput(bracketed.map { GhosttyInputMirror.paste(s, bracketed: $0) } ?? core.input.paste(s))
     }
 
     /// Compose's message as the program takes a paste: bracketed when it asked for bracketed
     /// paste, so an agent takes it whole and the Return after it as Return. The view returns to
     /// the newest line, as for any input; the caller writes the bytes (`TerminalHost.sendCompose`).
-    func messageBytes(_ s: String) -> [UInt8] {
+    /// `bracketed`: how the program takes a paste, read once with whether to ask about this one.
+    func messageBytes(_ s: String, bracketed: Bool) -> [UInt8] {
         resetInputDocument()
-        let bytes = core.input.paste(s)
+        let bytes = GhosttyInputMirror.paste(s, bracketed: bracketed)
         if !bytes.isEmpty { scrollToBottomForInput() }
         return bytes
     }
@@ -144,6 +146,10 @@ extension GhosttyTerminalView {
     /// host asks the user first.
     func pasteNeedsConfirmation(_ s: String) -> Bool { core.input.pasteNeedsConfirmation(s) }
 
+    /// How the program takes a paste now. It may change on another thread at any moment: whoever
+    /// asks about a paste and then makes its bytes reads this once.
+    var bracketedPaste: Bool { core.input.modes.bracketedPaste }
+
     /// Who may let the program write the pasteboard (OSC 52): asked on the main actor for each
     /// write; a refused write is dropped.
     func setProgramClipboardGate(_ gate: @escaping @MainActor () -> Bool) { core.clipboard.setGate(gate) }
@@ -153,7 +159,7 @@ extension GhosttyTerminalView {
 
 extension GhosttyTerminalView {
     /// Not under a cover (the agent board, the app's lock): a covered pane takes no keyboard.
-    override var canBecomeFirstResponder: Bool { !takesNothing }
+    override var canBecomeFirstResponder: Bool { !covered && !locked }
 
     override func becomeFirstResponder() -> Bool {
         let was = isFirstResponder
@@ -196,7 +202,7 @@ extension GhosttyTerminalView {
     /// catching up) is made up for by the next call: the host calls this when the stream is
     /// current again. A focus report isn't typing: it doesn't scroll the view.
     func sayFocus(_ moment: ProgramFocus.Moment) {
-        guard let gained = programFocus.due(at: moment) else { return }
+        guard !focusUntold, let gained = programFocus.due(at: moment) else { return }
         let report = core.input.focusReport(gained: gained)
         guard !report.isEmpty else {
             // A program that doesn't ask is told nothing, now or later for this change.
@@ -544,6 +550,13 @@ extension GhosttyTerminalView {
     /// foreground.
     private var mayRepeatKeys: Bool {
         isFirstResponder && window != nil && UIApplication.shared.applicationState == .active
+    }
+
+    /// Keys that are down now were not typed at the screen that comes: their release says nothing.
+    func forgetKeysDown() {
+        stopKeyRepeat()
+        inputState.pending = nil
+        inputState.down.removeAll()
     }
 
     func stopKeyRepeat() {

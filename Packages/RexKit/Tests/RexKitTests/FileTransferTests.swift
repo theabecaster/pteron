@@ -193,6 +193,37 @@ final class FileTransferTests: XCTestCase {
         try await task.value
     }
 
+    /// The program in front changed while the bytes went: the server isn't told that the file is
+    /// whole, so it types nothing.
+    func testABatchThatMayNotFinishIsCutOffBeforeItsEnd() async {
+        let link = link()
+        serveAll(link)
+        var asked = 0
+        do {
+            try await uploader(link).send([item("a", bytes(10))], mayFinish: {
+                asked += 1
+                XCTAssertEqual(link.sockets[0].sent.count, 2, "the hello and its bytes")
+                return false
+            }, progress: { _, _ in })
+            XCTFail("expected a failure")
+        } catch { XCTAssertEqual(error as? FileUploader.Failure, .cancelled) }
+        XCTAssertEqual(asked, 1)
+        XCTAssertFalse(link.sockets[0].sent.contains([]))
+        XCTAssertTrue(link.sockets[0].closed)
+        XCTAssertEqual(link.sockets.count, 1)
+    }
+
+    /// A draft's file is tried once: a later try would type its path without the person.
+    func testALostBatchWithoutRetriesIsTriedOnce() async {
+        let link = link()
+        serveAll(link, codes: [1006])
+        do {
+            try await uploader(link).send([item("a", bytes(10)), item("b", bytes(10))], retries: 0, progress: { _, _ in })
+            XCTFail("expected a failure")
+        } catch { XCTAssertEqual((error as? FileUploader.Failure)?.isRetryable, true) }
+        XCTAssertEqual(link.sockets.count, 1)
+    }
+
     func testAFileOfTheWrongSizeIsNotRetried() async {
         let link = link()
         serveAll(link, codes: [BytesStream.brokeRule])

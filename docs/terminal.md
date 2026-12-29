@@ -41,6 +41,34 @@ in the theme's text color. It fades in over 180 ms only after 400 ms, and out ov
 fast pane shows nothing. "Connecting…" under it waits 2.5 s. Core Animation runs it: no
 main-thread work per frame. A pane that has a screen never shows it.
 
+### The early picture
+
+A snapshot begins with the screen, up to its READY record; the history behind it can take many
+seconds on a slow connection. When the end has not come 1 s after READY, the pane shows that screen
+as one still image (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn:
+[ghostty-engine.md](ghostty-engine.md), Restoring the snapshot). On a good link this costs one
+timer.
+
+- **None is made** when more than 256 KB came in that second (the rest will be here soon), for a
+  READY part over 1 MB, off screen, under the agent board or the lock, with VoiceOver on (it can't
+  read a picture), or while the user reads an old screen: scrolled up, selecting, finding, a finger
+  down on it. The same is asked again before it shows. There is one try per snapshot.
+- **Place.** An opaque view over the whole pane, above the loader and below the status chip. The
+  screen lies in it at its own grid, made narrower to fit the pane and never larger: at the top, or
+  with its last row above the keyboard or a sheet, as far as the cursor's row stays in view. The
+  keyboard only moves it.
+- **It is only a picture.** Nothing typed or pasted while it shows is held or sent (The catch-up
+  fence, Under a picture), a key held down, on a keyboard or the key bar, counts no more once
+  it comes or goes, and no gesture reaches the pane under it. A touch makes the pane the active one. Over an old screen a
+  touch also uncovers that screen, and so do find, Copy, Select All and the scroll keys, which then
+  do their work there; on a pane that had no screen those do nothing.
+- **It goes** in the turn the fence comes down, before anything the fence kept is let go. The live
+  screen is drawn under it by then: the engine's hold ends after 1 s, and the frame kept for an app
+  that was away ends as the picture comes. It also goes with whatever makes it wrong or unseen: a
+  new snapshot, one that fails or is refused, a lost connection, parking, warming, stopping, the
+  agent board, the background, another theme, font, text size or width.
+- **"Loading history…"** shows at the top 2.5 s after the picture, unless another chip is up.
+
 ### The early socket
 
 A fresh start opens its data socket in the same turn it asks for the ticket, and sends the HELLO
@@ -241,6 +269,9 @@ from a program state the user has not seen.
   in the queue: sent if the screen was exact, dropped with the notice otherwise. With keys held as
   well, both are judged as one: sent in the order typed, or both dropped, so a Return never
   arrives without its line under "Nothing was sent". A request that had left is never sent again.
+- **Under a picture** (`screenCovered`; Start, The early picture) the keys held so far are dropped,
+  with the notice, and nothing more is held or sent until the fence is down, also when the picture
+  goes first and even if the screen comes back the same.
 - **Dropped while up, never held**: mouse and wheel reports, focus reports and the keys a tap or
   drag makes (`engineSendReport`, `TerminalStream.send(report:)`), silently; key-bound server
   actions, forwarded keys, palette runs and Insert Path, with the notice; `sendOnce` (the watch)
@@ -414,6 +445,41 @@ is not a cold start.
   as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
   being kept. A pane let go
   stops: status 1000, claim released.
+
+## Saved text
+
+What a pane showed can be read while its computer doesn't answer. It is drawn from text, never from
+the live terminal, which goes on as it is underneath.
+
+- **The text** (`GhosttyCore.savedText`): the last 500 rows with the screen among them, as VT text.
+  Soft-wrapped rows are one line, so Copy gives a command as it was typed and another width reflows
+  it. Blank rows at the bottom and the cursor's place are kept, so a replay puts every row where it
+  was. Over 256 KB it takes half the rows, then the screen alone, then nothing. Text and grid come
+  from one `termLock` section, off the main thread.
+- **The view** (`SavedPaneView`): a `GhosttyTerminalView` with no delegate and `locked` set. It
+  scrolls, selects and copies as a pane does; its menu is Copy and Select All. Nothing in it can
+  reach a program. It draws the same pixels as the live pane does at the same grid.
+- **How old it is** (`TerminalHost.lastCurrent`): the moment the pane's fence went up, it parked, or
+  the app left with it. Nil while the pane is current. Coming back from a park changes nothing.
+- **When the pane is live again** (`TerminalHost.hasLiveScreen`): a live stream, no fence, a screen,
+  and the pane not closed. `GhosttyTerminalView.afterNextFrame` says when a frame begun after the
+  question is on its way to the screen.
+
+### Under the saved text
+
+While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane is locked
+(`TerminalHost.setUnderSaved`), and besides:
+
+- The program hears nothing of its focus. When the text goes, it is told once where it is, by the
+  modes it has then.
+- No mouse, wheel or tap report leaves (`engineSendReport`). A drag or flick that was scrolling the
+  program ends as the text comes, and doesn't go on when it goes.
+- A paste, Insert Path and files are refused with a notice; files keep Try Again. A send of
+  files is asked as its upload starts, after every wait and question, and once more before the computer
+  is told that the last file is whole (`FileSender.underSaved`): only that makes it type.
+- A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
+  grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
+  for nothing. The hold ends with a new width or font, or 0.4 s after the text went.
 
 ## Fit and mirror
 
@@ -674,16 +740,18 @@ call's response before you send the second").
   (`perform(action:)` → `client.action`, `forward(key:)` → `client.key`) share one queue. Text
   typed while a request is out goes together as the next write. An action waits for the text
   typed before it, and text after it waits for the action, at most 1.5 s (a Lua action can run
-  for seconds). An action that waits for something else first (`first`, a held question let go)
+  for seconds). `sendOnce` and a report of its own are writes: what is typed behind one waits for
+  its answer, however long that takes, as Rex doesn't order writes. An action that waits for something else first (`first`, a held question let go)
   looks again right before its request: if the pane was left, the connection changed or the fence
   went up meanwhile, it is dropped, from a key too.
-- **A key typed at an idle queue leaves in its own turn.** With no request out, its write is
-  handed to the control socket before `send` returns (`StreamLink.start`, `RexControl.start`): no
-  task first, no wait for the rest of the main thread's turn. The item is marked in flight before
-  the hand-off; its answer comes later through the same `finished` as every request. Everything
-  else starts in a task: what waited behind a request, keys the fence held and what a reconnect
-  releases, a retry, a key-bound server call, `sendOnce`, and text on a link that can't take it
-  now (no connection, a simulated delay, a missing method; `call` then says why it never left).
+- **Text leaves in the turn it is its turn.** Its write is handed to the control socket at once
+  (`StreamLink.start`, `RexControl.start`), before `send` returns when no request is out: no task
+  first, and nothing can change between its turn and its request. The item is marked in flight
+  before the hand-off; its answer comes later through the same `finished` as every request. A
+  key-bound server call and `sendOnce` start in a task, and so does text on a link that can't take
+  it now (no connection, a simulated delay, a missing method; `call` then says why it never left).
+  That write names the session it was typed in, and a piece of a message goes only if the
+  stream's `inputStamp` is still the same.
 - **Long text goes as several writes.** A request over the server's `limits.max_message_bytes`
   would close the control connection with 1009 (docs/rex-protocol.md, Message size). Text at the
   queue's front that one write can't carry (a paste) gives up its first piece and the rest stays
@@ -706,9 +774,11 @@ call's response before you send the second").
   - was sent and the connection broke before the answer: nobody knows whether it ran. Sending
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with
     everything queued behind it (typed assuming it arrived), with a notice ("The connection
-    dropped while sending. Check the pane before typing that again.").
+    dropped while sending. Check the pane before typing that again."). Keys the fence holds go
+    with it, so a Return never goes without its line.
   A message of Compose is never joined with other text, and what fails for one of its writes
-  ends all of it (Compose, One fate).
+  ends all of it, also when that write never left (Compose, One fate). When a part of it had
+  arrived, what was queued behind it is dropped too: a Return there would run the half line.
 - **`stop()` and `park()` drop the queue**: a closed or left pane must not get old keys when
   opened again. `restart()` leaves it to the fence, whose new snapshot drops it.
 - **UTF-8 only.** `data` is a JSON string, so invalid UTF-8 can't be typed. `send` drops such a
@@ -1003,12 +1073,16 @@ and paths stay as typed. Only a tap on ✎ opens it.
   bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern shells
   do), so it arrives whole and the following Return is a Return; plain text otherwise. Return (CR)
   goes as its own write after the message's write was answered
-  (`TerminalStream.send(_:thenAlone:leaving:ended:)`), so a program reading a quick burst as a paste
+  (`TerminalStream.send(_:thenAlone:still:ended:)`), so a program reading a quick burst as a paste
   can't swallow it. Single-line text to a shell without bracketed paste is the text and CR. A
   message with a line end to a program without bracketed paste would run each line, so it is asked
   about first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
   first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
+- **On disk first.** The message is written with the drafts before it goes (docs/architecture.md,
+  Drafts), which takes some milliseconds. The pane takes no key meanwhile (`GhosttyTerminalView.saving`),
+  as it would overtake the message; what is typed in the field is the next draft, and Compose stays
+  open for it. The sample computer's messages are never written and go at once.
 - **The catch-up fence** applies as to any key: the message and its Return are held together and
   go as one write only over an exact screen.
 - **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
@@ -1017,11 +1091,26 @@ and paths stay as typed. Only a tap on ✎ opens it.
     write refused): it is the pane's draft again and compose reopens with it, never sent by
     itself. Where something newer is in the field by then, the message waits behind it
     (`ComposeSlot.unsent`) and comes back once the field is empty;
-  - the connection broke before an answer: nobody knows whether it ran. It doesn't come back, and
-    the notice says to check the pane;
+  - the connection broke before an answer: nobody knows whether it ran. It is the draft
+    again, or waits behind one, and Compose says over it that it may be in the pane already
+    (`ComposeDraft.maybeTyped`), until it is sent or emptied. Compose doesn't open for it: the notice
+    says to check the pane;
   - a piece arrived and a later one was refused or dropped: nothing further of it goes, above all
-    not the Return, which would answer whatever is on screen. It doesn't come back, and the notice
+    not the Return, which would answer whatever is on screen. It comes back in the same way, and the notice
     says that only a part was sent (the fence's "Nothing was sent" is left out).
+- **One moment.** `TerminalHost.stampNow` notes at the tap what the message is meant for: how many
+  fences went up, the connection, whether the stream stopped or parked, and how often input was lost or
+  arrived in part (`InputStamp`), with the program in front. The stamp is compared after a question, after the disk, and in the turn each write
+  would leave, the Return too. When it changed nothing more leaves, and the message is a draft
+  again. So a Send without a connection is refused at once: the text stays in the field. A paste
+  that was asked about (Paste, Insert Path) is a message without a Return, under the same stamp,
+  and a path goes only while the program still takes it in the form it was made in. It is kept nowhere,
+  so a notice always says that it didn't go. While a message is being saved the watch,
+  notifications and an action's late answer type nothing in its pane (`InputActivity.expect`,
+  `performQueued`). A message that is saved while an earlier one arrives in part doesn't go either, and
+  the notice about the earlier one stays. A program that
+  shows another prompt while its question is up isn't noticed: the alert takes the keyboard, which
+  changes the pane's size, so the screens can't be compared.
 - **One program.** A message goes to the program the person saw in front at the tap (its process
   and name, `FrontProgram`) and to no other. It is looked at again, by the newest word of it, in the
   turn each write of the message would leave (`TerminalStream.send(_:thenAlone:still:…)`), however
@@ -1105,8 +1194,12 @@ and paths stay as typed. Only a tap on ✎ opens it.
     `Upload 31 MB on Cellular` above 25 MB; and `Insert shot.png` where the computer has no fs
     block for it (Windows, another host's pane, an older Rex): that sends the file as + does, which
     types its path into the pane. Not with ssh, tmux or a container in front: a notice says so. The
-    program is looked at again after every wait and until the last byte leaves. The file leaves the
-    draft as it goes, and comes back only when it is certain that nothing was typed.
+    file is a message of its own: on disk before its upload starts (On disk first), which it does
+    only in a connected pane that is as it was at the tap (One moment), and tried once. The program is looked
+    at again until the turn that would tell the computer that the file is whole (`FileUploader`,
+    `mayFinish`): only that makes it type. The upload may take minutes, so by then the program alone counts,
+    not the stamp. The file is back in the draft when nothing was typed, and a draft of its own that
+    says so when that isn't known.
   - **Send** writes the text, an empty line, then one path a line, escaped for a shell and as it is
     elsewhere (`PathInsert`), with no space at the end. With ssh, tmux or a container in front, or
     on Windows, nothing is sent: a notice offers Copy Path and the draft stays. A program that
@@ -1361,6 +1454,8 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Cancel** cuts off the file on its way; the server deletes the batch's earlier files and types
   nothing. Between files, when the server may hold finished files and nothing is on its way, the
   next file is reserved and cut off at once to the same effect (`FileUploader.abort`).
+- **Try Again** owns the files its notice would send (`SendHold`): a tap hands them to the new send, and
+  a notice that goes untapped removes the copies and ends the picker's access.
 - **Folders and several items** (`SendRoute`, `FileSender.sendTree`). Where the pane's computer
   has an fs block (Rex at revision 24, the pane on the computer's own host, not Windows), a
   folder, two or more items, or a file over 100 MiB go as one archive in one stream; a single

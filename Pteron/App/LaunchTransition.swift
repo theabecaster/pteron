@@ -6,21 +6,22 @@ extension View {
     /// Covers the app with the launch splash, then peels Glide off the screen like a sticker and
     /// flies the app out of the Glide-shaped hole it leaves (iris-out). Apply once, to the root view.
     /// The first call, during the app's first body, starts making the peel's
-    /// pipelines, and the terminal's for the first pane.
-    func launchTransition() -> some View {
+    /// pipelines, and the terminal's for the first pane. `opens`: the app starts to show.
+    func launchTransition(opens: @escaping @MainActor () -> Void) -> some View {
         StickerPeel.prewarm()
         GhosttyMetal.warm()
-        return modifier(LaunchTransition())
+        return modifier(LaunchTransition(opens: opens))
     }
 }
 
 struct LaunchTransition: ViewModifier {
+    let opens: @MainActor () -> Void
     @State private var finished = false
 
     func body(content: Content) -> some View {
         content.background {
             if !finished {
-                LaunchSplashAnchor { finished = true }
+                LaunchSplashAnchor(opens: opens) { finished = true }
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -32,10 +33,12 @@ struct LaunchTransition: ViewModifier {
 /// Zero-size view whose only job is to find the window on the first frame. The splash itself lives
 /// on the window, above the SwiftUI root, so the root can be scaled without scaling the splash.
 private struct LaunchSplashAnchor: UIViewRepresentable {
+    let opens: @MainActor () -> Void
     var onFinish: () -> Void
 
     func makeUIView(context: Context) -> AnchorView {
         let v = AnchorView()
+        v.opens = opens
         v.onFinish = onFinish
         return v
     }
@@ -43,6 +46,7 @@ private struct LaunchSplashAnchor: UIViewRepresentable {
     func updateUIView(_ uiView: AnchorView, context: Context) {}
 
     final class AnchorView: UIView {
+        var opens: (@MainActor () -> Void)?
         var onFinish: (() -> Void)?
         private var started = false
 
@@ -53,10 +57,10 @@ private struct LaunchSplashAnchor: UIViewRepresentable {
             let splash = LaunchSplashView(frame: window.bounds)
             window.addSubview(splash)
             splash.layoutIfNeeded()
-            let finish = onFinish
+            let opens = opens, finish = onFinish
             // Schedule once the first frame is committed, so the clock starts from what is on screen.
             DispatchQueue.main.async { [weak window] in
-                splash.run(content: window?.rootViewController?.view) { finish?() }
+                splash.run(content: window?.rootViewController?.view, opens: { opens?() }) { finish?() }
             }
         }
     }
@@ -114,6 +118,7 @@ final class LaunchSplashView: UIView {
 
     private struct Pending {
         let content: UIView?
+        let opens: @MainActor () -> Void
         let completion: () -> Void
         let t0: CFTimeInterval
     }
@@ -285,14 +290,16 @@ final class LaunchSplashView: UIView {
 
     /// Schedules the whole transition up front, then removes itself. The sticker peel draws with
     /// Metal when its kit is ready a little before the start; otherwise Core Animation folds the
-    /// cutout. Everything else (iris, app zoom) runs on Core Animation's clock either way.
-    func run(content: UIView?, completion: @escaping () -> Void) {
+    /// cutout. Everything else (iris, app zoom) runs on Core Animation's clock either way. `opens` runs
+    /// as the app starts to show, through the hole or the fade.
+    func run(content: UIView?, opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
         let elapsed = Self.processUptime() ?? 0
         let delay = max(Self.minimumSplash - elapsed, Self.handoff) + Debug.hold
         let t0 = CACurrentMediaTime() + delay
         PerfProbe.active?.launchStep("splash")  // PERF
 
         if UIAccessibility.isReduceMotionEnabled {
+            Self.at(t0, opens)
             CATransaction.begin()
             CATransaction.setCompletionBlock { [weak self] in
                 PerfProbe.active?.launchStep("done")  // PERF
@@ -305,7 +312,7 @@ final class LaunchSplashView: UIView {
             return
         }
 
-        pending = Pending(content: content, completion: completion, t0: t0)
+        pending = Pending(content: content, opens: opens, completion: completion, t0: t0)
         if Debug.foldOnly {
             begin(with: nil)
             return
@@ -357,7 +364,11 @@ final class LaunchSplashView: UIView {
         }
         PerfProbe.active?.launchStep("decided", at: now)  // PERF
         // A main thread blocked past the start would skip the beginning: start a beat later instead.
-        animate(t0: max(p.t0, now + 0.03), renderer: renderer, content: p.content, completion: p.completion)
+        animate(t0: max(p.t0, now + 0.03), renderer: renderer, content: p.content, opens: p.opens, completion: p.completion)
+    }
+
+    private static func at(_ time: CFTimeInterval, _ body: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(time - CACurrentMediaTime(), 0)) { body() }
     }
 
     private func peelFinished(_ stats: StickerPeelStats) {
@@ -369,7 +380,7 @@ final class LaunchSplashView: UIView {
     }
 
     private func animate(t0: CFTimeInterval, renderer: StickerPeelRenderer?, content: UIView?,
-                         completion: @escaping () -> Void) {
+                         opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
         let k = Debug.slow
         PerfProbe.active?.launchStep("start", at: t0)  // PERF
         CATransaction.begin()
@@ -404,6 +415,7 @@ final class LaunchSplashView: UIView {
         let irisStart = (metal == nil ? 0.45 : StickerPeelTimeline.flightStart) * k
         let irisDuration = (metal == nil ? Self.foldIris : Self.metalIris) * k
         if metal == nil { fold(t0: t0) }
+        Self.at(t0 + irisStart, opens)
 
         let art = artRect
         let pivot = pivotPoint(in: art)

@@ -805,6 +805,40 @@ import UserNotifications
         }
     }
 
+    /// Compose's message is being saved: a key from the watch or a notification doesn't go before it,
+    /// nor one whose read of the pane began before it.
+    @Test func aMessageThatIsBeingSavedHoldsAKeyBack() async throws {
+        for live in [false, true] {
+            let (w, target) = try await world(Pane())
+            defer { w.fake.stop() }
+            let activity = w.server.control.inputActivity
+            if live { try await w.server.control.connect() }
+            defer { w.server.control.disconnect() }
+            func key(_ meanwhile: () -> Void) async -> TerminalStream.Delivery {
+                let channel: ActionChannel = live ? LiveActionChannel(w.server)
+                    : OneShotActionChannel(control: RexControl(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t"))) { activity }
+                defer { channel.close() }
+                _ = await channel.statuses(session: target.session, block: target.block)
+                meanwhile()
+                return await channel.write("\r", session: target.session, block: target.block, within: 60) { true }
+            }
+            let saving = activity.expect(in: target.block)
+            #expect(await key {} == .refused, "live \(live)")
+            saving.end()
+            #expect(await key { activity.expect(in: target.block).end() } == .refused, "live \(live)")
+            #expect(typed(w).isEmpty)
+            // The same for a key from an agent's row, which has a guard of its own.
+            if live {
+                let row = LiveActionChannel(w.server) { nil }
+                _ = await row.statuses(session: target.session, block: target.block)
+                activity.expect(in: target.block).end()
+                #expect(await row.write("\r", session: target.session, block: target.block, within: 60) { true } == .refused)
+                #expect(typed(w).isEmpty)
+            }
+            #expect(await key {} == .delivered, "live \(live)")
+        }
+    }
+
     /// A key of this phone that is still on its way may open a picker: nothing is typed behind it.
     @Test func inputStillOnItsWayHoldsTheReplyBack() async throws {
         let (w, target) = try await world(Pane())

@@ -1,6 +1,6 @@
 import Testing
 import UIKit
-import RexKit
+@testable import RexKit
 @testable import Pteron
 
 @MainActor
@@ -18,11 +18,13 @@ private func b(_ s: String) -> [UInt8] { Array(s.utf8) }
 struct ComposeTests {
     private final class Writes {
         var all: [(bytes: [UInt8], then: [UInt8])] = []
-        /// Asks whether the newest write may leave, says that it does, and what became of it, as
-        /// the stream does.
+        /// Asks whether the newest write may leave, and says what became of it, as the stream does.
         var still: (@MainActor () -> Bool)?
-        var leave: (@MainActor () -> Void)?
         var end: (@MainActor (TerminalStream.Delivery) -> Void)?
+        /// What the host takes for its stream's moment: a connected stream that is up to date.
+        var stamp = InputStamp(raises: 1, fenced: false, connection: 1, connected: true, input: 1, losses: 0)
+        /// The table of the host's slot, which only the app holds.
+        var slots: ComposeSlots?
     }
 
     private func makeHost(_ setup: String = "") -> (TerminalHost, Writes, Spy) {
@@ -34,12 +36,12 @@ struct ComposeTests {
             host.term.core.sync()
         }
         let writes = Writes()
-        host.composeWrite = { bytes, then, still, leaving, ended in
+        host.composeWrite = { bytes, then, still, ended in
             writes.all.append((bytes, then))
             writes.still = still
-            writes.leave = leaving
             writes.end = ended
         }
+        host.inputStamp = { writes.stamp }
         let spy = Spy()
         host.term.engineDelegate = spy
         return (host, writes, spy)
@@ -221,26 +223,297 @@ struct ComposeTests {
         writes.end = nil
         // All of it was refused: nothing arrived.
         host.sendCompose()
-        writes.leave?()
         writes.end?(.refused)
         #expect(host.composeSlot.text == "keep me")
     }
 
-    /// It arrived, may have, or did in part: it doesn't come back, and where the pane has to be
-    /// looked at the notice says so.
-    @Test func aMessageThatLeftNeverComesBack() {
+    /// It may have arrived, or did in part: it is the draft again and says so. Compose doesn't open
+    /// over what the person does, and the notice says that the pane has to be looked at.
+    @Test func aMessageThatMayHaveArrivedIsADraftThatSaysSo() {
         let (host, writes, _) = makeHost()
-        for (end, words) in [(TerminalStream.Delivery.delivered, nil), (.unknown, Messages.sentUnknown),
-                             (.partial, Messages.sentPartly)] as [(TerminalStream.Delivery, String?)] {
+        defer { Notice.shared.dismiss() }
+        for (end, words) in [(TerminalStream.Delivery.delivered, nil), (.unknown, Messages.messageUnknown),
+                             (.partial, Messages.messagePartly)] as [(TerminalStream.Delivery, String?)] {
             Notice.shared.show("before", style: .neutral)
             type(host, "gone")
+            host.openCompose()
             host.sendCompose()
-            writes.leave?()
+            #expect(host.composeSlot.draft.maybeTyped == nil)
             writes.end?(end)
-            #expect(host.composeSlot.text.isEmpty && host.composeSlot.unsent.isEmpty)
-            #expect(!host.composeSlot.open)
+            #expect(host.composeSlot.text == (words == nil ? "" : "gone") && host.composeSlot.unsent.isEmpty)
+            #expect(host.composeSlot.draft.maybeTyped == (words == nil ? nil : true) && host.keyBar.compose.maybeTyped == (words != nil))
+            #expect(!host.composeSlot.open && host.keyBar.hasDraft == (words != nil))
             #expect(Notice.shared.message == words ?? "before")
+            // Emptied by hand, the line goes with it.
+            type(host, "")
+            #expect(!host.keyBar.compose.maybeTyped)
         }
+    }
+
+    /// Its session closed meanwhile: there is no Compose it could be in.
+    @Test func aMessageWhosePaneIsGoneIsNotSaidToBeInCompose() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        let slots = ComposeSlots(), key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
+        host.composeSlot = slots.slot(for: key)
+        type(host, "gone")
+        host.sendCompose()
+        slots.keep(servers: []) { _ in nil }
+        writes.end?(.unknown)
+        #expect(host.composeSlot.draft.isEmpty && Notice.shared.message == Messages.sentUnknown)
+    }
+
+    // MARK: On disk first
+
+    /// The write of the drafts, held until a test lets it end.
+    @MainActor private final class Disk {
+        private var waiting: [CheckedContinuation<Bool, Never>] = []
+        var asked = 0
+        func write() async -> Bool {
+            asked += 1
+            return await withCheckedContinuation { waiting.append($0) }
+        }
+        func end(_ saved: Bool = true) {
+            waiting.forEach { $0.resume(returning: saved) }
+            waiting = []
+        }
+    }
+
+    /// A host whose drafts are kept on `Disk`.
+    private func keptHost() -> (TerminalHost, Writes, Spy, Disk) {
+        let (host, writes, spy) = makeHost(), disk = Disk()
+        let slots = ComposeSlots(keptIn: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        slots.secure = { await disk.write() }
+        host.composeSlot = slots.slot(for: .init(server: UUID(), session: "s", block: "b"))
+        // The host holds the slot, and the slot its table weakly.
+        writes.slots = slots
+        return (host, writes, spy, disk)
+    }
+
+    /// Nothing leaves before the message is on disk, and no key overtakes it: the pane takes none,
+    /// and what is typed in the field is the next draft.
+    @Test func noKeyOvertakesAMessageThatIsBeingSaved() async {
+        let (host, writes, spy, disk) = keptHost()
+        let activity = host.stream.control.inputActivity
+        host.openCompose()
+        type(host, "message")
+        host.keyBar.fire("ctrl")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        #expect(writes.all.isEmpty && host.composeSlot.open && host.composeSlot.text.isEmpty)
+        #expect(activity.typed(in: "b") == 1 && activity.busy(in: "b"), "a reply from a notification sees that something is typed")
+        host.keyBar.fire("enter")
+        host.keyBar.fire("ctrl-c")
+        host.term.insertText("x")
+        #expect(host.term.canBecomeFirstResponder, "the keyboard stays")
+        // With the bar's ctrl on it is not the message's either, and that uses the ctrl up.
+        let card = host.keyBar.compose, none = NSRange(location: 0, length: 0)
+        #expect(!card.textView(card.field, shouldChangeTextIn: none, replacementText: "c"))
+        #expect(card.textView(card.field, shouldChangeTextIn: none, replacementText: "n"))
+        #expect(host.performQueued([["action": "pane.send_key", "args": ["key": "enter"] as JSONObject]]) == 0)
+        #expect(Notice.shared.message == Messages.actionBeforeMessage)
+        Notice.shared.dismiss()
+        type(host, "n")
+        host.sendCompose()
+        #expect(spy.sent.isEmpty && host.composeSlot.text == "n")
+        disk.end()
+        #expect(await eventually { writes.all.count == 1 })
+        #expect(writes.all.first?.bytes == b("message") && disk.asked == 1)
+        #expect(host.composeSlot.open && host.composeSlot.text == "n", "Compose stays with what is being written")
+        #expect(!host.term.takesNothing && !activity.busy)
+        host.keyBar.fire("enter")
+        #expect(spy.sent.count == 1)
+    }
+
+    /// What can happen to a pane between the tap and the write.
+    enum Since: CaseIterable { case fenceDown, fenceUp, reconnected, stopped, partArrived, otherProgram, locked, board, offScreen }
+
+    /// Does it, and gives what undoes it.
+    private func happens(_ since: Since, _ host: TerminalHost, _ writes: Writes) -> () -> Void {
+        switch since {
+        case .fenceDown: writes.stamp.fenced = false
+        case .fenceUp:
+            writes.stamp.raises += 1
+            writes.stamp.fenced = true
+        case .reconnected: writes.stamp.connection += 1
+        case .stopped: writes.stamp.input += 1
+        case .partArrived: writes.stamp.losses += 1
+        case .otherProgram:
+            host.files?.server.meta["b"]?.foreground = "vim"
+            return { host.files?.server.meta["b"]?.foreground = "zsh" }
+        case .locked:
+            host.setLocked(true)
+            return { host.setLocked(false) }
+        case .board:
+            host.setCovered(true)
+            return { host.setCovered(false) }
+        case .offScreen:
+            let view = host.superview
+            host.removeFromSuperview()
+            return { view?.addSubview(host) }
+        }
+        return {}
+    }
+
+    /// The pane changes while a message is being saved: it isn't sent, and is in Compose. The same
+    /// for a paste whose question is up.
+    @Test(arguments: Since.allCases) func aMessageGoesOnlyToThePaneThePersonSaw(_ since: Since) async throws {
+        let (host, writes, model) = try fileHost(program: "zsh")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 800))
+        window.addSubview(host)
+        let disk = Disk(), slots = ComposeSlots(keptIn: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        slots.secure = { await disk.write() }
+        host.composeSlot = slots.slot(for: .init(server: UUID(), session: "s", block: "b"))
+        writes.slots = slots
+        writes.stamp.fenced = since == .fenceDown
+        type(host, "message")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        var undo = happens(since, host, writes)
+        disk.end()
+        #expect(await eventually { host.composeSlot.text == "message" })
+        #expect(writes.all.isEmpty && host.composeSlot.draft.maybeTyped == nil)
+        // After a loss the notice about that one stays.
+        if since != .partArrived { #expect(Notice.shared.message == (since == .otherProgram ? Messages.otherProgram : Messages.paneChanged)) }
+        undo()
+
+        guard since != .offScreen else { return }
+        writes.stamp.fenced = since == .fenceDown
+        var answer: (@MainActor (Bool) -> Void)?
+        host.confirmPaste = { answer = $1 }
+        host.paste("one\ntwo")
+        undo = happens(since, host, writes)
+        answer?(true)
+        #expect(writes.all.isEmpty && disk.asked == 1)
+        #expect(Notice.shared.message == (since == .otherProgram ? Messages.otherProgram : Messages.paneChanged))
+        undo()
+    }
+
+    /// The first message arrives in part while the second is being saved: the warning about the first
+    /// stays, and both are kept.
+    @Test func theWarningAboutAPartOutlivesTheNextMessage() async {
+        let (host, writes, _, disk) = keptHost()
+        defer { Notice.shared.dismiss() }
+        type(host, "first")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        disk.end()
+        #expect(await eventually { writes.all.count == 1 })
+        type(host, "second")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 2 })
+        writes.stamp.losses += 1
+        writes.end?(.partial)
+        #expect(Notice.shared.message == Messages.messagePartly)
+        disk.end()
+        #expect(await eventually { !host.term.saving })
+        #expect(await eventually { !host.composeSlot.unsent.isEmpty })
+        #expect(writes.all.count == 1 && Notice.shared.message == Messages.messagePartly)
+        #expect(host.composeSlot.text == "first" && host.composeSlot.draft.maybeTyped == true)
+        #expect(host.composeSlot.unsent.map(\.text) == ["second"])
+    }
+
+    /// The question about the message itself, and the same turn's check as its writes leave.
+    @Test func aMessageIsCheckedAgainAsEachWriteLeaves() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        var answer: (@MainActor (Bool) -> Void)?
+        host.confirmPaste = { answer = $1 }
+        type(host, "one\ntwo")
+        host.sendCompose()
+        writes.stamp.connection += 1
+        answer?(true)
+        #expect(writes.all.isEmpty && host.composeSlot.text == "one\ntwo" && Notice.shared.message == Messages.paneChanged)
+
+        // The fence that was up holds it, and comes down over the same screen: it goes.
+        writes.stamp.fenced = true
+        host.sendCompose()
+        answer?(true)
+        #expect(writes.all.count == 1)
+        writes.stamp.fenced = false
+        #expect(writes.still?() == true)
+        // Its text was answered; the connection was another before the Return.
+        writes.stamp.connection += 1
+        #expect(writes.still?() == false)
+        writes.end?(.partial)
+        #expect(host.composeSlot.draft.maybeTyped == true && Notice.shared.message == Messages.messagePartly)
+    }
+
+    /// Insert Path's question, and the one for files that were just sent: after the answer, and again as
+    /// the write leaves, nothing goes to another screen, nor to a program that takes a path in another form.
+    @Test func anInsertGoesOnlyToThePaneThePersonSaw() throws {
+        let (host, writes, model) = try fileHost(program: "zsh")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        let files = try #require(host.files), server = files.server
+        server.capabilities.record(method: FileMethod.listDir.full, host: nil, .present, serial: server.capabilities.serial)
+        var answer: (@MainActor (Bool) -> Void)?
+        files.confirmInsert = { answer = $2 }
+        let asks: [() -> Void] = [{ files.insert(path: "/tmp/a b", cwd: nil, home: "") }, { files.insertSent(["/tmp/a b"], done: "Sent a b") }]
+        for ask in asks {
+            server.meta["b"]?.foreground = "htop"
+            answer = nil
+            ask()
+            writes.stamp.raises += 1
+            try #require(answer)(true)
+            #expect(writes.all.isEmpty && Notice.shared.message == Messages.paneChanged)
+
+            ask()
+            server.meta["b"]?.foreground = "zsh"
+            answer?(true)
+            #expect(writes.all.isEmpty && Notice.shared.message == Messages.otherProgram)
+
+            server.meta["b"]?.foreground = "htop"
+            ask()
+            answer?(true)
+            #expect(writes.all.map(\.bytes) == [b("/tmp/a b ")] && writes.still?() == true)
+            server.meta["b"]?.foreground = "zsh"
+            #expect(writes.still?() == false)
+            // It says so when nothing came of it, whoever dropped it.
+            Notice.shared.dismiss()
+            writes.end?(.refused)
+            #expect(Notice.shared.message == Messages.otherProgram)
+            writes.all = []
+        }
+    }
+
+    /// A paste isn't kept anywhere, so its loss is always said.
+    @Test func aConfirmedPasteThatDidNotGoSaysSo() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        host.confirmPaste = { $1(true) }
+        for end in [TerminalStream.Delivery.unsent, .refused] {
+            Notice.shared.dismiss()
+            host.paste("one\ntwo")
+            writes.end?(end)
+            #expect(Notice.shared.message == Messages.nothingSent)
+        }
+    }
+
+    /// Without a connection the text stays where it is.
+    @Test func sendWithoutAConnectionIsRefusedAtOnce() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        writes.stamp.connected = false
+        host.openCompose()
+        type(host, "message")
+        host.sendCompose()
+        #expect(writes.all.isEmpty && host.composeSlot.open && host.keyBar.compose.field.text == "message")
+        #expect(Notice.shared.message == Messages.stillReconnecting)
+    }
+
+    /// It couldn't be written: it isn't sent, and is the draft again.
+    @Test func aMessageThatCantBeSavedIsNotSent() async {
+        let (host, writes, _, disk) = keptHost()
+        defer { Notice.shared.dismiss() }
+        host.openCompose()
+        type(host, "message")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        disk.end(false)
+        #expect(await eventually { host.composeSlot.text == "message" })
+        #expect(writes.all.isEmpty && host.composeSlot.open && host.composeSlot.draft.maybeTyped == nil)
+        #expect(Notice.shared.message == Messages.messageNotSaved && !host.term.takesNothing)
     }
 
     /// Several messages that never left stay several, and come back oldest first.
@@ -286,6 +559,11 @@ struct ComposeTests {
         host.stream.start()
         defer { host.stream.stop() }
         #expect(host.stream.isFenced)
+        host.inputStamp = { [stream = host.stream] in
+            var stamp = stream.inputStamp
+            stamp.connected = true
+            return stamp
+        }
         host.openCompose()
         type(host, "keep me")
         host.sendCompose()
@@ -494,7 +772,6 @@ struct ComposeTests {
             host.confirmPaste = { _, answer in answer(true) }
             host.sendCompose()
             #expect(writes.still?() == true)
-            writes.leave?()
             await settle()
             #expect(sent.isEmpty && reads == 0, "not before it arrived")
             writes.end?(end)
@@ -515,7 +792,6 @@ struct ComposeTests {
         host.term.feed(text: Self.bracketed)
         host.term.core.sync()
         #expect(writes.still?() == true, "it is sent all the same")
-        writes.leave?()
         writes.end?(.delivered)
         await settle()
         #expect(sent == (listed ? ["secret"] : []))
@@ -537,8 +813,7 @@ struct ComposeTests {
         host.sendCompose()
         front.pid = seen[1]
         #expect(writes.still?() == true, "it is sent all the same")
-        writes.leave?()
-        // The write never left, and is tried again; `leave` isn't said twice.
+        // Asked for its Return.
         front.pid = seen[2]
         #expect(writes.still?() == true)
         front.pid = 1
@@ -934,7 +1209,7 @@ struct ComposeHandleTests {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
-        host.composeWrite = { _, _, _, _, _ in }
+        host.composeWrite = { _, _, _, _ in }
         host.openCompose()
         let card = host.keyBar.compose
         card.fit(compact: compact, category: .large)

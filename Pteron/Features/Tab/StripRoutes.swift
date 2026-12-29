@@ -74,6 +74,8 @@ struct StripRoutes {
     func run(_ action: TabChip.Action, tab: String, session: String, server: ServerConnection) {
         let ids = server.orderedWindowIDs(session)
         guard let window = server.views[session]?.window(tab) else { return }
+        // Its saved text shows: nothing changes a tab nobody sees.
+        guard appWindow.saved?.tab.selection != Selection(serverID: server.id, sessionID: session, windowID: tab) else { return Haptic.bump() }
         let target = SidebarActions.Target(server: server, sessionID: session, windowID: tab, label: window.label)
         switch action {
         case .rename, .close, .closeOthers:
@@ -88,7 +90,7 @@ struct StripRoutes {
             if let ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window)) {
                 dialogs.askCloseTab(target, ask)
             } else {
-                Task { await close(target) }
+                Task { [app = appWindow.app] in await close(target, in: app) }
             }
         case .closeOthers:
             let others = ids.filter { $0 != tab }
@@ -117,19 +119,19 @@ struct StripRoutes {
     func confirmCloseTab() -> Task<SidebarActions.Target?, Never> {
         let asked = dialogs.closingTab
         dialogs.closingTab = nil
-        return Task {
+        return Task { [app = appWindow.app] in
             guard let t = asked, await t.mayClose() else { return nil }
-            await close(t)
+            await close(t, in: app)
             return t
         }
     }
 
     /// Closes the tab. When it is the tab on screen, the next one shows as soon as the server
     /// has closed it, as the title bar's Close Tab does (`WindowModel.closedTab`).
-    private func close(_ t: SidebarActions.Target) async {
+    /// `app` comes from the caller's turn: the window doesn't keep it.
+    private func close(_ t: SidebarActions.Target, in app: AppModel) async {
         guard let w = t.windowID else { return }
-        // The app too: the window doesn't keep it.
-        let appWindow = appWindow, app = appWindow.app
+        let appWindow = appWindow
         let sel = Selection(serverID: t.server.id, sessionID: t.sessionID, windowID: w)
         guard await t.server.closeWindow(t.sessionID, w) else { return }
         withExtendedLifetime(app) { appWindow.closedTab(sel) }

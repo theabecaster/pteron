@@ -34,7 +34,34 @@ public final class InputActivity {
     public var busy: Bool { pending.values.contains { $0.stream != nil } }
 
     /// The same for one pane.
-    public func busy(in block: String) -> Bool { pending.values.contains { ($0.stream as? TerminalStream)?.blockID == block } }
+    public func busy(in block: String) -> Bool { pending.values.contains { (($0.stream as? TerminalStream)?.blockID ?? ($0.stream as? Expected)?.block) == block } }
+
+    /// Input that a pane's stream is about to be given: a message that is being saved first.
+    @MainActor
+    public final class Expected {
+        fileprivate let block: String
+        private weak var activity: InputActivity?
+
+        fileprivate init(_ block: String, _ activity: InputActivity) {
+            self.block = block
+            self.activity = activity
+        }
+
+        /// The stream has it, or it won't come.
+        public func end() { activity?.remove(ObjectIdentifier(self)) }
+    }
+
+    /// Counts input for a pane as typed and as on its way before its stream has it, until `end()`.
+    /// What would write there meanwhile waits for it or sees that something was typed.
+    public func expect(in block: String) -> Expected {
+        noteTyped(in: block)
+        let input = Expected(block, self)
+        pending[ObjectIdentifier(input)] = Weak(stream: input)
+        return input
+    }
+
+    /// Such input for the pane is still to come. What would write there now would go before it.
+    public func expects(in block: String) -> Bool { pending.values.contains { ($0.stream as? Expected)?.block == block } }
 
     /// Waits until what was typed in a pane has gone out, `limit` at most; `busy(in:)` tells whether it has.
     public func settle(_ block: String, within limit: Duration) async {

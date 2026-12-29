@@ -265,6 +265,7 @@ A launch opens no connection until the app is on its way to the screen.
 - The app reads no other launch state. `UIApplication.applicationState` is not usable for this:
   SwiftUI runs `App.init` before `UIApplicationMain`, where it reads as active, and
   `didFinishLaunching` reports background for an ordinary launch too.
+- Until the computer answers, the tab last on screen shows as it was (Last tab, below).
 - A Debug build logs one `SCENE_VISIBLE servers=<n>` line when the servers are started.
 - The first body makes the Metal pipelines in the background: the launch peel's
   (`StickerPeel.prewarm`) and the terminal's (`GhosttyMetal.warm`), so the first pane's first
@@ -456,28 +457,26 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   then, unless a list was set aside. The sample computer's copies are in the temporary folder and
   go at once.
 - **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
-  message that never left and what was typed since), the second waits behind the first and comes
-  back once the field is empty, one at a time.
-- **Sent once.** A message that waits to leave (behind other input, or for a connection) is still
-  a draft on disk. In the turn its first byte leaves, and before it does, `DraftStore.leaves`
-  makes a small file named by the draft's id, with the ids of its files in it, so one that went by
-  itself (Insert) leaves the draft it is still in there. This mark wins over `drafts.json`, which may be
-  half a second old: a launch that finds one never offers that draft again, and says that nobody
-  knows whether it was sent. It is made on the main thread, the one such access, because the
-  message may leave only over the screen that was just checked. If it can't be made (a full disk), the
-  message goes all the same and `drafts.json` is written again without it as soon as that works; should
-  the app end before, the message is offered as a draft once more. The file is never deleted for it: it
-  holds the other drafts. The mark goes with the first write after the message's fate is known.
-- **A reply from a notification** ([notifications.md](notifications.md)) has the opposite rule: it stays a
-  draft on disk until it is known to be sent, because nobody sees the screen. `ComposeIntake.hold` returns only
+  message that comes back and what was typed since), one waits behind the other and comes back once
+  the field is empty, one at a time. A message that comes back waits behind what was typed since.
+- **On disk before it is sent.** A message leaves the field at Send, and is written with the
+  drafts before a byte of it goes (`ComposeIntake.secure`, which compares the number of the write
+  on disk, as another may be under way). It is on disk as a draft that may be in the pane already
+  (`maybeTyped`) from then until it is known to have arrived, so a launch after the app ended at any
+  moment has it, marked. If it can't be written (a full disk), it isn't sent, and a notice says so.
+  A file that goes by itself (Insert) is a message of its own. An earlier version made a small file
+  `sent-<id>` for each message instead: the drafts that one names are marked at the next launch, and
+  the file goes with the write after that.
+- **A reply from a notification** ([notifications.md](notifications.md)) has the same rule: it stays a
+  draft on disk until it is known to be sent. `ComposeIntake.hold` returns only
   once it is there, with a `SavedReply` in the same file, and reads the drafts first in a launch that has
   not shown the app. The reply's id is made from the tap and the text, so a tap delivered again after
-  a relaunch types nothing. It gets no mark of its own, and a write that fails leaves the file as it was.
+  a relaunch types nothing. A write that fails leaves the file as it was.
   A draft it leaves is for the agent it was written to, where the look at the pane told which that is
   (`ComposeDraft.recipient`).
 - **Emptied by hand, a draft is another one** (`ComposeDraft.next`): a new id, for nobody, and no reply any more.
-  Only the ids of what was shared into it (`joined`) go on to the next, so that the mark of the message that
-  is sent then names them too.
+  Only the ids of what was shared into it (`joined`) go on to the next: an earlier version's
+  `sent-<id>` may name a message by them alone.
 - **A draft goes** when it was sent, when its computer is removed, when its session is gone, or 30
   days after its last change, from the file too at the next launch. A session counts as gone only
   when the computer's sessions and all their panes were read on this connection and there is at
@@ -539,9 +538,10 @@ writer.
 - **Once.** `ComposeIntake.addShared` first writes the item into `drafts.json` as a draft of its own
   under its own id, and in the same file names it in `shared`. Then, in one turn, the agent is looked at
   again, the item leaves the inbox by one rename, and it is joined to the pane's
-  draft, where it can be sent; that draft remembers the id (`ComposeDraft.joined`), and the mark of a
-  message that leaves names it. So whenever the app ends, a launch finds the item once: in the inbox,
-  or in a draft, or, sent, in neither. The id is in `shared` only between that write and the rename: a
+  draft, where it can be sent; that draft remembers the id (`ComposeDraft.joined`).
+  So whenever the app ends, a launch finds the item once: in the inbox, or in a draft, or, sent, in
+  neither. When the app ends after the send and before the next write, it is in a draft that says
+  that it may be in the pane already. The id is in `shared` only between that write and the rename: a
   launch that finds it there removes the item from the inbox. When the item can't be added after all,
   the drafts are written without it at once.
 - **In the draft** a picture loses its location as any other file does (Files, above). Compose is
@@ -713,8 +713,9 @@ writer.
   hold at once, and a hold that runs out shows the offline screen. A server already offline when
   the app left keeps its screen.
 - `Features/Offline`: `OfflineScreen` takes over the tab area only when no server is up (one down
-  server among several is a line in the sidebar). Over a tab whose server dropped, it dims the
-  stale tab and blocks touches. `SignalStatic` is Core Animation only (one noise texture,
+  server among several is a line in the sidebar). Over a tab whose server dropped, the tab's text
+  shows to read, with the problem in one line (Last tab, below); the screen comes over the stale
+  tab, dimmed, where there is no text, or with a tap on that line. `SignalStatic` is Core Animation only (one noise texture,
   discrete `contentsRect` jumps, looping keyframes), off while not in a window, still with Reduce
   Motion.
 - A `*.ts.net` server out of reach while this iPhone has no Tailscale address says "Tailscale
@@ -892,6 +893,63 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   is read (`synced`), so about S / 4 round trips later. Showing the tab on screen once its own
   session is read is not built: it needs a second state beside `synced` checked by every reader,
   and a sync replaces the views whole, so a tab shown early could be taken away by the same sync.
+
+## Last tab
+
+A tab whose computer doesn't answer shows its text as it was last seen, to scroll, select and copy
+(`SavedTabView`), over the live tab, which goes on under it. It comes when the computer of the tab
+on screen goes out of reach (`showsOffline`), from the text the live panes hold; and at a launch, from
+disk, until the computer answers.
+
+- **One value, two effects.** `WindowModel.saved` holds what shows, or nil. Setting it shows the
+  view and locks the live tab (`WindowPanes.setUnderSaved`); clearing it removes and unlocks in the
+  same turn. Nothing else locks for it, so the tab is never locked with nothing over it.
+- **Locked, not covered.** The panes under it are in the state of the app's lock: no key, text or
+  paste, no keyboard, no focus; their streams, sizes and drawing go on, so the live screen is ready
+  when the view goes (docs/terminal.md, Under the saved text).
+- **What else is off.** A tab's commands but the ones that lead to another place
+  (`RexCommand.runsOverSavedTab`, asked in `WindowModel.takes`, also while no tab is open yet); the
+  pane menu, dots, Unzoom, floats and New Tab, in the bar and the strip; the target of an open
+  palette; what a chip's menu does to this tab. A close of this tab is refused where every route to
+  one meets (`ServerConnection.mayClose`). Other tabs, sessions and computers stay a tap away.
+- **`SavedTabs`** (one for each window) decides. `look()` runs when a fact it reads changes, when a
+  pane is current or closes, and when a finger lifts; `step` is the rule. The view goes at once when
+  another tab or pane is shown, the pane closed, the computer was removed or its address changed, or
+  its synced list lacks the tab (a session in the list whose own read failed says nothing). It goes for the live pane when the computer is back, that pane has a
+  live screen (`TerminalHost.hasLiveScreen`), and no finger is on the text: in the frame after the
+  pane has drawn, with everything asked again, and with no fade. A stream that fails and tries again
+  leaves it up.
+- **Taking the text** is off the main thread, one pane after the other, once for each drop or change
+  of tab. The active pane's own terminal decides whether there is any: with none, if it fails, or once
+  the pane has closed, the offline screen shows and nothing is locked. All of it is asked again when
+  the text is there.
+- **At a launch** (`offer`, `splashOpens`) it shows once, when the splash starts to open and the file has
+  been read, whichever is later: in the app's first window, if the tab is the one the launch opens
+  (`LaunchTab.last`), its computer is still at that address, no other tab was opened, and its pane has
+  no screen. So a launch that is ready under the splash pays one read of a file and makes no second
+  terminal. With no tab picked yet the view waits; what the launch opens is `LaunchTab`'s to say, as
+  without a file, and no request changes.
+- **Layout** (`SavedTabLayout`). In the area and with the font the text was saved with, every pane is
+  where it was, at its grid: the swap moves nothing. Otherwise the active pane alone fills the area
+  and its text reflows. `WindowScreen` writes only the area it measured
+  (`WindowModel.paneArea`); where the panes stand in it with the keyboard down is worked out as the text
+  is taken (`PaneArea.places`), so drawing a tab costs nothing for it. A tab with a floating window on screen is always the second case.
+- **The line** (`OfflineBar`) has the offline screen's title and one button: what helps where trying
+  again can't (`OfflineAction.instead`), else Try Again. "Last seen 5 min ago" counts from when the
+  pane was last current (`TerminalHost.lastCurrent`).
+- **The file** is `Application Support/LastTab/tab.json`: the tab, and the names of each computer's
+  sessions and tabs, for the sidebar ([sidebar.md](sidebar.md), Collapse and expand). `LastTabFile` calls and `LastTabStore`, an actor, reads the terminals and the file.
+  - Read when the first scene shows, or at a return if the phone was locked then. Written when
+    the app goes to the background, by the window in front. A tab without a live screen, or whose saved
+    text shows, writes nothing newer; a computer that isn't in sync keeps its names. Both keep their date.
+  - A part goes 7 days after its own date, looked at as the app opens and at every return: in the file,
+    in the names the sidebar holds, and on the screen, where the offline screen takes the text's place,
+    also for text the panes still hold. It goes when its computer is removed, and when its address changes.
+    Every call carries the computers of the app and a count, so a save under way brings nothing back.
+  - Left out of backups, and closed while the phone is locked (`completeFileProtectionUnlessOpen`: a
+    save can come just after the lock). A file of another version or a damaged one is deleted; one that
+    can't be read now is left alone.
+  - Never the sample computer, and nothing in a test launch (`LaunchFiles`).
 
 ## First run
 

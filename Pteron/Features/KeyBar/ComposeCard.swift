@@ -50,7 +50,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             field.accessibilityLabel = placeholder
         }
     }
-    /// Over the text of a reply that may be in the pane already (`ComposeDraft.maybeTyped`).
+    /// Over the text of a message that may be in the pane already (`ComposeDraft.maybeTyped`).
     private let note = UILabel()
     var maybeTyped = false {
         didSet {

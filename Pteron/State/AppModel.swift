@@ -446,6 +446,9 @@ final class AppModel {
                 s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
+                s.savedTabs = { [weak self] s in
+                    (self?.windows ?? []).compactMap { $0.saved?.tab.selection }.filter { $0.serverID == s.id }
+                }
                 s.opensWindows = front.offersNewWindow
                 s.shownTabs = { [weak self, weak s] in
                     (self?.windows ?? []).compactMap { w in
@@ -561,6 +564,8 @@ final class AppModel {
     @ObservationIgnored let share: ShareIntake
     /// The finished and failed agents the person has looked at.
     @ObservationIgnored let results: SeenResults
+    /// The tab last on screen, on disk for the next launch (docs/architecture.md, Last tab).
+    @ObservationIgnored let lastTab: LastTabFile
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
     /// Links that programs in a pane ask to open, each a short notice with Open.
@@ -607,6 +612,7 @@ final class AppModel {
         messages = RecentMessages(store: kept ? MessageStore(folder: files.drafts) : nil)
         share = ShareIntake(files: kept ? ShareFiles { ShareBox.shared() } : nil, compose: compose)
         results = SeenResults(store: kept ? SeenResultsStore(file: files.results) : nil)
+        lastTab = LastTabFile(store: kept ? LastTabStore(folder: files.lastTab) : nil)
         actionList = ActionListWriter(store: kept ? files.actions : nil, reload: GlanceReload.actions)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
@@ -759,6 +765,7 @@ final class AppModel {
             return s
         }
         results.keep(Set(configs.map(\.id)))
+        if old.contains(where: { id, s in !s.isSample && server(id)?.config.url != s.config.url }) { lastTab.keep(servers) }
         // The tab on screen went with its computer: pick one as at a launch.
         for w in windows {
             guard let sel = w.selection, server(sel.serverID) == nil else { continue }
@@ -963,6 +970,7 @@ final class AppModel {
         NSLog("SCENE_VISIBLE servers=%d", servers.count)
         #endif
         startInTurns()
+        lastTab.load(for: front, servers)
         fonts.appInFront()
         compose.load()
         messages.load()
@@ -1296,6 +1304,9 @@ final class AppModel {
         push.becameActive()
         glance.becameActive()
         tidy.becameActive()
+        lastTab.load(for: front, servers)
+        // A saved text on screen may have become too old meanwhile.
+        if fromBackground { for w in windows { w.savedTabs.look() } }
         compose.load()
         messages.load()
         share.look(returned: fromBackground)
@@ -1430,6 +1441,8 @@ final class AppModel {
         questions.enteredBackground()
         inBackground = true
         suspension.began()
+        // Before the connections hear of it too: a pane's screen is live until then.
+        lastTab.save(front, servers)
         // Before the connections hear of it: from then on nothing is known of their agents.
         let targets = BackgroundTask(name: "share_targets") {}, written = share.write()
         Task {

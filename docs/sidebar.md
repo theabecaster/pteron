@@ -71,6 +71,9 @@ Sessions are what people look for, so their names are full contrast and semibold
   (`SidebarCollapse.pruned`).
 - The tab on screen always has a row: when the selection changes (a tap, Jump to Waiting, a push,
   a toast, a new session), its session and machine open, animated (`SidebarCollapse.revealing`).
+- At a launch, a machine that hasn't answered shows the names of the sessions and tabs it had when the
+  app was left (`SavedTitlesRows`), dimmed, until it says which it has. They are text and no rows of
+  `SidebarOutline`: no tap, drag, menu or search knows them. Tab mode has none.
 - A connected machine without sessions shows "No sessions" with New Session. With no servers at
   all, the sidebar says how to pair, with Pair via QR Code.
 - A closed header sums up what it holds: the tab count (sessions for a machine), and the waiting and

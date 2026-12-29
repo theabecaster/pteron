@@ -283,6 +283,61 @@ extension GhosttyCore {
         } ?? nil
     }
 
+    /// What is kept of a pane at most (`Prefs`, Fixed choices).
+    static let savedRows = 500
+    static let savedBytes = 256 * 1024
+
+    /// A pane's newest text with its colors, as another terminal draws it again (`SavedPaneView`),
+    /// and the grid it was written for.
+    struct SavedText: Equatable, Sendable {
+        var text: String
+        var cols: Int
+        var rows: Int
+    }
+
+    /// The last `rows` rows, the screen among them, as VT text: soft-wrapped rows are one line, so
+    /// a copy has no line ends the program never wrote and another width reflows it; blank rows at
+    /// the bottom stay, so what stood at the top of the screen does too. Last the cursor's place,
+    /// which decides what a shorter grid keeps in view.
+    ///
+    /// Over `maxBytes`, half the rows, then the screen alone, then nil. Text and grid are read in
+    /// one `termLock` section. Not for the main thread: a long scrollback takes milliseconds.
+    func savedText(rows limit: Int = savedRows, maxBytes: Int = savedBytes) -> SavedText? {
+        withTerminal { t -> SavedText? in
+            let size = Self.grid(t)
+            var total = 0
+            ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &total)
+            guard total > 0, let end = Self.screenRef(t, col: size.cols - 1, row: total - 1) else { return nil }
+            var formatter: GhosttyFormatter?
+            guard ghostty_formatter_terminal_new(nil, &formatter, t) == GHOSTTY_SUCCESS, let formatter else { return nil }
+            defer { ghostty_formatter_free(formatter) }
+            var format = GHOSTTY_FORMATTER_FORMAT_VT
+            var unwrap = true, trim = false
+            var extras = GhosttyFormatterExtras(GHOSTTY_FORMATTER_EXTRA_CURSOR)
+            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &format)
+            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap)
+            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim)
+            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras)
+            var tried = 0
+            for wanted in [limit, limit / 2, size.rows] {
+                let count = min(total, max(wanted, size.rows))
+                guard count != tried else { continue }
+                tried = count
+                guard let start = Self.screenRef(t, col: 0, row: total - count) else { return nil }
+                var selection = GhosttySelection(start: start, end: end, rectangle: false)
+                guard ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS else { return nil }
+                var bytes: UnsafeMutablePointer<UInt8>?
+                var length = 0
+                guard ghostty_formatter_format_alloc(formatter, nil, &bytes, &length) == GHOSTTY_SUCCESS else { return nil }
+                defer { if let bytes { ghostty_free(nil, bytes, length) } }
+                guard length <= maxBytes else { continue }
+                let text = bytes.map { String(decoding: UnsafeBufferPointer(start: $0, count: length), as: UTF8.self) } ?? ""
+                return SavedText(text: text, cols: size.cols, rows: size.rows)
+            }
+            return nil
+        } ?? nil
+    }
+
     /// The part of the selection the viewport shows, or nil if there is no selection or none of
     /// it is in view. Covers the same cells the renderer highlights.
     var selectionExtent: GhosttySelectionExtent? { selectionExtent(rowsBelow: 0) }
@@ -437,6 +492,14 @@ extension GhosttyCore {
     private static func ref(_ t: GhosttyTerminal, _ cell: (col: Int, row: Int)) -> GhosttyGridRef? {
         var ref = GhosttyGridRef()
         return ghostty_terminal_grid_ref(t, viewportPoint(cell), &ref) == GHOSTTY_SUCCESS ? ref : nil
+    }
+
+    /// The cell at a row counted from the top of the scrollback.
+    private static func screenRef(_ t: GhosttyTerminal, col: Int, row: Int) -> GhosttyGridRef? {
+        var point = GhosttyPoint(), ref = GhosttyGridRef()
+        point.tag = GHOSTTY_POINT_TAG_SCREEN
+        point.value.coordinate = GhosttyPointCoordinate(x: UInt16(clamping: col), y: UInt32(clamping: row))
+        return ghostty_terminal_grid_ref(t, point, &ref) == GHOSTTY_SUCCESS ? ref : nil
     }
 
     private static func wide(_ t: GhosttyTerminal, _ cell: (col: Int, row: Int)) -> GhosttyCellWide {
