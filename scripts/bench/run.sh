@@ -189,13 +189,13 @@ scenarios=(
   "predict|predict.bin|-echoScript predict.json -echoLoops 3 -replayFontSize 8"
   # The same pane, script and link with no gate: what the scenario costs without predicted echo.
   "predict-off|predict.bin|-echoScript predict.json -echoLoops 3 -replayFontSize 8 -predict never"
-  # A sentence typed to Claude Code over a link with a 1 s round trip, twice: predictions are on
-  # from the first answers.
-  "predict-agent|predict-agent.vt|-echoScript predict-agent.json -echoLoops 2 -echoDelay 1000 -replayFontSize 6"
+  # A sentence typed to Claude Code over a link with a 1 s round trip, twice, 11 s apart:
+  # predictions come on during the first, so the second is guessed.
+  "predict-agent|predict-agent.vt|-echoScript predict-agent.json -echoLoops 2 -echoPause 11 -echoDelay 1000 -replayFontSize 6"
   # Words typed to either agent at 60×50, with a transcript that fills the screen: what finding the
   # field costs, and each finished screen.
-  "predict-field-claude|predict-agent.vt|-echoScript predict-field-claude.json -echoLoops 3"
-  "predict-field-codex|predict-agent.vt|-echoScript predict-field-codex.json -echoLoops 3"
+  "predict-field-claude|predict-agent.vt|-echoScript predict-field-claude.json -echoLoops 3 -echoPause 11"
+  "predict-field-codex|predict-agent.vt|-echoScript predict-field-codex.json -echoLoops 3 -echoPause 11"
   # A fast link (5 ms): the gate is there and stays off. Beside it the same with no gate: a
   # key must cost the main thread the same in both.
   "predict-fast|predict.bin|-echoScript predict.json -echoLoops 3 -echoDelay 5 -replayFontSize 8"
@@ -227,7 +227,7 @@ for run in $(seq 1 $runs); do
     name=${s%%|*}; rest=${s#*|}; file=${rest%%|*}; extra=${rest#*|}
     [[ -z $only || ",$only," == *",$name,"* ]] || continue
     if [[ $name == unicode* && ! -f "$results/${name}__${run}.json" ]]; then warm_up; fi
-    run_one "${name}__${run}" 60 -replay "$out/scenarios/$file" -replayCols $cols -replayRows $rows ${=extra} $args
+    run_one "${name}__${run}" 90 -replay "$out/scenarios/$file" -replayCols $cols -replayRows $rows ${=extra} $args
   done
 done
 

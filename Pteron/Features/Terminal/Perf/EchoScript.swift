@@ -8,7 +8,7 @@ import Foundation
 /// `scripts/record-echo-fixtures.py`), for the benchmark's `predict` scenario: what a shell wrote
 /// and when, when each key was typed, and the tty's state, on the client's clock.
 ///
-/// `-replay <capture> -echoScript <file> [-echoLoops <n>]`: the pane opens with the recorded stream `<capture>`
+/// `-replay <capture> -echoScript <file> [-echoLoops <n>] [-echoPause <s>]`: the pane opens with the recorded stream `<capture>`
 /// (its snapshot and size) on a scripted link that answers every call after `-echoDelay`
 /// milliseconds (default 150), and the script is typed into it (`EchoScriptPlayer`).
 struct EchoScript: Decodable {
@@ -45,6 +45,12 @@ struct EchoScript: Decodable {
     /// already known to be slow, so whole lines are guessed.
     static func loops(defaults d: UserDefaults = .standard) -> Int {
         max(1, d.integer(forKey: "echoLoops"))
+    }
+
+    /// The seconds between two plays, from `-echoPause <s>` (default 1: the last answer and its settle).
+    /// In an agent's field nothing is guessed until what was typed before predictions came on is 10 s old.
+    static func pause(defaults d: UserDefaults = .standard) -> Duration {
+        .seconds(d.object(forKey: "echoPause") == nil ? 1 : max(1, d.integer(forKey: "echoPause")))
     }
 
     /// The scripted link's delay, from `-echoDelay <ms>`.
@@ -96,8 +102,7 @@ final class EchoScriptPlayer {
         let clock = ContinuousClock()
         for _ in 0..<EchoScript.loops() {
             await play(clock: clock, probe: probe)
-            // The last answer and its settle, before the script starts again.
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: EchoScript.pause())
         }
         // The frame that shows the last output.
         try? await Task.sleep(for: .seconds(0.5))
