@@ -37,7 +37,7 @@ final class SavedTabs {
         var offline = false
         /// The saved tab's computer has been read and doesn't have it.
         var gone = false
-        /// That computer is still added, at the same address.
+        /// That computer is still added, at the same address, and the text isn't too old.
         var kept = true
     }
 
@@ -66,7 +66,7 @@ final class SavedTabs {
             f.offline = current?.server.showsOffline == true
             return f
         }
-        guard let server = app.server(tab.selection.serverID), server.config.url == tab.address else {
+        guard let server = app.server(tab.selection.serverID), server.config.url == tab.address, !LastTabStore.isOld(tab.date) else {
             f.kept = false
             return f
         }
@@ -97,10 +97,11 @@ final class SavedTabs {
         if hasNothingToRead(key) { settle(card: true) } else { take(key) }
     }
 
-    /// The pane closed: its text is no screen to come back to. One that has no terminal yet may get it in
-    /// the layout that is due.
+    /// The pane closed, so its text is no screen to come back to, or the text is too old to show. One that
+    /// has no terminal yet may get it in the layout that is due.
     private func hasNothingToRead(_ key: TerminalHostPool.Key) -> Bool {
-        app.pool.host(for: key)?.paneClosed == true
+        guard let host = app.pool.host(for: key) else { return false }
+        return host.paneClosed || host.lastCurrent.map { LastTabStore.isOld($0) } == true
     }
 
     private func step(_ tab: SavedTab, _ f: Facts) -> Step {

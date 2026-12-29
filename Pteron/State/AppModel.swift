@@ -1305,6 +1305,8 @@ final class AppModel {
         glance.becameActive()
         tidy.becameActive()
         lastTab.load(for: front, servers)
+        // A saved text on screen may have become too old meanwhile.
+        if fromBackground { for w in windows { w.savedTabs.look() } }
         compose.load()
         messages.load()
         share.look(returned: fromBackground)

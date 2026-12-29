@@ -115,6 +115,7 @@ struct SavedTitles: Codable, Equatable, Sendable {
 actor LastTabStore {
     /// A part of the file goes when its own date is this old (`Prefs`, Fixed choices).
     static let life: TimeInterval = 7 * 24 * 3600
+    static func isOld(_ date: Date, now: Date = Date()) -> Bool { now.timeIntervalSince(date) > life }
 
     struct Record: Codable, Equatable, Sendable {
         static let current = 1
@@ -210,7 +211,7 @@ actor LastTabStore {
     }
 
     private func stays(_ server: UUID, _ address: String, _ date: Date, _ now: Date) -> Bool {
-        computers?.addresses[server] == address && now.timeIntervalSince(date) <= Self.life
+        computers?.addresses[server] == address && !Self.isOld(date, now: now)
     }
 
     private func read() -> Record? {
@@ -244,34 +245,42 @@ actor LastTabStore {
 }
 
 /// What the app does with that file: read at a launch, once its scene shows; written as it goes to the
-/// background; rewritten when a computer goes.
+/// background; rewritten when a computer goes, and at a return without what has become too old.
 @MainActor
 @Observable
 final class LastTabFile {
     /// Nil in a test launch, which neither reads nor changes it.
     @ObservationIgnored private let store: LastTabStore?
-    @ObservationIgnored private var serial = 0
+    /// The newest call's.
+    @ObservationIgnored private var computers = LastTabStore.Computers(serial: 0, addresses: [:])
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var wasRead = false
-    /// The names the launch read, by computer.
+    /// The names in the file, by computer.
     private var titles: [UUID: SavedTitles] = [:]
 
     init(store: LastTabStore?) { self.store = store }
 
-    /// Reads the file, once, off the main thread, and offers its tab to the launch's window. Nothing
-    /// waits for it.
-    func load(for window: WindowModel, _ servers: [ServerConnection]) {
-        guard let store, !reading, !wasRead else { return }
+    /// Reads the file off the main thread and offers its tab to the launch's window, once. Nothing waits
+    /// for it. At a later return only what has become too old goes, from the file and from here.
+    func load(for window: WindowModel, _ servers: [ServerConnection], now: Date = Date()) {
+        guard let store, !reading else { return }
         reading = true
         let computers = known(servers)
         Task {
-            let record = await store.load(computers)
+            let record = await store.load(computers, now: now)
             reading = false
             guard let record else { return }
+            hold(record.titles)
+            guard !wasRead else { return }
             wasRead = true
-            if !record.titles.isEmpty { titles = Dictionary(record.titles.map { ($0.server, $0) }, uniquingKeysWith: { a, _ in a }) }
             if let tab = record.tab { window.savedTabs.offer(tab) }
         }
+    }
+
+    /// Not of a computer that went while the file was read.
+    private func hold(_ new: [SavedTitles]) {
+        let kept = Dictionary(new.filter { computers.addresses[$0.server] == $0.address }.map { ($0.server, $0) }, uniquingKeysWith: { a, _ in a })
+        if kept != titles { titles = kept }
     }
 
     /// The sessions a computer had, while it hasn't said which it has.
@@ -296,12 +305,14 @@ final class LastTabFile {
     func keep(_ servers: [ServerConnection]) {
         guard let store else { return }
         let computers = known(servers)
+        hold(Array(titles.values))
         Task { await store.keep(computers) }
     }
 
     private func known(_ servers: [ServerConnection]) -> LastTabStore.Computers {
-        serial += 1
-        return .init(serial: serial, addresses: Dictionary(uniqueKeysWithValues: servers.filter { !$0.isSample }.map { ($0.id, $0.config.url) }))
+        let addresses = Dictionary(uniqueKeysWithValues: servers.filter { !$0.isSample }.map { ($0.id, $0.config.url) })
+        computers = .init(serial: computers.serial + 1, addresses: addresses)
+        return computers
     }
 }
 

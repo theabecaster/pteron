@@ -910,10 +910,12 @@ disk, until the computer answers.
   pane was last current (`TerminalHost.lastCurrent`).
 - **The file** is `Application Support/LastTab/tab.json`: the tab, and the names of each computer's
   sessions and tabs, for the sidebar ([sidebar.md](sidebar.md), Collapse and expand). `LastTabFile` calls and `LastTabStore`, an actor, reads the terminals and the file.
-  - Read when the first scene shows, and again at a return if the phone was locked then. Written when
+  - Read when the first scene shows, or at a return if the phone was locked then. Written when
     the app goes to the background, by the window in front. A tab without a live screen, or whose saved
     text shows, writes nothing newer; a computer that isn't in sync keeps its names. Both keep their date.
-  - A part goes 7 days after its own date, when its computer is removed, and when its address changes.
+  - A part goes 7 days after its own date, looked at as the app opens and at every return: in the file,
+    in the names the sidebar holds, and on the screen, where the offline screen takes the text's place,
+    also for text the panes still hold. It goes when its computer is removed, and when its address changes.
     Every call carries the computers of the app and a count, so a save under way brings nothing back.
   - Left out of backups, and closed while the phone is locked (`completeFileProtectionUnlessOpen`: a
     save can come just after the lock). A file of another version or a damaged one is deleted; one that

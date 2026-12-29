@@ -293,6 +293,47 @@ final class LastTabTests: XCTestCase {
         XCTAssertEqual(lastTab.sessions(of: l.server), [])
     }
 
+    /// An app that stayed in memory: a return a week later has no names left, there or in the file, and
+    /// offers no tab again. A removed computer's go at once.
+    func testNamesGoFromMemoryAfterSevenDaysAndWithTheirComputer() async throws {
+        for removed in [false, true] {
+            let l = try launch(), at = Date(), w = l.app.front
+            await LastTabStore(folder: folder).save(.saved(l.saved), titles: [titles(l.server.id, deskURL, date: at)],
+                                                    .init(serial: 1, addresses: [l.server.id: deskURL]), now: at)
+            let lastTab = LastTabFile(store: LastTabStore(folder: folder))
+            lastTab.load(for: w, l.app.servers)
+            let came = await eventually { !lastTab.sessions(of: l.server).isEmpty }
+            XCTAssertTrue(came)
+            w.savedTabs.splashOpens()
+            XCTAssertNotNil(w.saved)
+            w.saved = nil
+            if removed {
+                lastTab.keep([])
+                XCTAssertEqual(lastTab.sessions(of: l.server), [])
+            } else {
+                lastTab.load(for: w, l.app.servers, now: at + 6 * day)
+                try? await Task.sleep(for: .milliseconds(100))
+                XCTAssertFalse(lastTab.sessions(of: l.server).isEmpty)
+                lastTab.load(for: w, l.app.servers, now: at + 8 * day)
+            }
+            let gone = await eventually { lastTab.sessions(of: l.server).isEmpty && !FileManager.default.fileExists(atPath: self.file.path) }
+            XCTAssertTrue(gone, "removed: \(removed)")
+            XCTAssertNil(w.saved, "offered once")
+        }
+    }
+
+    func testATextOlderThanSevenDaysGoesFromTheScreen() throws {
+        let l = try launch(), w = l.app.front
+        l.server.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+        var old = l.saved
+        for (age, stays) in [(6.9, true), (7.1, false)] {
+            old.date = Date() - age * day
+            w.saved = .init(tab: old)
+            w.savedTabs.look()
+            XCTAssertEqual(w.saved != nil, stays, "\(age) days")
+        }
+    }
+
     func testTheSplashSaysOnceThatItOpens() async throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
