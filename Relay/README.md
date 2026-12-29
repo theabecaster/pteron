@@ -2154,7 +2154,8 @@ at most, and 100 columns at most, all of its lines together. A column is the wid
 `@`, `%`, `&` and everything that isn't ASCII count 2, a line break 8, and a text with a character whose size isn't
 known (an emoji, a mark over a letter) has no `notice`. Nor has one with more than 20 columns between two places
 where a line can break (a blank, `/`, `-`): iOS would put a hyphen into that word. The title of such a push is cut
-to 28 columns and its subtitle to 20. The phone was measured to show all of that whole
+to 28 columns and its subtitle to 20, and `…` stands where one was cut and where a character of unknown
+size was. The phone was measured to show all of that whole
 ([docs/agent-choices.md](../docs/agent-choices.md), What a notification shows whole). The blanks between the mark of a changed line and its text are the code's
 indentation and may be up to 31, the mark's own with them: with spaces the text still begins on the first
 line that is shown of it, and nested code could else never be allowed from a notification. A gap further on in the line

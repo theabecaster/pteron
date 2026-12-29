@@ -153,9 +153,10 @@ looks again when Allow Once is tapped.
 **Beacon's limit** (`columns` and the constants beside it in `Relay/src/push.rs`; Relay/README.md, step 13): 100
 columns and 6 lines for the body, all of it counted, 28 columns for the title and 20 for the subtitle. Wide
 characters count 2 and a line break 8, so the limit is one of height: ten lines at the largest ordinary text size.
-Characters of unknown size aren't let through. No word has more than 20 columns, because iOS breaks a longer one at the
-end of the line and adds a hyphen that isn't in the command. What is over the limit is `AGENT_PICK`, or for Qwen Code its
-own dialog.
+Characters of unknown size aren't let through: in the body they rule the notification out, and in the title and the
+subtitle `…` stands for them, as it does where one of the two was cut. No word has more than 20 columns, because iOS
+breaks a longer one at the end of the line and adds a hyphen that isn't in the command. What is over the limit is
+`AGENT_PICK`, or for Qwen Code its own dialog.
 
 **The app's check** (`NotificationRoom`, asked in `NotificationActions.choose`). Allow Once sends nothing, and the
 notification says "Not sent. Open Pteron to see the request.", when

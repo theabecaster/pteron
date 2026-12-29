@@ -67,17 +67,26 @@ pub fn columns(c: char) -> Option<usize> {
     }
 }
 
-/// `text` without line breaks, `most` columns wide at most, and without the characters whose size isn't known.
+/// `text` without line breaks, `most` columns wide at most. A mark stands where it was cut and where
+/// characters whose size isn't known were: two tabs may differ in just those.
 fn head(text: &str, most: usize) -> String {
-    let known = |c: char| if c.is_whitespace() { Some((' ', 1)) } else { columns(c).map(|n| (c, n)) };
-    let all: Vec<(char, usize)> = text.chars().filter_map(known).collect();
+    let mut all: Vec<(char, usize)> = Vec::new();
+    for c in text.chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        match columns(c) {
+            Some(n) => all.push((c, n)),
+            None if all.last().is_some_and(|(c, _)| *c == '…') => {}
+            None => all.push(('…', 2)),
+        }
+    }
     if all.iter().map(|(_, n)| n).sum::<usize>() <= most {
         return all.iter().map(|(c, _)| c).collect();
     }
     // The mark is as wide as a W.
     let mut left = most - 2;
     let fits = all.iter().take_while(|(_, n)| left.checked_sub(*n).inspect(|l| left = *l).is_some());
-    fits.map(|(c, _)| *c).chain(std::iter::once('…')).collect()
+    let kept: String = fits.map(|(c, _)| *c).collect();
+    kept.trim_end_matches('…').to_string() + "…"
 }
 
 /// The category of any other request that is answered in the app.
@@ -533,7 +542,11 @@ mod tests {
             assert_eq!(alert(&wide.repeat(14), &wide.repeat(10), Some("ls")), own(wide, 14, 10, ""));
             assert_eq!(alert(&wide.repeat(15), &wide.repeat(11), Some("ls")), own(wide, 13, 9, "…"));
         }
-        assert_eq!(alert("Claude · a\nb e\u{301}😀﷽", "", Some("ls")).0, "Claude · a b e");
+        assert_eq!(alert("Claude · a\nb e\u{301}😀﷽", "", Some("ls")).0, "Claude · a b e…");
+        assert_eq!(alert("deploy 🔴", "🟢👩‍💻 work", Some("ls")), ("deploy …".into(), "… work".into()));
+        // The mark takes its room: 27 and a mark are over 28, and one mark stands where both would.
+        assert_eq!(alert(&("n".repeat(27) + "🔴"), &("n".repeat(18) + "🔴"), Some("ls")), own("n", 26, 18, "…"));
+        assert_eq!(alert(&("n".repeat(24) + "🔴nnn"), "", Some("ls")).0, "n".repeat(24) + "…");
         // One that is answered in the app keeps its own.
         assert_eq!(alert(&"W".repeat(100), "work", None).0, "W".repeat(100));
     }
