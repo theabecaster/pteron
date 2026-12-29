@@ -122,12 +122,21 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   and a first message, started in a new tab; docs/new-task.md), Agents (an agent's last answer as text, read by
   its computer's Beacon, and the permission for it; `State/LastAnswer`, `State/AnswerText`,
   `State/AgentAccess`; docs/last-answer.md; and answering what it asks, `State/AgentChoice`, `State/ChoiceLook`,
-  `State/ChoiceAnswers`; docs/agent-choices.md).
+  `State/ChoiceAnswers`; docs/agent-choices.md), RootApproval (approving a root
+  command of a Linux computer with Face ID, and its setup; `State/Root*.swift`; docs/root-commands.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch
   transition.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
   window controls' room (`WindowControls`).
 - `PteronTests`: app tests, run in the simulator. Beacon tests live in `Relay/src`.
+- `Root/`: the program that runs one command as root on a Linux computer after the paired phone
+  signed it, not released. `main.rs` is both sides: `serve.rs` (root, one process for each
+  request, started by systemd) and `caller.rs` (`pteron-sudo`, the account's side); `setup.rs` and
+  `pair.rs` are `install`, `pair` and `remove`, for an administrator at a terminal, and
+  `setup.txt` is the line that installs it. The library
+  holds everything that needs no rights; all `unsafe` code is in `system.rs`. `examples/stand_in`
+  plays Beacon and the phone, and `machine/` prepares disposable machines for it. `package.sh`
+  makes a release of the files that a green run of `root.yml` built and tested.
 - `Gateway/`: the push gateway. It holds the APNs key and the phones' APNs tokens; a Beacon holds
   only a per-phone secret (`Gateway/README.md`). `Relay/release.sh` publishes Beacon releases and
   `Relay/setup.sh` is the Mac and Linux installer: the app runs it in a tab on the computer to
@@ -199,6 +208,7 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
 - CI (`.github/workflows/ci.yml`) runs the app tests in three parts side by side (`app-tests`; `build`
   passes when all of them did), the package tests (`packages`) and the watch app's
   (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`),
+  the tests of `Root/` there (`root`; as root on disposable machines in `root.yml`),
   and `cargo test` and install.ps1's test on Windows (job `helper-windows`), for pushes to main and
   dev and pull requests. `scripts/test-parts.mjs` splits the app tests from xcodebuild's own list, so
   a new test class needs nothing there.
@@ -234,6 +244,8 @@ shell.
 - Beacon runs on the developer's machines next to other agents' sessions. Test it with a
   foreground `--dry-run` after stopping the service (Relay/README.md, "Verify by hand"). Never
   restart Rex.
+- Never install `Root/`'s program or run `Root/machine/` or `stand_in` on a computer that somebody
+  uses: they need root and change system files. GitHub's machines run them (`root.yml`).
 - `.asc.env` and `~/.appstoreconnect/private_keys/` hold App Store Connect and APNs keys, and
   `~/.config/rexduo/helper-update.key` signs Beacon releases. Don't print, copy or commit them.
   This repository is public: no key, token or secret goes into a commit. The APNs key lives only
@@ -308,6 +320,7 @@ is for users. Read the one for the area you touch:
   they go to.
 - [docs/last-answer.md](docs/last-answer.md): an agent's last answer: when it is offered, the permission, how a wrong
   or late one is kept out.
+- [docs/root-commands.md](docs/root-commands.md): approving a root command with Face ID: the sheet, the keys, the pairing.
 - [docs/agent-choices.md](docs/agent-choices.md): answering an agent's permission or question from the sheet and the
   notification: the permission, what is refused, and how an answer goes once.
 - [docs/duo-layout.md](docs/duo-layout.md): sidebar, postures and the Duo's vertical bar.

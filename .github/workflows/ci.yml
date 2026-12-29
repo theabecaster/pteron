@@ -197,6 +197,10 @@ jobs:
           scripts/ssh-check.sh
       - name: Benchmark script
         run: scripts/bench/test-run.sh
+      # The app's side of the messages in Root/: CryptoKit reads what Rust wrote, and the other way
+      # round is part of the job `root`.
+      - name: Root's messages with CryptoKit
+        run: swift Root/fixtures/fixtures.swift check
       # The TestFlight script against a stand-in for App Store Connect: it needs zsh and node only,
       # which this image has.
       - name: TestFlight script's tests
@@ -276,6 +280,17 @@ jobs:
         working-directory: Relay
         run: cargo test --locked
 
+  # The formats and checks for approved root commands. Nothing in it runs as root. Release, because
+  # the readers are tried with a million broken messages each.
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Root tests
+        working-directory: Root
+        run: cargo test --locked --release
+
   # Beacon for Windows: its tests natively (the ones that read the source tree included), and
   # Windows's installer under Windows PowerShell 5.1, the PowerShell every Windows has.
   helper-windows:
@@ -298,7 +313,7 @@ jobs:
   # it waits in testflight.yml's line. The secrets come from the testflight environment, which
   # GitHub opens to dev alone.
   testflight:
-    needs: [build, packages, watch, helper, helper-windows]
+    needs: [build, packages, watch, helper, root, helper-windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     uses: ./.github/workflows/testflight.yml
     secrets: inherit

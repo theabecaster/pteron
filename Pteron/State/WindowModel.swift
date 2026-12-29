@@ -182,6 +182,8 @@ final class WindowModel {
     @ObservationIgnored private(set) lazy var answers = LastAnswers(appWindow: self)
     /// What an agent asks, in a sheet (docs/agent-choices.md).
     @ObservationIgnored private(set) lazy var choices = AgentChoices(appWindow: self)
+    /// A command that waits for root, in a sheet (docs/root-commands.md).
+    @ObservationIgnored private(set) lazy var root = RootApprovals(appWindow: self)
 
     // MARK: The tab as it was last seen
 
@@ -601,6 +603,8 @@ final class WindowModel {
     var sshStart: SSHModel.Start?
     /// Connect with SSH as it is open here, to end with the window (`AppModel.windowClosed`).
     @ObservationIgnored weak var sshSetup: SSHModel?
+    /// The setup of root commands as it is open here, to end with the window too.
+    @ObservationIgnored weak var rootSetup: RootSetup?
 
     struct PairingStart: Equatable {
         var candidate: PairingCode.Candidate

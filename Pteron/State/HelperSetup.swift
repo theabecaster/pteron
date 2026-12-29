@@ -287,8 +287,9 @@ enum PushRegistration {
     /// What this app can take in a push. 2: a question whose status record has no id, named by
     /// its report (`PushAction.target`). 3: a finish that names its report, with Reply
     /// (`PushAction.finished`). 4: a request with its id, and the questions of Rex's own actions
-    /// (`PushAction.choice`, `pick`, `question`). A Beacon before 0.11.0 reads nothing of it.
-    static let version = 4
+    /// (`PushAction.choice`, `pick`, `question`). 5: that a computer asks for root (`RootRoute`). A Beacon
+    /// before 0.11.0 reads nothing of it, and one that carries no root commands nothing of 5.
+    static let version = 5
 
     /// `setup` is where the server's install stands and `code` that install's setup code. The
     /// seal is added only for the helper that showed the install's proof. `presenceKey` is the

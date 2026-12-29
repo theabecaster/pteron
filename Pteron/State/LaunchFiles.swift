@@ -16,6 +16,7 @@ struct LaunchFiles {
     var results = SeenResultsStore.standardFile
     /// The folder of the tab last on screen.
     var lastTab = LastTabStore.standardFolder
+    var root = RootPairings.standardFile
     /// Where the list of actions is, looked up off the main thread.
     var actions: @Sendable () -> GlanceStore? = { GlanceStore.shared() }
 

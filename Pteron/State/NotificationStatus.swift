@@ -45,13 +45,14 @@ enum NotificationFix: Equatable, Sendable {
 
 /// An entry of a row's menu. A row lists only the ones that can work in its state.
 enum NotificationMenuItem: Equatable, Sendable {
-    case sendTest, showDetails, agentAccess, reinstall, remove, cancel
+    case sendTest, showDetails, agentAccess, rootCommands, reinstall, remove, cancel
 
     var title: String {
         switch self {
         case .sendTest: "Send Test Notification"
         case .showDetails: "Show Details"
         case .agentAccess: "Agent Access…"
+        case .rootCommands: RootCopy.menuTitle
         case .reinstall: "Reinstall Beacon"
         case .remove: "Remove Beacon…"
         case .cancel: "Stop Install"
@@ -257,6 +258,8 @@ struct ComputerFacts: Equatable, Sendable {
     var updateAvailable = false
     /// This phone may read agents' answers there, or answer their requests.
     var hasAccess = false
+    /// This phone approves root commands there, or could be set up to.
+    var hasRoot = false
 }
 
 extension ComputerFacts {
@@ -318,6 +321,9 @@ struct ComputerStatus: Equatable, Sendable {
     static func make(_ f: ComputerFacts) -> ComputerStatus {
         var status = rowState(f)
         // In any state in which something can be done there: it has nothing to do with notifications.
+        if f.hasRoot, !status.menu.isEmpty {
+            status.menu.insert(.rootCommands, at: (status.menu.firstIndex(of: .showDetails) ?? -1) + 1)
+        }
         if f.hasAccess, !status.menu.isEmpty {
             status.menu.insert(.agentAccess, at: (status.menu.firstIndex(of: .showDetails) ?? -1) + 1)
         }

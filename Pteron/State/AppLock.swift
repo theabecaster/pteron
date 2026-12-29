@@ -110,6 +110,22 @@ enum LockMethod: Equatable {
         }
     }
 
+    /// Face ID or Touch ID by its name, also while none is set up: for what the passcode never does.
+    static func biometryName() -> String {
+        let context = LAContext()
+        // The type is known only after this question.
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return biometryName(context.biometryType)
+    }
+
+    static func biometryName(_ type: LABiometryType) -> String {
+        switch type {
+        case .touchID: LockMethod.touchID.name
+        case .opticID: LockMethod.opticID.name
+        default: LockMethod.faceID.name
+        }
+    }
+
     static func read() -> LockMethod {
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return .none }
@@ -170,7 +186,7 @@ final class AppLock {
 
     /// What waits for the cover to go, one of each kind: a newer one takes its place.
     enum Waiting: Int, CaseIterable {
-        case tab, pane, request, link, share, reply, list, outcome, spoken
+        case tab, pane, request, root, link, share, reply, list, outcome, spoken
     }
 
     private(set) var state: LockRules.State

@@ -9,6 +9,7 @@ import SwiftUI
 /// are always on and have no setting.
 struct NotificationSettingsSection: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow: WindowModel?
     let theme: TermTheme
 
     @State private var confirm: Pending?
@@ -32,11 +33,13 @@ struct NotificationSettingsSection: View {
         /// What a computer's helper says about itself; no rows when none answers.
         case details(name: String, rows: [HelperDetails.Row])
         case how
+        case root(RootSetup)
 
         var id: String {
             switch self {
             case .details(let name, _): "details " + name
             case .how: "how"
+            case .root(let setup): "root \(setup.id)"
             }
         }
     }
@@ -138,6 +141,7 @@ struct NotificationSettingsSection: View {
             switch shown {
             case .details(let name, let rows): HelperDetailsSheet(name: name, rows: rows, theme: theme)
             case .how: ManualStepsSheet(theme: theme)
+            case .root(let setup): RootSetupSheet(setup: setup, theme: theme)
             }
         }
         #if DEBUG
@@ -171,6 +175,12 @@ struct NotificationSettingsSection: View {
             guard !push.showSetupDetails(for: row.id) else { return }
             Task { sheet = .details(name: row.name, rows: await push.details(for: row.id)?.rows() ?? []) }
         case .agentAccess: confirmAccess(row)
+        case .rootCommands:
+            let setup = RootSetup(id: row.id, computer: row.name, arch: push.rootArch(row.id), center: model.root,
+                                  isOff: { [prefs = model.prefs] in prefs.notificationsOff.contains(row.id) },
+                                  isInFront: { [weak appWindow] in await RootApprovals.isInFront(appWindow) })
+            appWindow?.rootSetup = setup
+            sheet = .root(setup)
         case .remove:
             Task {
                 let copy = await push.removeConfirm(for: row.id)

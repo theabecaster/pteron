@@ -947,7 +947,11 @@ pub type Visitor = tokio::net::UnixStream;
 
 impl Door {
     pub fn open(state_dir: &Path) -> std::io::Result<Door> {
-        let path = door_path(state_dir);
+        Door::at(door_path(state_dir))
+    }
+
+    /// The door at `path`, in the state folder of this Beacon.
+    pub fn at(path: PathBuf) -> std::io::Result<Door> {
         // One that a Beacon left behind: this one holds the state folder's lock.
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -975,6 +979,14 @@ impl Drop for Door {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// The door for the callers of the root program (`Root/`), which look for it under this name
+/// alone. None on a system that has no root program: it needs Linux with systemd, and a
+/// processor it is built for.
+pub fn root_door(state_dir: &Path) -> Option<std::io::Result<Door>> {
+    let is_here = cfg!(target_os = "linux") && matches!(std::env::consts::ARCH, "x86_64" | "aarch64") && Path::new("/run/systemd/system").exists();
+    is_here.then(|| Door::at(state_dir.join("root.sock")))
 }
 
 /// The most bytes in the path of a socket, on every system.

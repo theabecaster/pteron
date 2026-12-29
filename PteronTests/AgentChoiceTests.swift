@@ -472,4 +472,19 @@ struct ChoiceAnswersTests {
         let kept = try JSONDecoder().decode([String: ChoiceAnswers.Entry].self, from: Data(contentsOf: file))
         #expect(kept.count == ChoiceAnswers.memory && kept["\(studio.uuidString)|\(String(format: "%016x", ChoiceAnswers.memory + 4))"] != nil)
     }
+
+    /// The text of an answer that didn't leave goes with the record of its request.
+    @Test func whatDidNotLeaveIsForgottenWithItsRecord() async throws {
+        let file = file(), count = ChoiceAnswers.memory + 5, line = Line(Array(repeating: nil, count: count), file: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        let answers = ChoiceAnswers(file: file) { time }
+        for n in 0..<count {
+            time += 1
+            let choice = try #require(AgentChoice(AgentChoiceTests.permission(id: String(format: "%016x", n))))
+            #expect(await answers.answer(.decision("d0"), to: choice, on: studio, send: line.send) == .unreached)
+        }
+        let kept = try JSONDecoder().decode([String: ChoiceAnswers.Entry].self, from: Data(contentsOf: file))
+        #expect(kept.count == ChoiceAnswers.memory && Set(answers.unsent.keys) == Set(kept.keys))
+    }
 }

@@ -159,7 +159,7 @@ struct ChoiceNotificationTests {
         }
         #expect(PushAction.role("DENY") == .deny && PushAction.role("ALLOW_ONCE") == .allow)
         for other in ["ENTER", "REPLY", "ALLOW", "", UNNotificationDefaultActionIdentifier] { #expect(PushAction.role(other) == nil) }
-        #expect(PushRegistration.version == 4)
+        #expect(PushRegistration.version == 5)
     }
 
     // MARK: Which request
