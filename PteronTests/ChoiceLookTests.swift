@@ -319,6 +319,7 @@ struct ChoiceLookTests {
         let push = PushRegistrar(prefs: w.prefs, deviceID: "abcd1234", environment: "sandbox", defaults: w.defaults, parts: w.parts,
                                  system: NotificationChoiceTests.Phone().system)
         await push.refresh()
+        await eventually { w.helpers.computers.allSatisfy { w.helpers[$0].secret != nil && !push.reconciler.isBusy($0) } }
         await w.quiet()
         return push
     }

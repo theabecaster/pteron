@@ -514,6 +514,8 @@ final class TestClock {
     /// Every wait that was asked for, in order.
     private(set) var sleeps: [TimeInterval] = []
     private var waiting: [(until: Date, wake: CheckedContinuation<Void, Never>)] = []
+    /// Sleepers that were let go and don't run yet.
+    private var waking = 0
 
     func sleep(_ seconds: TimeInterval) async {
         sleeps.append(seconds)
@@ -524,12 +526,14 @@ final class TestClock {
         }
         let until = now.addingTimeInterval(seconds)
         await withCheckedContinuation { waiting.append((until, $0)) }
+        waking -= 1
     }
 
     func advance(by seconds: TimeInterval) {
         now = now.addingTimeInterval(seconds)
         let due = waiting.filter { $0.until <= now }
         waiting.removeAll { $0.until <= now }
+        waking += due.count
         for sleeper in due { sleeper.wake.resume() }
     }
 
@@ -537,7 +541,16 @@ final class TestClock {
     func release() {
         let all = waiting
         waiting = []
+        waking += all.count
         for sleeper in all { sleeper.wake.resume() }
+    }
+
+    /// Every sleeper that was let go has done what it does on the main actor before it waits for
+    /// something else, and a task it or the test began there has reached its own sleep. For
+    /// sleepers of the main actor (`sleep` is handed over as a `@MainActor` closure).
+    func settled() async {
+        await eventually { waking == 0 }
+        await mainTurn()
     }
 }
 

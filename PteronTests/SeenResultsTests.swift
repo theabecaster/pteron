@@ -111,25 +111,38 @@ import Testing
             server.applyPendingMeta()
         }
 
+        /// Nothing is under way any more, so what is not there now does not come by itself.
+        ///
+        /// A sleeper that is woken comes back through the threads all tasks share, which may take
+        /// any time, and says so (`Clock.waking`); it does all it does before its next sleep in
+        /// that same turn of the main actor. A task made on the main actor starts there, in its
+        /// place in the main queue: after a turn of that queue, the rows are up to date and each
+        /// second and each write that was asked for has come to its wait.
+        func settled(_ at: SourceLocation = #_sourceLocation) async {
+            let woke = await eventually { clock.waking == 0 }
+            #expect(woke, "a woken sleeper never came back", sourceLocation: at)
+            await mainTurn()
+        }
+
         /// The panes whose rows show a dot.
         func dots() async -> [String] {
-            for _ in 0..<5 { await Task.yield() }
+            await settled()
             return server.agentKeys.filter { results.isNew($0, on: server) }.map(\.blockID)
         }
 
         /// What `ResultLooker` does when anything it reads changes.
         func look(at blocks: Set<String>) async {
-            for _ in 0..<5 { await Task.yield() }
+            await settled()
             inView = Set(blocks.map { .init(server: server.id, block: $0) })
             results.look(inView, due: results.due(in: inView, on: [server]))
-            for _ in 0..<5 { await Task.yield() }
+            await settled()
         }
 
         /// One step of the second is up for every look under way.
         func step(_ n: Int = 1) async {
             for _ in 0..<n {
                 clock.wake()
-                for _ in 0..<10 { await Task.yield() }
+                await settled()
             }
         }
 
@@ -146,7 +159,7 @@ import Testing
                 waiters.removeAll { $0.0 == block }
                 for r in ready { r.1() }
             }
-            for _ in 0..<5 { await Task.yield() }
+            await settled()
         }
     }
 
@@ -156,10 +169,18 @@ import Testing
     @MainActor
     final class Clock {
         private(set) var sleeping: [CheckedContinuation<Void, Never>] = []
-        func sleep() async { await withCheckedContinuation { sleeping.append($0) } }
+        /// How many were woken and have not gone on yet.
+        private(set) var waking = 0
+
+        func sleep() async {
+            await withCheckedContinuation { sleeping.append($0) }
+            waking -= 1
+        }
+
         func wake() {
             let due = sleeping
             sleeping = []
+            waking += due.count
             for s in due { s.resume() }
         }
     }
@@ -402,7 +423,7 @@ import Testing
 
         rig.set("b1", "done", "1")
         rig.set("b3", "done", "2")
-        for _ in 0..<5 { await Task.yield() }
+        await rig.settled()
         m.focusedPane["w1"] = "b2"
         #expect(NextAgent.pick(m.front)?.id == "b1")
         m.focusedPane["w1"] = "b1"
@@ -428,14 +449,14 @@ import Testing
         m.results.read(s)
         m.firstSeenWaiting = { ["b2": Date(timeIntervalSince1970: 20), "b3": Date(timeIntervalSince1970: 10)] }
         func next() async -> String? {
-            for _ in 0..<5 { await Task.yield() }
+            await rig.settled()
             return NextAgent.pick(m.front)?.id
         }
         #expect(await next() == nil)
         rig.set("b1", "done", "2026-12-27T10:00:00Z")
         rig.set("b2", "done", "2026-12-27T09:00:00.25Z")
         rig.set("b3", "error", "2026-12-27T11:00:00Z")
-        for _ in 0..<5 { await Task.yield() }
+        await rig.settled()
         #expect(NextAgent.stops(m.front).map(\.id) == ["b3", "b2", "b1"])
         rig.set("b2", "blocked", "1")
         #expect(await next() == "b2")
@@ -481,7 +502,7 @@ import Testing
         m.results.read(s)
         rig.set("b1", "error", "1")
         rig.set("b9", "done", "1")
-        for _ in 0..<5 { await Task.yield() }
+        await rig.settled()
         #expect(NextAgent.pick(m.front)?.id == "b1")
         s.handle(event: ["type": "session_event", "payload": [
             "session_id": "s1", "event": ["type": "block_closed", "payload": ["block_id": "b1"]] as JSONObject] as JSONObject])
@@ -496,7 +517,7 @@ import Testing
         m.servers = [s]
         m.firstSeenWaiting = { ["b1": Date(timeIntervalSince1970: 10), "b3": Date(timeIntervalSince1970: 20)] }
         m.results.read(s)
-        for _ in 0..<5 { await Task.yield() }
+        await rig.settled()
         func jump() -> String? { NextAgent.pick(m.front, waitingOnScreen: true)?.id }
         #expect(jump() == "b1")
         let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w1")
@@ -509,7 +530,7 @@ import Testing
         // Connected again without b1's records, and b2 finished: b1's old question holds nobody up.
         rig.reconnect(unread: ["b1", "b3"])
         rig.set("b2", "done", "2")
-        for _ in 0..<5 { await Task.yield() }
+        await rig.settled()
         #expect(s.agentKeys.first?.state == "blocked", "the row still says so")
         #expect(jump() == "b2")
         s.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
@@ -528,7 +549,7 @@ import Testing
         m.results.read(s)
         rig.set("b1", "done", "2")
         rig.set("b2", "error", "1")
-        for _ in 0..<5 { await Task.yield() }
+        await rig.settled()
         #expect(!s.capabilities.paneSupport.has(.restore))
         #expect(NextAgent.pick(m.front)?.id == "b1")
         s.capabilities.connected(serial: 1, revision: 40, serverRevision: 40, features: [])
@@ -544,15 +565,16 @@ import Testing
         m.results.screen = .init(whenCurrent: { _, body in body() }, current: { _ in 0 },
                                  holds: { s.currentMeta($0.pane.block)?.result == $0.result })
         func stops() async -> [String] {
-            for _ in 0..<5 { await Task.yield() }
+            await rig.settled()
             return NextAgent.stops(m.front).map(\.id)
         }
         rig.set("b1", "done", "1")
         #expect(await stops() == ["b1"])
         let pane: Set<ScreenAwake.Pane> = [.init(server: Rig.id, block: "b1")]
-        // In view, left before the second is up: still a stop.
+        // In view, left before the second is up: still a stop. This second is a real one, so
+        // nothing is waited for within it.
         m.results.look(pane, due: m.results.due(in: pane, on: [s]))
-        #expect(await stops() == [])
+        #expect(NextAgent.stops(m.front).isEmpty)
         m.results.look([], due: [])
         #expect(await stops() == ["b1"])
         // Seen, and left.
@@ -639,7 +661,7 @@ import Testing
             await rig.look(at: [])
         }
         await see("b1")
-        for _ in 0..<5 { await Task.yield() }
+        await rig.settled()
         #expect(rig.waits.asked == [SeenResults.saveDelay])
         rig.disk.wake()
         #expect(await written())
@@ -647,7 +669,7 @@ import Testing
 
         for at in 2...40 {
             rig.hear("b1", "done", "\(at)")
-            await Task.yield()
+            await rig.settled()
         }
         #expect(rig.waits.asked == [SeenResults.saveDelay, SeenResults.lateDelay])
         #expect(!FileManager.default.fileExists(atPath: url.path))

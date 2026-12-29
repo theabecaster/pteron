@@ -117,11 +117,10 @@ struct ScreenAwakeTests {
             await eventually { asked.count >= n }
         }
 
-        /// Ends every sleep and lets what waited for them run.
-        func wake() async {
+        /// Ends every sleep. What waited for them runs a moment later.
+        func wake() {
             for s in sleeping { s.resume() }
             sleeping = []
-            for _ in 0..<20 { await Task.yield() }
         }
     }
 
@@ -137,20 +136,21 @@ struct ScreenAwakeTests {
 
         // The first wake finds the end moved, and sleeps again until then.
         rig.now = 900.05
-        await sleeper.wake()
+        sleeper.wake()
         await sleeper.began(2)
         #expect(rig.writes == [true])
         #expect(sleeper.asked.count == 2 && abs((sleeper.asked.last ?? 0) - 600) < 0.001)
 
         // Nothing else tells the owner anything: the second wake alone gives the timer back.
         rig.now = 1500.05
-        await sleeper.wake()
+        sleeper.wake()
+        await eventually { rig.writes.count == 2 }
         #expect(rig.writes == [true, false])
         awake.acted()
         #expect(rig.writes == [true, false, true])
         await sleeper.began(3)
         awake.update(phase: .background, lowPower: false, working: false)
-        await sleeper.wake()
+        sleeper.wake()
     }
 
     // MARK: Which agents count

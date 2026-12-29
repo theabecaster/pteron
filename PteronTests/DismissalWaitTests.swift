@@ -46,13 +46,14 @@ import Testing
         #expect(ran.log.isEmpty && wait.isWaiting, "not before the dismissal")
         try await started(gate)
         #expect(ran.log.isEmpty)
+        let timer = try #require(wait.timer)
 
         wait.dismissed()
         #expect(ran.log == ["settings"])
         #expect(!wait.isWaiting && wait.timer == nil)
         // The cap running out later, and a second report, run nothing again.
         gate.open()
-        for _ in 0..<10 { await Task.yield() }
+        await timer.value
         wait.dismissed()
         #expect(ran.log == ["settings"])
     }
@@ -128,7 +129,7 @@ import Testing
         await timer?.value
         #expect(ran.log == ["settings"])
         timer = nil
-        for _ in 0..<10 { await Task.yield() }
+        await eventually { gone == nil }
         #expect(gone == nil, "and lets it go after the cap")
     }
 

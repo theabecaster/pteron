@@ -49,7 +49,7 @@ import Testing
         let row = try row()
         #expect(actions.state(row.id).phase == .idle)
         let task = Task { await actions.confirmed(.enter, row: row) }
-        await settle()
+        await eventually { sender.sent.count == 1 }
         let target = try #require(row.target)
         #expect(sender.sent == [WatchAction(id: "tap-1", kind: .enter, target: target)])
         #expect(actions.state(row.id).line(for: row.target) == WatchText.sending)
@@ -69,7 +69,7 @@ import Testing
         let actions = WatchActions { await sender.send($0) }
         let row = try row()
         let task = Task { await actions.confirmed(.interrupt, row: row) }
-        await settle()
+        await eventually { sender.sent.count == 1 }
         sender.answer(.noPhone)
         await task.value
         #expect(actions.state(row.id).phase == .done(.interrupt, .noPhone))
@@ -78,7 +78,7 @@ import Testing
         #expect(sender.sent.count == 1)
         // The person may tap again, which is a new action with a new id.
         let again = Task { await actions.confirmed(.interrupt, row: row) }
-        await settle()
+        await eventually { sender.sent.count == 2 }
         #expect(sender.sent.count == 2 && sender.sent[0].id != sender.sent[1].id)
         sender.answer(.changed)
         await again.value
@@ -100,7 +100,7 @@ import Testing
         let snapshot = try #require(GlanceDemo.snapshot("several", now: Self.now))
         let rows = WatchScreen(.snapshot(snapshot), now: Self.now).rows
         let task = Task { await actions.confirmed(.enter, row: rows[0]) }
-        await settle()
+        await eventually { sender.sent.count == 1 }
         #expect(actions.state(rows[0].id).phase == .sending(.enter))
         #expect(actions.state(rows[1].id).phase == .idle)
         sender.answer(.sent)

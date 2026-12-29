@@ -353,6 +353,7 @@ struct LatestReleaseTests {
         // The add-on can't replace itself: the installer at once, and the add-on is not asked.
         let unable = await signedUp(["0.3.1"]) { $0.helpers[self.a].update = .starts(reaching: "0.3.2") }
         unable.push.fix(.update, for: a)
+        await eventually { !unable.sheets.shown.isEmpty }
         await unable.world.quiet()
         #expect(unable.sheets.shown.map(\.id) == [a] && unable.sheets.shown.first?.kind == .repair)
         #expect(unable.helpers[a].count("update_helper") == 0 && unable.push.updating.isEmpty)

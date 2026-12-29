@@ -45,7 +45,7 @@ final class GlanceWriter {
     /// Time and the system, passed in so tests have their own.
     struct Parts {
         var now: @MainActor () -> Date = { Date() }
-        var sleep: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64(max($0, 0) * 1_000_000_000)) }
+        var sleep: @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64(max($0, 0) * 1_000_000_000)) }
         /// Asks WidgetKit to draw the widgets again from the file.
         var reload: @MainActor () -> Void = {}
         /// Given each snapshot as it is written, with the bytes that go to the file, and whether
