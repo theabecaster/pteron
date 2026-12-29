@@ -646,16 +646,18 @@ call's response before you send the second").
   (`perform(action:)` → `client.action`, `forward(key:)` → `client.key`) share one queue. Text
   typed while a request is out goes together as the next write. An action waits for the text
   typed before it, and text after it waits for the action, at most 1.5 s (a Lua action can run
-  for seconds). An action that waits for something else first (`first`, a held question let go)
+  for seconds). `sendOnce` and a report of its own are writes: what is typed behind one waits for
+  its answer, however long that takes, as Rex doesn't order writes. An action that waits for something else first (`first`, a held question let go)
   looks again right before its request: if the pane was left, the connection changed or the fence
   went up meanwhile, it is dropped, from a key too.
-- **A key typed at an idle queue leaves in its own turn.** With no request out, its write is
-  handed to the control socket before `send` returns (`StreamLink.start`, `RexControl.start`): no
-  task first, no wait for the rest of the main thread's turn. The item is marked in flight before
-  the hand-off; its answer comes later through the same `finished` as every request. Everything
-  else starts in a task: what waited behind a request, keys the fence held and what a reconnect
-  releases, a retry, a key-bound server call, `sendOnce`, and text on a link that can't take it
-  now (no connection, a simulated delay, a missing method; `call` then says why it never left).
+- **Text leaves in the turn it is its turn.** Its write is handed to the control socket at once
+  (`StreamLink.start`, `RexControl.start`), before `send` returns when no request is out: no task
+  first, and nothing can change between its turn and its request. The item is marked in flight
+  before the hand-off; its answer comes later through the same `finished` as every request. A
+  key-bound server call and `sendOnce` start in a task, and so does text on a link that can't take
+  it now (no connection, a simulated delay, a missing method; `call` then says why it never left).
+  That write names the session it was typed in, and a piece of a message goes only if the
+  stream's `inputStamp` is still the same.
 - **Long text goes as several writes.** A request over the server's `limits.max_message_bytes`
   would close the control connection with 1009 (docs/rex-protocol.md, Message size). Text at the
   queue's front that one write can't carry (a paste) gives up its first piece and the rest stays
@@ -678,9 +680,11 @@ call's response before you send the second").
   - was sent and the connection broke before the answer: nobody knows whether it ran. Sending
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with
     everything queued behind it (typed assuming it arrived), with a notice ("The connection
-    dropped while sending. Check the pane before typing that again.").
+    dropped while sending. Check the pane before typing that again."). Keys the fence holds go
+    with it, so a Return never goes without its line.
   A message of Compose is never joined with other text, and what fails for one of its writes
-  ends all of it (Compose, One fate).
+  ends all of it, also when that write never left (Compose, One fate). When a part of it had
+  arrived, what was queued behind it is dropped too: a Return there would run the half line.
 - **`stop()` and `park()` drop the queue**: a closed or left pane must not get old keys when
   opened again. `restart()` leaves it to the fence, whose new snapshot drops it.
 - **UTF-8 only.** `data` is a JSON string, so invalid UTF-8 can't be typed. `send` drops such a

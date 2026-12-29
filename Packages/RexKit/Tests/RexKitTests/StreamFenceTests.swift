@@ -1141,6 +1141,33 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, ["held\r"])
     }
 
+    /// "ls" is out as the fence goes up and holds its Return. Nobody knows whether "ls" arrived,
+    /// so the Return doesn't go alone.
+    func testAHeldReturnGoesWithTheWriteWhoseAnswerWasLost() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var dropped = 0
+        s.onInputDropped = { dropped += 1 }
+        link.held = [Self.write]
+        s.send(text: "ls")
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.fail(RexError.local("connection lost"))
+        let told = await eventually { !self.notices.isEmpty }
+        XCTAssertTrue(told)
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced }
+        await settle()
+        XCTAssertEqual(link.written, ["ls"])
+        XCTAssertEqual(notices, [.inputLost], "told once")
+        XCTAssertGreaterThan(dropped, 0)
+        // What is typed at the current screen goes as usual.
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["ls", "y"])
+    }
+
     /// The screen changes with a message half sent: its Return is dropped, it says so itself, and
     /// the fence doesn't say that nothing was sent.
     func testAMessageTheFenceCutSaysThatAPartArrived() async {
