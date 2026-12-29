@@ -1326,7 +1326,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
     /// Returns how many it skipped: names it doesn't know, and server actions. The person acted when
-    /// they ran the action, not now: the answer may be late.
+    /// they ran the action, not now: the answer may be late. What types is refused, with a notice of its
+    /// own, while a message is being saved, which it would overtake.
     @discardableResult
     func performQueued(_ queued: [JSONObject]) -> Int {
         runsQueued = true
@@ -1338,6 +1339,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 continue
             }
             if case .server = a { skipped += 1; continue }
+            if term.saving, a.types {
+                Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
+                continue
+            }
             ActOrigin.$byPerson.withValue(false) { perform(a, press: nil) }
         }
         return skipped

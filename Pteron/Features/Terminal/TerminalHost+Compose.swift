@@ -261,7 +261,10 @@ extension TerminalHost {
                 guard let self, self.composeSlot === slot, self.window != nil || !shown else {
                     return stays(Messages.paneChanged)
                 }
-                if let why = refusal() ?? self.changed(since: stamp) { return stays(why) }
+                if let why = refusal() ?? self.changed(since: stamp) {
+                    // An earlier message arrived in part meanwhile: its warning stays on screen.
+                    return stays(self.inputStamp().lostInput(since: stamp.input) ? nil : why)
+                }
                 guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return stays(nil) }
                 let bracketed = self.term.bracketedPaste
                 guard asks || !GhosttyInputMirror.pasteNeedsConfirmation(text, bracketed: bracketed) else { return stays(Messages.paneChanged) }

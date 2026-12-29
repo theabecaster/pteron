@@ -827,6 +827,14 @@ import UserNotifications
             saving.end()
             #expect(await key { activity.expect(in: target.block).end() } == .refused, "live \(live)")
             #expect(typed(w).isEmpty)
+            // The same for a key from an agent's row, which has a guard of its own.
+            if live {
+                let row = LiveActionChannel(w.server) { nil }
+                _ = await row.statuses(session: target.session, block: target.block)
+                activity.expect(in: target.block).end()
+                #expect(await row.write("\r", session: target.session, block: target.block, within: 60) { true } == .refused)
+                #expect(typed(w).isEmpty)
+            }
             #expect(await key {} == .delivered, "live \(live)")
         }
     }

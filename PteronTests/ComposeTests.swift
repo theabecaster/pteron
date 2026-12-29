@@ -306,7 +306,13 @@ struct ComposeTests {
         host.keyBar.fire("ctrl-c")
         host.term.insertText("x")
         #expect(host.term.canBecomeFirstResponder, "the keyboard stays")
-        #expect(host.keyBar.typedInCompose("c"), "with the bar's ctrl on, it is not the message's either")
+        // With the bar's ctrl on it is not the message's either, and that uses the ctrl up.
+        let card = host.keyBar.compose, none = NSRange(location: 0, length: 0)
+        #expect(!card.textView(card.field, shouldChangeTextIn: none, replacementText: "c"))
+        #expect(card.textView(card.field, shouldChangeTextIn: none, replacementText: "n"))
+        #expect(host.performQueued([["action": "pane.send_key", "args": ["key": "enter"] as JSONObject]]) == 0)
+        #expect(Notice.shared.message == Messages.actionBeforeMessage)
+        Notice.shared.dismiss()
         type(host, "n")
         host.sendCompose()
         #expect(spy.sent.isEmpty && host.composeSlot.text == "n")
@@ -368,7 +374,8 @@ struct ComposeTests {
         disk.end()
         #expect(await eventually { host.composeSlot.text == "message" })
         #expect(writes.all.isEmpty && host.composeSlot.draft.maybeTyped == nil)
-        #expect(Notice.shared.message == (since == .otherProgram ? Messages.otherProgram : Messages.paneChanged))
+        // After a loss the notice about that one stays.
+        if since != .partArrived { #expect(Notice.shared.message == (since == .otherProgram ? Messages.otherProgram : Messages.paneChanged)) }
         undo()
 
         guard since != .offScreen else { return }
@@ -381,6 +388,30 @@ struct ComposeTests {
         #expect(writes.all.isEmpty && disk.asked == 1)
         #expect(Notice.shared.message == (since == .otherProgram ? Messages.otherProgram : Messages.paneChanged))
         undo()
+    }
+
+    /// The first message arrives in part while the second is being saved: the warning about the first
+    /// stays, and both are kept.
+    @Test func theWarningAboutAPartOutlivesTheNextMessage() async {
+        let (host, writes, _, disk) = keptHost()
+        defer { Notice.shared.dismiss() }
+        type(host, "first")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        disk.end()
+        #expect(await eventually { writes.all.count == 1 })
+        type(host, "second")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 2 })
+        writes.stamp.losses += 1
+        writes.end?(.partial)
+        #expect(Notice.shared.message == Messages.messagePartly)
+        disk.end()
+        #expect(await eventually { !host.term.saving })
+        #expect(await eventually { !host.composeSlot.unsent.isEmpty })
+        #expect(writes.all.count == 1 && Notice.shared.message == Messages.messagePartly)
+        #expect(host.composeSlot.text == "first" && host.composeSlot.draft.maybeTyped == true)
+        #expect(host.composeSlot.unsent.map(\.text) == ["second"])
     }
 
     /// The question about the message itself, and the same turn's check as its writes leave.

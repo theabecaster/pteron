@@ -1217,6 +1217,53 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(told, [])
     }
 
+    /// The same with the answer after the fence came down, and a Return typed between the two: it
+    /// would submit the part that arrived.
+    func testAReturnTypedBeforeTheAnswerOfACutMessageGoesWithIt() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertEqual(ends, [])
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        let ended = await eventually { ends == [.partial] }
+        XCTAssertTrue(ended, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
+    /// The report that the pane came to the front is nothing typed: when its answer is lost, what the
+    /// fence holds goes over the same screen.
+    func testALostFocusReportTakesNoHeldKeysAlong() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.held = [Self.write]
+        s.send(report: Array("\u{1b}[I".utf8), left: {})
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "x")
+        link.held = []
+        link.fail(RexError.local("connection lost"))
+        await settle()
+        s.send(text: "z")
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced && !s.hasPendingInput }
+        await settle()
+        XCTAssertEqual(link.written, ["\u{1b}[I", "xz"])
+        XCTAssertEqual(notices, [])
+    }
+
     // MARK: A key that would leave in its own turn (`StreamLink.start`)
 
     /// Behind the fence no request starts, in the key's turn or later; when the fence comes

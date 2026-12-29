@@ -581,8 +581,10 @@ final class LiveActionChannel: ActionChannel {
         // event that only catches up with the read is no news.
         var movedOn = false
         let still: @MainActor () -> Bool = { [self] in
-            // A message for this pane is being saved, and goes first.
-            if server.control.inputActivity.expects(in: block) {
+            // A message for this pane is being saved, and goes first. Or the person typed here since,
+            // through whatever stream, or what they typed arrived in part: this was not meant for that.
+            let activity = server.control.inputActivity
+            if activity.expects(in: block) || typed.map({ $0 != activity.typed(in: block) }) == true {
                 movedOn = true
                 return false
             }
@@ -597,8 +599,6 @@ final class LiveActionChannel: ActionChannel {
                 let now = FrontProgram(server.currentMeta(block))
                 if now != front.heard, now.pid != front.pid || now.exited { movedOn = true }
             }
-            // The person typed here since, through whatever stream: this was not meant for that.
-            if let typed, typed != server.control.inputActivity.typed(in: block) { movedOn = true }
             return !movedOn && mayWrite()
         }
         guard let stream = server.control.stream(block: block) else {

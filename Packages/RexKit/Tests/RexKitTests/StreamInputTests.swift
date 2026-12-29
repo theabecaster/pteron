@@ -255,7 +255,7 @@ final class StreamInputTests: XCTestCase {
         _ = await eventually { link.waitingCount == 1 }
         link.release()
         _ = await eventually { link.written.count == 2 && link.waitingCount == 1 }
-        let stamp = s.inputStamp
+        let stamp = s.inputStamp, typed = s.control.inputActivity.typed(in: s.blockID)
         // An action picked behind it doesn't run, and hears that.
         var ran: [Bool] = []
         s.perform(action: "dev_layout", args: nil, origin: .palette, title: "Dev Layout", ended: { ran.append($0) }) { _ in }
@@ -263,8 +263,11 @@ final class StreamInputTests: XCTestCase {
         let told = await eventually { ends == [.partial] }
         XCTAssertTrue(told, "\(ends)")
         XCTAssertEqual(ran, [false])
+        // The action counted once: the loss does too, for who read the pane before it.
+        XCTAssertEqual(s.control.inputActivity.typed(in: s.blockID), typed + 2)
         XCTAssertNotEqual(s.inputStamp, stamp)
         XCTAssertFalse(s.inputStamp.isSameBehindFence(as: stamp))
+        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
     }
 
     /// A paste that was asked about is a message without a Return: asked for as it leaves, and told.

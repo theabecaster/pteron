@@ -2103,6 +2103,8 @@ public final class TerminalStream {
         /// Set for input that goes once or not at all (`sendOnce`): told how it ended, always,
         /// and never reported through `onActionFailed`.
         var once: (@MainActor (Delivery) -> Void)?
+        /// The terminal said it by itself (`isFocusReport`): losing it leaves nothing half typed.
+        var focusReport = false
         let run: @MainActor () async throws -> Void
     }
     private enum Fate { case unsent, refused, unknown }
@@ -2440,7 +2442,7 @@ public final class TerminalStream {
             let delivery = Delivery(failure: failure)
             // Nobody knows whether it ran: what was typed behind it goes, as for a key.
             if delivery == .unknown, current, epoch == inputEpoch {
-                dropBehind(.unknown)
+                if work.focusReport { dropQueue(ended: true, echo: .unknown) } else { dropBehind(.unknown) }
             } else if failure != nil, epoch == inputEpoch {
                 echoCleared(delivery == .unknown ? .unknown : .refused, through: seq(item))
             }
@@ -2498,6 +2500,8 @@ public final class TerminalStream {
             message.arrived = true
             // The rest of it is next in the queue, unless that was dropped meanwhile.
             if message.cut {
+                // What was typed since would run the part that arrived.
+                if live { dropBehind(.dropped) }
                 message.ends(.unsent)
             } else if inputQueue.first?.message !== message {
                 message.ends(.delivered)
@@ -2568,6 +2572,8 @@ public final class TerminalStream {
     /// What was typed behind input that is lost, or arrived in part, never goes without it: the
     /// queue, and what the fence holds.
     private func dropBehind(_ reason: EchoClearReason) {
+        // Whoever read the pane before this and would type there now sees that it changed.
+        control.inputActivity.noteTyped(in: blockID)
         dropQueue(ended: true, echo: reason)
         fence.dropHeld()
     }
@@ -2659,6 +2665,7 @@ public final class TerminalStream {
             _ = try await link.call(write.method, write.payload)
         }
         work.once = { _ in }
+        work.focusReport = Self.isFocusReport(bytes)
         enqueue(work, kind: EchoInputClassifier.boundary(bytes), typing: !Self.isFocusReport(bytes))
         return true
     }
@@ -2759,4 +2766,7 @@ public struct InputStamp: Equatable, Sendable {
         other.fenced = fenced
         return self == other
     }
+
+    /// Input was lost, or arrived in part, since `other`: whoever lost it told the user.
+    public func lostInput(since other: InputStamp) -> Bool { losses != other.losses }
 }

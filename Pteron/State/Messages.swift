@@ -56,6 +56,9 @@ enum Messages {
     /// A paste that was asked about didn't go, for no reason that is known here.
     static let nothingSent = "Nothing was sent. Try again."
 
+    /// An action wanted to type while a message for the same pane was being saved.
+    static let actionBeforeMessage = "The action didn't type anything: a message was on its way to this pane. Run it again."
+
     /// The screen changed under input that was held, so nothing was sent.
     static let paneChanged = "The pane changed. Nothing was sent."
 

@@ -954,7 +954,10 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     /// takes no key now. False without such a modifier.
     func typedInCompose(_ text: String) -> Bool {
         guard ctrl != .off || alt != .off || cmd != .off else { return false }
-        guard !blocked else { return true }
+        guard !blocked else {
+            usedModifiers()
+            return true
+        }
         if cmd != .off {
             typedWithCommand(text)
         } else {

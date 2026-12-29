@@ -1011,8 +1011,10 @@ and paths stay as typed. Only a tap on ✎ opens it.
   again. So a Send without a connection is refused at once: the text stays in the field. A paste
   that was asked about (Paste, Insert Path) is a message without a Return, under the same stamp,
   and a path goes only while the program still takes it in the form it was made in. It is kept nowhere,
-  so a notice always says that it didn't go. While a message is being saved the watch and
-  notifications type nothing in its pane (`InputActivity.expect`). A program that
+  so a notice always says that it didn't go. While a message is being saved the watch,
+  notifications and an action's late answer type nothing in its pane (`InputActivity.expect`,
+  `performQueued`). A message that is saved while an earlier one arrives in part doesn't go either, and
+  the notice about the earlier one stays. A program that
   shows another prompt while its question is up isn't noticed: the alert takes the keyboard, which
   changes the pane's size, so the screens can't be compared.
 - **One program.** A message goes to the program the person saw in front at the tap (its process
