@@ -143,7 +143,7 @@ import UserNotifications
             let typing = GlanceActions(parts: typingParts)
             typing.enabled = { enabled }
             typing.refuses = { locked }
-            typing.channel = { [seen] target in
+            typing.channel = { [seen] target, _ in
                 seen.log.append("channel \(target.server)")
                 return gated ?? channel
             }
@@ -855,7 +855,7 @@ import UserNotifications
         #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: "1a-e40c292c", title: "Claude · api", subtitle: "work",
                                                                       body: Self.answered, thread: Self.address, info: Self.info)])
         let content = rig.seen.replaced[0].content
-        #expect(content.interruptionLevel == .passive && content.sound == nil)
+        #expect(content.interruptionLevel == .active && content.sound == nil)
         #expect(content.categoryIdentifier == "AGENT_BLOCKED")
         #expect(content.userInfo as? [String: String] == Self.info)
         // Interrupt from the notification right after is held back the same way.
@@ -934,10 +934,10 @@ import UserNotifications
 
     // MARK: The notification that comes back
 
-    /// Hazard 10. Whatever went wrong, the person gets no second alert: one notification
-    /// under the identifier of the one acted on, passive, with no sound, no badge and no
+    /// Hazard 10. Whatever went wrong, the person hears nothing and sees it once: one notification
+    /// under the identifier of the one acted on, a banner with no sound, no badge and no
     /// actions, and nothing else is posted or removed.
-    @Test func aRefusedOrFailedActionReplacesInPlaceAndStaysQuiet() async {
+    @Test func aRefusedOrFailedActionReplacesInPlaceWithoutASound() async {
         let refused = Rig()
         refused.channel?.records = [:]
         let failed = Rig()
@@ -950,22 +950,21 @@ import UserNotifications
             let replacement = rig.seen.replaced[0]
             #expect(replacement.identifier == Self.response().request)
             let content = replacement.content
-            #expect(content.interruptionLevel == .passive)
+            #expect(content.interruptionLevel == .active)
             #expect(content.sound == nil && content.badge == nil)
             #expect(content.categoryIdentifier == "AGENT_BLOCKED")
             #expect(content.threadIdentifier == Self.address)
         }
-        // In front it is put in the list only: no banner, no sound.
-        let shown = PushPresentation.options(test: false, local: true)
-        #expect(shown == [.list] && !shown.contains(.banner) && !shown.contains(.sound))
+        // In front too.
+        #expect(PushPresentation.options(test: false, local: true) == [.banner, .list])
     }
 
-    @Test func theReplacementIsQuietHasNoActionsAndOpensThePane() throws {
+    @Test func theReplacementHasNoSoundAndNoActionsAndOpensThePane() throws {
         let replacement = NotificationActions.Replacement(identifier: "1a-e40c292c", title: "Claude · api", subtitle: "work",
                                                           body: NotificationCopy.actionChanged, thread: Self.address, info: Self.info)
         let content = replacement.content
         #expect(content.categoryIdentifier == "AGENT_BLOCKED")
-        #expect(content.interruptionLevel == .passive)
+        #expect(content.interruptionLevel == .active)
         #expect(content.sound == nil)
         #expect(content.badge == nil)
         #expect((content.title, content.subtitle, content.body) == ("Claude · api", "work", Self.changed))
@@ -980,8 +979,8 @@ import UserNotifications
     @Test func inFrontOnlyTheTestAndTheAppsOwnNotificationShow() {
         #expect(PushPresentation.options(test: false, local: false) == [])
         #expect(PushPresentation.options(test: true, local: false) == [.banner, .list, .sound])
-        // The replacement: into the list, with no banner and no sound.
-        #expect(PushPresentation.options(test: false, local: true) == [.list])
+        // The replacement: a banner with no sound, for the person who just tapped.
+        #expect(PushPresentation.options(test: false, local: true) == [.banner, .list])
     }
 
     // MARK: Require Face ID

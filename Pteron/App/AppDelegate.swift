@@ -83,7 +83,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             handle: { [weak model] action, mayWrite in
                 // No model any more: nothing was typed.
                 guard let model else { return .fresh(.unreachable) }
-                return await model.actions.take(action, mayWrite: mayWrite)
+                return await model.actions.take(action, fromNotification: true, mayWrite: mayWrite)
             },
             reply: { [weak model] text, tap, target, progress, mayWrite in
                 guard let model else { return .lost }
@@ -208,14 +208,15 @@ enum PushPresentation {
     /// Nothing: agents that need the person get a toast instead. Two exceptions. The one
     /// "Send Test Notification" asks for is there to be seen. And a notification the app made
     /// itself, which is only ever the one that takes the place of a question whose action
-    /// typed nothing, or tells of a reply that wasn't sent (`NotificationActions`), goes into the
-    /// list without a banner or a sound, or it would be lost.
+    /// typed nothing, or tells of a reply that wasn't sent (`NotificationActions`), shows as a banner
+    /// without a sound: the person who just tapped takes it for sent otherwise.
     ///
     /// While a computer is being paired for root commands no push shows, not even the test: a Beacon can put
-    /// digits of its own into one, and the person is about to type digits.
+    /// digits of its own into one, and the person is about to type digits. The app's own goes into the list.
     static func options(test: Bool, local: Bool, settingUp: Bool = false) -> UNNotificationPresentationOptions {
         if test, !settingUp { return [.banner, .list, .sound] }
-        return local ? [.list] : []
+        guard local else { return [] }
+        return settingUp ? [.list] : [.banner, .list]
     }
 }
 

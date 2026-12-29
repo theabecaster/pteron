@@ -116,8 +116,8 @@ struct SSHPushTests {
     /// tunnel, which has nothing to do with it.
     @Test func theShortConnectionForAnAnswerGoesOverSSH() throws {
         let app = try app([ServerConfig(name: "Studio", url: "ssh://alex@127.0.0.1"), ServerConfig(name: "Den", url: "https://den.example.ts.net")])
-        #expect(app.shortHelper(app.servers[0])?.control.sharesTailnet == false)
-        #expect(app.shortHelper(app.servers[1])?.control.sharesTailnet == true)
+        #expect(app.shortHelper(app.servers[0]).control.sharesTailnet == false)
+        #expect(app.shortHelper(app.servers[1]).control.sharesTailnet == true)
     }
 
     // MARK: The clearing up

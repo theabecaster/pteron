@@ -275,7 +275,7 @@ import UIKit
         let action = WatchAction(id: UUID().uuidString, kind: .enter, target: target)
         let actions = GlanceActions()
         actions.enabled = { true }
-        actions.channel = { [weak m] in m?.actionChannel(to: $0) }
+        actions.channel = { [weak m] in m?.actionChannel(to: $0, fromNotification: $1) }
         #expect(await actions.handle(action) == .sent)
 
         m.removeSample()

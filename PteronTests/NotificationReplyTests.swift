@@ -293,7 +293,7 @@ import UserNotifications
         let word = try #require(rig.seen.replaced.first), content = word.content
         // Of its own: the agent's next result, under the push's identifier, doesn't replace it.
         #expect(word.identifier == Self.word() && content.title == "Claude · api")
-        #expect(content.categoryIdentifier == "AGENT_REPLY_KEPT" && content.interruptionLevel == .passive && content.sound == nil)
+        #expect(content.categoryIdentifier == "AGENT_REPLY_KEPT" && content.interruptionLevel == .active && content.sound == nil)
         #expect(PushRoute(userInfo: content.userInfo)?.blockID == "block:1a")
         // It was due by itself too, had the app ended first.
         #expect(rig.seen.scheduled.map(\.identifier) == [Self.word()] && rig.seen.log.contains("schedule 60"))

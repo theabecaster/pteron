@@ -107,7 +107,7 @@ import Testing
         var parts = GlanceActions.Parts(sleep: { _ in try? await Task.sleep(nanoseconds: 50_000_000) })
         if let clock { parts.now = { clock.now } }
         let a = GlanceActions(parts: parts)
-        a.channel = { _ in channel }
+        a.channel = { _, _ in channel }
         a.enabled = { enabled }
         a.only = { only }
         return a
@@ -580,7 +580,7 @@ import Testing
             let a = GlanceActions(parts: parts)
             a.enabled = { true }
             a.only = { only }
-            a.channel = { [model] in model.actionChannel(to: $0) }
+            a.channel = { [model] in model.actionChannel(to: $0, fromNotification: $1) }
             return a
         }
 
@@ -767,6 +767,39 @@ import Testing
         #expect(w.model.actionChannel(to: action.target) == nil)
         #expect(await w.actions().handle(action) == .changed)
         #expect(w.methods.isEmpty)
+    }
+
+    /// A notification came from its computer, whatever the app thinks of that computer since before the phone
+    /// slept. So its tap gets one attempt, which leaves the breaker and the timer as they were. The watch's doesn't.
+    @Test(arguments: [true, false]) func aTapOnANotificationTriesAComputerGivenUpOnOnce(dormant: Bool) async throws {
+        let w = try await World()
+        defer { w.fake.stop() }
+        let control = w.server.control, other = w.model.makeControl(w.server.config, client: w.model.previewClient, governor: w.model.reconnect)
+        for c in dormant ? [control] : [control, other] {
+            c.dropForTesting(unreachable: true)
+            for _ in 0..<(dormant ? w.model.reconnect.policy.dormantAfter : 1) { try? await c.connect() }
+        }
+        defer { for c in [control, other] { c.disconnect() } }
+        func givenUp() -> Bool { control.dormant == dormant && w.model.reconnect.breakerOpen == !dormant }
+        #expect(givenUp() && w.fake.helloCount == 0)
+
+        #expect(await w.actions().handle(w.action()) == .unreachable)
+        #expect(w.fake.helloCount == 0 && w.writes.isEmpty)
+        #expect(await w.actions().take(w.action(), fromNotification: true) == .fresh(.sent))
+        #expect(w.fake.helloCount == 1 && w.writes.count == 1)
+        // Deny and Allow Once ask over one connection too. This phone's Beacon isn't there to answer.
+        w.model.actions.enabled = { true }
+        let ask = PushAction.Ask(id: AgentChoiceTests.id, computer: w.server.id.uuidString, session: "session:1", block: "block:1a")
+        #expect(await w.model.answerChoice(ask, .allow, shown: "", mayLeave: { true }) == .unreached)
+        #expect(w.fake.helloCount == 2 && givenUp())
+
+        // One that fails is not made again, and changes nothing.
+        let short = w.model.shortHelper(w.server)
+        var attempts = 0
+        short.control.onAttempt = { _ in attempts += 1 }
+        short.control.dropForTesting(unreachable: true)
+        #expect(await !short.connect())
+        #expect(attempts == 1 && !short.control.isWanted && short.control.state == .idle && givenUp())
     }
 
     // MARK: Require Face ID

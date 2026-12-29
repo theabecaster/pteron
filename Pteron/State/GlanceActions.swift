@@ -90,8 +90,9 @@ final class GlanceActions {
         case answered
     }
 
-    /// The way to an action's pane. Nil: the server is not one of the app's. Set by `AppModel`.
-    var channel: @MainActor (WatchAction.Target) -> ActionChannel? = { _ in nil }
+    /// The way to an action's pane, and whether a tap on a notification asks for it. Nil: the server is not one
+    /// of the app's. Set by `AppModel`.
+    var channel: @MainActor (WatchAction.Target, _ fromNotification: Bool) -> ActionChannel? = { _, _ in nil }
     /// False where the app must type nothing (a launch that shows made-up state).
     var enabled: @MainActor () -> Bool = { false }
     /// Require Face ID is on: nothing is typed for the watch or a notification. Neither shows
@@ -134,8 +135,8 @@ final class GlanceActions {
     /// thing before the text is handed over: false types nothing. It is how a caller whose
     /// time has run out (a notification's action in the background) stops a run that is
     /// still reading.
-    func take(_ action: WatchAction, mayWrite: @escaping @MainActor () -> Bool = { true }) async -> Answer {
-        await take(action, from: .message, mayWrite: mayWrite)
+    func take(_ action: WatchAction, fromNotification: Bool = false, mayWrite: @escaping @MainActor () -> Bool = { true }) async -> Answer {
+        await take(action, from: .message(notification: fromNotification), mayWrite: mayWrite)
     }
 
     /// An action the person took in this app, on an agent's row: the same reading, guard and one
@@ -149,7 +150,7 @@ final class GlanceActions {
     /// Who asks for an action.
     private enum Sender {
         /// The watch, or a notification.
-        case message
+        case message(notification: Bool)
         case app(ActionChannel, working: Bool)
     }
 
@@ -217,8 +218,8 @@ final class GlanceActions {
         var label: String?
         var working = false
         switch sender {
-        case .message:
-            guard enabled(), !refuses(), let way = self.channel(action.target) else { return .changed }
+        case .message(let notification):
+            guard enabled(), !refuses(), let way = self.channel(action.target, notification) else { return .changed }
             channel = way
             label = only()
         case .app(let way, let works):
@@ -340,7 +341,7 @@ final class GlanceActions {
                           leaving: @escaping @MainActor () -> Void, clearing: @escaping @MainActor (_ seen: Bool) -> Void,
                           found: @escaping @MainActor (FrontProgram) -> Void) async -> ReplyEnd {
         guard !refuses() else { return .locked }
-        guard enabled(), let channel = channel(target) else { return .movedOn }
+        guard enabled(), let channel = channel(target, true) else { return .movedOn }
         defer { channel.close() }
         let session = target.session, block = target.block
         let latest = parts.now().addingTimeInterval(parts.replyLimit)

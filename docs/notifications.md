@@ -1015,10 +1015,10 @@ is no setting, prompt, sound or haptic for them.
   | not typed, or not known to be: the computer couldn't be reached or didn't answer in time, the server is not in the app or is there twice, the app's model didn't come in time, or the system's time ran out | put back: "Couldn't send. Open Pteron." |
 
   "Put back" is a local notification under the same request identifier, so it takes the place of
-  the one iOS cleared for the action and the question is never lost. It is passive, has no sound
-  and no actions (category `AGENT_BLOCKED`), and keeps the title, the subtitle, the thread and the
-  payload's fields, so a tap opens the pane and the tidier removes it like any question. While
-  the app is in front it goes into the list with no banner (`PushPresentation`); this and the word about
+  the one iOS cleared for the action and the question is never lost. It shows as a banner,
+  also in front (`PushPresentation`), because the person who just tapped takes it for sent otherwise. It is
+  `active`, so a Focus holds it back, and has no sound and no actions (category `AGENT_BLOCKED`), and keeps the title, the subtitle, the thread and the
+  payload's fields, so a tap opens the pane and the tidier removes it like any question. This and the word about
   a reply (below) are the only notifications the app makes itself.
 - **Where the app types nothing** (a test launch, `GlanceActions.enabled`), an action types
   nothing either.
@@ -1108,8 +1108,8 @@ phone only. What is typed goes to that agent as a message with Return, without o
   first (`ComposeIntake.replyHold`).
 - **What the person sees.** Sent: nothing, and the result counts as seen (`SeenResults.answered`). iOS clears the
   notification that was answered. The app never removes it, because its identifier is the pane's and the
-  record's (`collapse_id` in `Relay/src/push.rs`), which the agent's next question has too. Otherwise a quiet
-  one of its own (`reply-<id of the reply>`) says why, with the person's words:
+  record's (`collapse_id` in `Relay/src/push.rs`), which the agent's next question has too. Otherwise one
+  of its own, a banner without a sound too (`reply-<id of the reply>`), says why, with the person's words:
 
   | What happened | Where the text is |
   |---|---|

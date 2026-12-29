@@ -132,10 +132,10 @@ the request is whole, exactly one decision has the role that was tapped, and, fo
 is one that belongs on the sheet (`Finding.sheetOnly`). Allow Once also needs a phone that showed the notification whole
 ([below](#what-a-notification-shows-whole)). Anything else sends nothing, also when Beacon can't be asked or
 the time runs out. Any new way to answer that doesn't show Beacon's own text has to go through the same check. In
-the background it uses one short connection of its own (`OneShotHelper`, over SSH where the computer was added so), which proves Beacon's pinned key anew, and none
-at all to a computer that has stopped answering ([architecture.md](architecture.md), Offline).
+the background it uses one short connection of its own (`OneShotHelper`, over SSH where the computer was added so), which proves Beacon's pinned key anew. It is one
+attempt for one tap, also to a computer that had stopped answering ([architecture.md](architecture.md), Offline).
 
-What ended well removes the notification. Everything else puts it back without a sound, with the words of the table
+What ended well removes the notification. Everything else puts it back as a banner without a sound, which a Focus holds back, with the words of the table
 above, or "Not sent. Open Pteron to see the request.", and no buttons. A tap then opens the sheet with Beacon's own
 text, except where an answer may have arrived or only the pane can take one: that opens the pane. Under Require Face ID nothing
 leaves from a notification.

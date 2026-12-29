@@ -1349,7 +1349,7 @@ final class AppModel {
         guard case .live(let label) = mode else { return }
         actions.enabled = { true }
         actions.only = { label }
-        actions.channel = { [weak self] in self?.actionChannel(to: $0) }
+        actions.channel = { [weak self] in self?.actionChannel(to: $0, fromNotification: $1) }
         bridge.answer = { [actions] data in
             // The app may be in the background: the system gives the time to answer.
             let task = BackgroundTask(name: "watch_action") {}
@@ -1391,8 +1391,9 @@ final class AppModel {
     /// The way to the pane an action from the watch names. Nil: the server is not one of the
     /// app's. It starts nothing: with the app in front and the server's connection up, that
     /// connection; otherwise (the system woke the app for this) one short connection, labelled
-    /// without the device id, as the one that reads who a computer is.
-    func actionChannel(to target: WatchAction.Target) -> ActionChannel? {
+    /// without the device id, as the one that reads who a computer is. `fromNotification`: a button on a
+    /// notification was tapped.
+    func actionChannel(to target: WatchAction.Target, fromNotification: Bool = false) -> ActionChannel? {
         guard let server = servers.first(where: { $0.id.uuidString == target.server }) else { return nil }
         // An action for a computer that waits its turn at a launch: it waits no longer. Not in
         // the background, where nothing starts: the short connection below serves there.
@@ -1405,8 +1406,9 @@ final class AppModel {
         }
         // A computer that has stopped answering, or a tunnel that looks down: no socket is
         // opened for the action, and it is answered as one that couldn't reach the computer.
-        // The breaker is about the tailnet alone.
-        if server.control.dormant || reconnect.breakerOpen && server.control.sharesTailnet { return UnreachableActionChannel() }
+        // The breaker is about the tailnet alone. A notification came from that computer since, so its
+        // tap gets the one attempt (`shortHelper`); what the watch shows may be as old as what the app knows.
+        if !fromNotification, server.control.dormant || reconnect.breakerOpen && server.control.sharesTailnet { return UnreachableActionChannel() }
         return OneShotActionChannel(control: makeControl(server.config, client: previewClient)) { [weak self, weak server] in
             // A server that was replaced meanwhile counts anew.
             guard let server, self?.server(server.id) === server else { return nil }

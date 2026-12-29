@@ -623,8 +623,11 @@ writer.
   with no close frame. A stream keeps its token and raises its fence as on any drop, and resumes
   with the welcome. A close the server answered with leaves them alone.
 - The watch's and a notification's one-shot channel makes one attempt for one user action and
-  never retries; for a server that is dormant, or while the breaker is open, it opens nothing and
-  answers as a connection that failed (`UnreachableActionChannel`). `DownHostSocketCountTests`
+  never retries. For the watch, with a server that is dormant or while the breaker is open, it opens nothing
+  and answers as a connection that failed (`UnreachableActionChannel`). A button tapped on a notification
+  (Enter, Interrupt, Reply, Deny, Allow Once) gets its one attempt also then: what the app knows is from before the phone
+  slept, and the notification came from that computer since. That connection has a governor of its own, so how
+  it ends moves neither the breaker nor the dormant timer. `DownHostSocketCountTests`
   counts every path for a host that is down for an hour in the foreground and an hour in the
   background.
 - A dormant or held server looks like any offline server: the same screen, the same sidebar

@@ -13,8 +13,9 @@ extension AppModel {
         var short: OneShotHelper?
         defer { short?.close() }
         if !(mayConnect && !inBackground && server.control.state == .connected) {
-            short = shortHelper(server)
-            guard let short, await short.connect() else { return .unreached }
+            let made = shortHelper(server)
+            short = made
+            guard await made.connect() else { return .unreached }
         }
         let read = ChoiceRead(await push.choices(id, .ask(ask.id), over: short), for: .ask(ask.id))
         let end: ChoiceEnd
@@ -32,10 +33,10 @@ extension AppModel {
         }
     }
 
-    /// Nil: no socket is opened to a computer that has stopped answering, or, for one on the tailnet, while the
-    /// tunnel looks down.
-    func shortHelper(_ server: ServerConnection) -> OneShotHelper? {
-        guard !server.control.dormant, !(reconnect.breakerOpen && server.control.sharesTailnet) else { return nil }
-        return OneShotHelper(server.id, control: makeControl(server.config, client: ServerConnection.client(deviceID: push.deviceID)))
+    /// One connection for one tap on a notification. Also to a computer that had stopped answering, or while the
+    /// tunnel looked down: that is from before the phone slept, and the notification came from that computer
+    /// since. It has a governor of its own, so how it ends moves neither the breaker nor the computer's timer.
+    func shortHelper(_ server: ServerConnection) -> OneShotHelper {
+        OneShotHelper(server.id, control: makeControl(server.config, client: ServerConnection.client(deviceID: push.deviceID)))
     }
 }

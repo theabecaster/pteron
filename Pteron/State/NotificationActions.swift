@@ -223,8 +223,8 @@ struct PushActionResponse: Equatable, Sendable {
 /// - Typed: the delivered notification is removed.
 /// - Not typed, for any reason, one of them that another action answered the same wait a
 ///   moment ago: the notification is put back under the same identifier, so it is never
-///   lost: passive, without a sound and without actions, with the payload's fields, so a tap
-///   opens the pane. Its text says why.
+///   lost: as a banner, since the person who just tapped takes it for sent otherwise, without a
+///   sound and without actions, with the payload's fields, so a tap opens the pane. Its text says why.
 /// - The same tap delivered again: nothing, the first one decides.
 ///
 /// It asks, plays and shows nothing else. Every wait has a limit: the app's model after a
@@ -277,7 +277,8 @@ final class NotificationActions {
         var info: [String: String]
         var category = PushAction.plain
 
-        /// Quiet, and without actions: it only says what happened and opens the pane.
+        /// A banner without a sound, which a Focus holds back, and without actions: it only says what
+        /// happened and opens the pane.
         var content: UNNotificationContent {
             let c = UNMutableNotificationContent()
             c.title = title
@@ -286,7 +287,7 @@ final class NotificationActions {
             c.threadIdentifier = thread
             c.categoryIdentifier = category
             c.userInfo = info
-            c.interruptionLevel = .passive
+            c.interruptionLevel = .active
             c.sound = nil
             return c
         }
