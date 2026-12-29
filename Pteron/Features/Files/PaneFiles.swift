@@ -533,7 +533,7 @@ final class PaneFiles {
         let go: @MainActor () -> Void = { [weak self] in
             guard let self else { return Outgoing.release(items) }
             guard !self.underSaved() else {
-                return self.sayNotSent(items.map(\.name)) { [weak self] in
+                return self.sayNotSent(items) { [weak self] items in
                     if let self { self.sendTree(items) } else { Outgoing.release(items) }
                 }
             }
@@ -611,13 +611,13 @@ final class PaneFiles {
     private func notSent() {
         guard let (_, files) = waiting else { return }
         waiting = nil
-        sayNotSent(files.map(\.name)) { [weak self] in
-            if let self { self.send(files) } else { FileStaging.discard(files) }
+        sayNotSent(files.map(Outgoing.init)) { [weak self] items in
+            if let self { self.send(files) } else { Outgoing.release(items) }
         }
     }
 
-    private func sayNotSent(_ names: [String], again: @escaping @MainActor () -> Void) {
-        Notice.shared.show(Self.notSentText(names), style: .neutral, action: Notice.Action(title: "Try Again", run: again))
+    private func sayNotSent(_ items: [Outgoing], again: @escaping @MainActor ([Outgoing]) -> Void) {
+        Notice.shared.show(Self.notSentText(items.map(\.name)), style: .neutral, action: .tryAgain(items, send: again))
     }
 
     static func notSentText(_ names: [String]) -> String {

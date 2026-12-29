@@ -43,6 +43,31 @@ struct Outgoing: Equatable, Sendable {
     }
 }
 
+/// What a notice's Try Again would send. It is the button's: a tap hands the items to the new send, and
+/// when the notice goes with no tap they are let go.
+@MainActor
+final class SendHold {
+    private var items: [Outgoing]
+
+    init(_ items: [Outgoing]) { self.items = items }
+
+    deinit { Outgoing.release(items) }
+
+    func take() -> [Outgoing] {
+        defer { items = [] }
+        return items
+    }
+}
+
+extension Notice.Action {
+    /// Try Again for a send that didn't go. From here on `items` are the button's (`SendHold`), so it is
+    /// made only as its notice shows.
+    @MainActor static func tryAgain(_ items: [Outgoing], send: @escaping @MainActor ([Outgoing]) -> Void) -> Self {
+        let hold = SendHold(items)
+        return Self(title: "Try Again") { send(hold.take()) }
+    }
+}
+
 /// The app's own copies of files on their way out (`Outgoing`), in (`Incoming`) or to the share
 /// sheet (`Shared`), in its temporary folder. Each file has a folder of its own, so two files of
 /// one name don't collide. A send or a share removes its copies when it ends; what a crash left

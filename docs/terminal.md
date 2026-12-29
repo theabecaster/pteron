@@ -1395,6 +1395,8 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Cancel** cuts off the file on its way; the server deletes the batch's earlier files and types
   nothing. Between files, when the server may hold finished files and nothing is on its way, the
   next file is reserved and cut off at once to the same effect (`FileUploader.abort`).
+- **Try Again** owns the files its notice would send (`SendHold`): a tap hands them to the new send, and
+  a notice that goes untapped removes the copies and ends the picker's access.
 - **Folders and several items** (`SendRoute`, `FileSender.sendTree`). Where the pane's computer
   has an fs block (Rex at revision 24, the pane on the computer's own host, not Windows), a
   folder, two or more items, or a file over 100 MiB go as one archive in one stream; a single
