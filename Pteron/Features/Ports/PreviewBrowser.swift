@@ -172,7 +172,16 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     private weak var keyboardHolder: UIResponder?
     /// The load that failed, for Try Again.
     private var failed: URL?
-    private var downloads: [ObjectIdentifier: URL] = [:]
+    /// Files on their way, each at its place in the phone's temporary folder.
+    private(set) var downloads: [ObjectIdentifier: URL] = [:]
+    /// Files that arrived and are to go to the share sheet, the first one first.
+    private(set) var arrived: [URL] = []
+    /// The share sheet of the first of them, from when it was asked for until it went, and whether
+    /// it was seen up: the system gets it ready for a moment, or longer, before it shows.
+    private var shareSheet: UIActivityViewController?
+    private var shareSheetWasUp = false
+    /// A look at whether the share sheet can come up, or did, is on its way.
+    private var willLook = false
 
     private let titleLabel = UILabel()
     private let hostLabel = UILabel()
@@ -921,8 +930,12 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
             web.removeFromSuperview()
         }
         webView = nil
-        for file in downloads.values { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        for file in downloads.values { Self.remove(file) }
         downloads = [:]
+        // The one in a share sheet that is up goes when that sheet says it is done.
+        let sharing = shareSheet != nil && (shareSheetWasUp || presentedViewController === shareSheet)
+        for file in arrived.dropFirst(sharing ? 1 : 0) { Self.remove(file) }
+        arrived = []
         onClose()
         if Self.current === self { Self.current = nil }
         if let holder = keyboardHolder { Self.giveKeyboardBack(to: holder, tries: 20) }
@@ -1089,7 +1102,10 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                   completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString)", isDirectory: true)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return completionHandler(nil) }
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            say(Messages.downloadFailed)
+            return completionHandler(nil)
+        }
         let name = (suggestedFilename as NSString).lastPathComponent
         let file = folder.appendingPathComponent(name.isEmpty ? "download" : name)
         downloads[ObjectIdentifier(download)] = file
@@ -1099,21 +1115,64 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     /// The file goes to the share sheet, and leaves the phone's temporary folder with it.
     func downloadDidFinish(_ download: WKDownload) {
         guard let file = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceItem = moreButton
-        sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        guard !closed, presentedViewController == nil else {
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-            return
+        guard !closed else { return Self.remove(file) }
+        arrived.append(file)
+        shareNext()
+    }
+
+    /// One thing at a time is over the page: a file that arrives under a message of the page, a
+    /// menu, Mark Up Page or another file's sheet waits until that has gone. UIKit drops what is
+    /// asked for meanwhile, also when the other thing was asked for first and isn't up yet, and
+    /// tells the view below neither that nor when something over it goes. So while a file waits,
+    /// this looks again a few times a second.
+    private func shareNext() {
+        guard !closed else { return }
+        if let sheet = shareSheet {
+            if presentedViewController === sheet {
+                shareSheetWasUp = true
+            } else if shareSheetWasUp {
+                return shared(sheet)
+            } else if presentedViewController != nil {
+                shareSheet = nil
+            }
         }
-        present(sheet, animated: true)
+        guard let file = arrived.first else { return }
+        if shareSheet == nil, presentedViewController == nil {
+            let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceItem = moreButton
+            sheet.completionWithItemsHandler = { [weak self, weak sheet] _, _, _, _ in
+                Self.remove(file)
+                if let self, let sheet { self.shared(sheet) }
+            }
+            shareSheet = sheet
+            shareSheetWasUp = false
+            present(sheet, animated: true)
+        }
+        // Up, with no other file behind it: nothing to look for.
+        guard !willLook, !(shareSheetWasUp && shareSheet != nil && arrived.count == 1) else { return }
+        willLook = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.willLook = false
+            self?.shareNext()
+        }
+    }
+
+    /// The first file's sheet is done with: the next one's turn.
+    private func shared(_ sheet: UIActivityViewController) {
+        guard sheet === shareSheet else { return }
+        shareSheet = nil
+        if !arrived.isEmpty { Self.remove(arrived.removeFirst()) }
+        shareNext()
+    }
+
+    private static func remove(_ file: URL) {
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) {
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-        }
-        Notice.shared.show(Messages.downloadFailed, style: .neutral)
+        if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) { Self.remove(file) }
+        guard !closed else { return }
+        say(Messages.downloadFailed)
     }
 }
 

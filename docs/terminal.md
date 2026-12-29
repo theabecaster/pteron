@@ -2005,7 +2005,9 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
     port may differ) is never shown, the error page included. Copy Link and Share give that
     address with the page's path. A link that leaves the server shows its own host.
   - A response the page can't show, or an attachment, downloads to the phone's temporary folder
-    and goes to the share sheet. A new-window link opens in the same view. Basic or Digest auth
+    and goes to the share sheet. One that arrives while something else is over the page (a message
+    of the page, the menu, Mark Up Page, another file's sheet) gets its sheet after that
+    (`shareNext`), and one that fails says so on the browser. A new-window link opens in the same view. Basic or Digest auth
     gets a small form, kept for the session only. A failed load shows "Couldn't load
     localhost:3000" with Try Again. Light and dark come from the page's own CSS.
   - A tap on the address edits it, as in Safari: the field holds the shown address and the path,

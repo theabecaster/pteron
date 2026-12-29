@@ -223,19 +223,37 @@ final class PageServer: @unchecked Sendable {
     // `@unchecked`: `listener` is set once in `start`; connections live on `queue`.
     private let queue = DispatchQueue(label: "PageServer")
     private var listener: NWListener?
+    /// The connection of `/part`, on the server's queue only.
+    private var part: NWConnection?
+
+    /// Ends the answer of `/part` in the middle.
+    func cutPart() {
+        queue.async {
+            self.part?.forceCancel()
+            self.part = nil
+        }
+    }
 
     func start() async throws -> Int {
         let l = try NWListener(using: .tcp, on: .any)
         listener = l
-        l.newConnectionHandler = { [queue] c in
+        l.newConnectionHandler = { [weak self, queue] c in
             c.start(queue: queue)
-            c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+            c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
                 let head = String(decoding: data ?? Data(), as: UTF8.self)
                 let path = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                // The answer's end is the end of what is sent. The connection itself goes once the
-                // browser has read all of it and closed: ended sooner, a slow one loses the answer.
-                c.send(content: Self.answer(path, authorized: head.contains("Authorization: Basic")), contentContext: .finalMessage,
-                       isComplete: true, completion: .contentProcessed { _ in Self.closeAfterReader(c) })
+                if path == "/part" {
+                    // A third of a file, long enough that the browser takes it for one at once.
+                    self?.part = c
+                    let head = ["HTTP/1.1 200 OK", "Content-Length: 600000", "Connection: close", "Content-Type: text/plain",
+                                "Content-Disposition: attachment; filename=\"part.txt\""].joined(separator: "\r\n") + "\r\n\r\n"
+                    return c.send(content: Data((head + String(repeating: "n", count: 200_000)).utf8), completion: .idempotent)
+                }
+                // Content-Length says where the answer ends, and the browser closes. Neither the
+                // connection nor its sending side ends here before that: the browser then loses
+                // the answer now and then, all of it sent ("the network connection was lost").
+                c.send(content: Self.answer(path, authorized: head.contains("Authorization: Basic")),
+                       completion: .contentProcessed { _ in Self.closeAfterReader(c) })
             }
         }
         return Int(try await l.listen(on: queue))
@@ -688,11 +706,80 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testAnAttachmentGoesToTheShareSheet() async throws {
         let b = try await open("/file")
-        let ended = await eventually { b.presentedViewController is UIActivityViewController || b.shownError != nil }
-        XCTAssertTrue(ended)
+        // The file first, then the sheet, which the system takes its own time to get ready: a
+        // failure says which of the two never came.
+        // WebKit gives a page a minute as well and begins to count later, so its own error comes
+        // only after the first minute here.
+        let ended: @MainActor () -> Bool = { !b.arrived.isEmpty || b.shownError != nil || !b.said.isEmpty }
+        if await !eventually(ended) { await wait("the file", ended) }
         XCTAssertNil(b.shownError, "a download is not a failed load: \(b.shownReason ?? "")")
-        XCTAssertTrue(b.presentedViewController is UIActivityViewController)
+        XCTAssertEqual(b.said, [])
+        await wait("the share sheet") { b.presentedViewController is UIActivityViewController }
+        XCTAssertEqual(try b.arrived.map { try String(contentsOf: $0, encoding: .utf8) }, ["notes"])
         b.presentedViewController?.dismiss(animated: false)
+        b.close()
+    }
+
+    private func load(_ path: String, in b: PreviewBrowser) throws {
+        b.webView?.load(URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)"))))
+    }
+
+    private func message() -> UIAlertController {
+        UIAlertController(title: nil, message: "Your file is ready.", preferredStyle: .alert)
+    }
+
+    /// Under a message of the page, and under the sheet of the file before it.
+    func testAFileThatArrivesUnderSomethingElseGetsItsSheetAfterIt() async throws {
+        let b = try await open()
+        await wait("the page") { b.shownTitle == "Fixture page" }
+        let message = message()
+        b.present(message, animated: false)
+        await wait("the message") { b.presentedViewController === message }
+        try load("/file", in: b)
+        await wait("the file") { b.arrived.count == 1 }
+        XCTAssertTrue(b.presentedViewController === message)
+        message.dismiss(animated: false)
+        await wait("its sheet") { b.presentedViewController is UIActivityViewController }
+
+        let sheet = try XCTUnwrap(b.presentedViewController)
+        try load("/file", in: b)
+        await wait("the second file") { b.arrived.count == 2 }
+        let files = b.arrived
+        XCTAssertTrue(b.presentedViewController === sheet)
+        sheet.dismiss(animated: false)
+        await wait("the second one's sheet") { b.presentedViewController is UIActivityViewController && b.presentedViewController !== sheet }
+        XCTAssertEqual(b.arrived, [files[1]])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files[0].path), "it goes with its sheet")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files[1].path))
+        b.close()
+    }
+
+    /// The page says something while the system still gets the share sheet ready: only one of the
+    /// two comes up, and the sheet comes after the message when it was not the one.
+    func testAMessageThatTakesTheSheetsPlaceDoesNotLoseTheFile() async throws {
+        let b = try await open()
+        await wait("the page") { b.shownTitle == "Fixture page" }
+        try load("/file", in: b)
+        await wait("the file") { b.arrived.count == 1 }
+        let message = message()
+        if b.presentedViewController == nil { b.present(message, animated: false) }
+        await wait("one of them") { b.presentedViewController != nil }
+        if b.presentedViewController === message { message.dismiss(animated: false) }
+        await wait("the share sheet") { b.presentedViewController is UIActivityViewController }
+        XCTAssertEqual(try b.arrived.map { try String(contentsOf: $0, encoding: .utf8) }, ["notes"])
+        b.close()
+    }
+
+    /// On the browser itself: the app's own notices are under it.
+    func testADownloadThatFailsSaysSoOverThePage() async throws {
+        let b = try await open("/part")
+        await wait("the download") { !b.downloads.isEmpty }
+        server.cutPart()
+        await wait("a word about it") { !b.said.isEmpty || !b.arrived.isEmpty }
+        XCTAssertEqual(b.said, [Messages.downloadFailed])
+        XCTAssertEqual(b.arrived, [])
+        XCTAssertNil(b.shownError)
+        XCTAssertNil(b.presentedViewController)
         b.close()
     }
 }
