@@ -271,6 +271,32 @@ final class PaneFilesTests: XCTestCase {
         files.cancel()
     }
 
+    /// A folder waits as a file does, also after its Try Again: a pane that leaves, or stays behind, says
+    /// so, and its copy is there as long as a button holds it.
+    func testAFolderThatWaitsForThePaneIsNotLost() async throws {
+        let (rig, files, wake) = try await waitingPane()
+        defer { rig.stop(); wake(); Notice.shared.dismiss() }
+        let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz")
+        func there() -> Bool { FileManager.default.fileExists(atPath: copy.url.path) }
+        let said = PaneFiles.notSentText(["zz"])
+        files.sendTree([Outgoing(url: copy.url, name: "zz", isFolder: true, owned: true, scoped: false)])
+        XCTAssertNil(Notice.shared.message, "it waits")
+        files.close()
+        XCTAssertEqual(Notice.shared.message, said)
+        Notice.shared.runAction()
+        XCTAssertNotEqual(Notice.shared.message, said, "it waits again")
+        XCTAssertTrue(there())
+        await Task.yield()
+        wake()
+        let late = await eventually { Notice.shared.message == said }
+        XCTAssertTrue(late)
+        XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+        XCTAssertTrue(there())
+        Notice.shared.dismiss()
+        let gone = await eventually { !there() }
+        XCTAssertTrue(gone)
+    }
+
     /// An upload fills a slow link, and the pane's late pong raises its fence: the upload goes on to its end.
     func testAnUploadFinishesBehindTheFence() async throws {
         let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))

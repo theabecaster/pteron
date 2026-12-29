@@ -483,11 +483,13 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
   modes it has then.
 - No mouse, wheel or tap report leaves (`engineSendReport`). A drag or flick that was scrolling the
   program ends as the text comes, and doesn't go on when it goes.
-- A paste, Insert Path and files are refused with a notice; files keep Try Again. A send of
+- A paste, Insert Path and files are refused with a notice; files keep Try Again. So is what an action's
+  late answer would type. A send of
   files is asked as its upload starts, after every wait and question, and once more before the computer
   is told that the last file is whole (`FileSender.isBehind`): only that makes it type. The same is
   asked of an early picture, but not of the catch-up fence: a large upload can raise that itself on a slow
-  link. Try Again is a new send, which waits for the pane as the first did, for a folder too. A folder
+  link. Try Again is a new send, which waits for the pane as the first did, for a folder too: up to 10 s,
+  then, or when the pane parks, it is said not to be sent, with Try Again. A folder
   that lands meanwhile, or behind the fence, is said to be sent, with Copy Path: nothing is typed or asked.
 - A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
   grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
