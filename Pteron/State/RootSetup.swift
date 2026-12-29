@@ -11,9 +11,12 @@ enum RootArch: String, CaseIterable, Sendable {
 /// built: nothing comes from a computer, and nothing here runs them.
 enum RootProgram {
     static let version = "1.0.0"
-    /// The SHA-256 of each published file (`Root/package.sh` writes them to `Root/dist`). None is published
-    /// yet, and without its hash a program is offered to nobody.
-    static let hashes: [RootArch: String] = [:]
+    /// The SHA-256 of each published file (`Root/dist/build.txt`, docs/release.md). Without its hash a program
+    /// is offered to nobody.
+    static let hashes: [RootArch: String] = [
+        .x86: "1488bab6e4f9fd5539ca9005aa3e442b2aca494998ec9d42b9c664b2bb7797e3",
+        .arm: "5baeb51eb87a7ad5b7b197d3f0774a8bae8354eaa9e059e952a1ae8f453d970f",
+    ]
 
     static func download(_ arch: RootArch) -> String {
         "curl -fLO https://github.com/theabecaster/rexduo/releases/download/root-v\(version)/\(file(arch))"
