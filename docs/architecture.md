@@ -139,6 +139,10 @@ window of ours", so with one window none of them applies.
   a pane itself (a message, files) goes to that pane, wherever it shows. A computer
   that was added opens its tab in the window that added it, however long it takes to connect
   (`AppModel.land`), and Connect with SSH ends with its window (`AppModel.windowClosed`).
+- **A root command has one sheet and one answer** ([root-commands.md](root-commands.md)). The sheet is
+  the window's (`WindowModel.root`): asked for in another, it moves there, unless its answer is on
+  the way. The answers go through one `RootCenter`, which takes one for each request. The setup ends with its
+  window too.
 - **One keyboard.** iOS keeps a first responder for each window, each with its key bar. Switching
   windows resizes nothing, moves nothing and doesn't make the keyboard blink: a pane that has the
   keyboard keeps it and its bar while another window is in use, as on the Mac, because the bar takes

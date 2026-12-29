@@ -78,7 +78,7 @@ enum RootDemo {
                 default: request(commands[state] ?? commands["install"]!).map { .asked($0, until: .now + .seconds(600)) } ?? .unread
                 }
             },
-            proof: { state == "faceid" ? FaceProof($0) : NoProof() },
+            proof: { state == "faceid" ? FaceProof($0) as any RootProof : NoProof() },
             sign: { _, proof in
                 // iOS's own panel, to be looked at. It signs nothing.
                 if let asked = (proof as? FaceProof)?.context {

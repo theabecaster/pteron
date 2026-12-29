@@ -140,6 +140,9 @@ above, or "Not sent. Open Pteron to see the request.", and no buttons. A tap the
 text, except where an answer may have arrived or only the pane can take one: that opens the pane. Under Require Face ID nothing
 leaves from a notification.
 
+A command that waits for root is another thing, with its own category, messages and keys. It is never allowed from a
+notification or the watch: [root-commands.md](root-commands.md), The sheet.
+
 ## Testing
 
 `AgentChoiceTests`, `ChoiceLookTests` and `ChoiceNotificationTests` hold the rules above. `-choiceDemo`
