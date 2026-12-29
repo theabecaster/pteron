@@ -6,8 +6,8 @@ import RexKit
 /// sidebar's actions with no sidebar to hold them: the same server calls, and the same rename
 /// alert and close confirmations (`SidebarActions`). The root shows the alert; the strip shows
 /// each confirmation from the control that was tapped (`StripDialogs`). Each question holds
-/// the ids it was asked about, so its answer closes those whatever moved meanwhile, and one
-/// question is up at a time.
+/// the ids it was asked about, so its answer closes those whatever moved meanwhile, or nothing
+/// once what it said is no longer true (`CloseQuestion`). One question is up at a time.
 @MainActor
 struct StripRoutes {
     /// The window the strip is in.
@@ -43,7 +43,7 @@ struct StripRoutes {
             dialogs.rename(.init(server: server, sessionID: sid, label: label), current: label)
         case .closeSession(let id, let sid, _):
             guard !dialogs.asking, let server = appWindow.app.server(id) else { return }
-            dialogs.closing = .init(server: server, sessionID: sid, label: server.sessions.first { $0.id == sid }?.label ?? "")
+            dialogs.closeSession(.init(server: server, sessionID: sid, label: server.sessions.first { $0.id == sid }?.label ?? ""))
         case .goTo:
             appWindow.perform(.goTo(.anything))
         case .agents:
@@ -86,8 +86,7 @@ struct StripRoutes {
             dialogs.rename(target, current: window.label)
         case .close:
             if let ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window)) {
-                dialogs.closingTabAsk = ask
-                dialogs.closingTab = target
+                dialogs.askCloseTab(target, ask)
             } else {
                 close(target)
             }
@@ -95,7 +94,7 @@ struct StripRoutes {
             let others = ids.filter { $0 != tab }
             guard !others.isEmpty else { return }
             let agent = others.contains { id in server.views[session]?.window(id).map { server.windowHasAgent($0) } ?? false }
-            dialogs.closingOthers = .init(target: target, tabs: others, agent: agent)
+            dialogs.closeOthers(target, tabs: others, agent: agent)
         case .moveLeft, .moveRight:
             guard server.capabilities.paneSupport.has(.moveTab),
                   let move = TabOrder.step(ids, moving: tab, by: action == .moveLeft ? -1 : 1) else {
@@ -112,11 +111,13 @@ struct StripRoutes {
     }
 
     /// Close Tab, answered: closes the tab the question was asked about, by its id, and clears
-    /// the question. Returns that tab; nil with no question up.
+    /// the question. Returns that tab; nil with no question up, or when the question is no longer
+    /// true and nothing closes.
     @discardableResult
     func confirmCloseTab() -> SidebarActions.Target? {
         guard let t = dialogs.closingTab else { return nil }
         dialogs.closingTab = nil
+        guard t.mayClose else { return nil }
         close(t)
         return t
     }

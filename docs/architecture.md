@@ -221,6 +221,28 @@ doesn't. It moves the screen instead, by one rule (`CloseNext`, `State/CloseNext
   once, saved in `Prefs.recentTabs`; a test launch starts empty and saves nothing. Rex.app keeps
   the same kind of list (Go to Recent Session).
 
+## Close questions
+
+Close Session, Close Tab, Close Other Tabs, Close Pane and Close Other Panes ask with a
+`CloseQuestion` wherever they are asked: the sidebar, the strip and its popover, the palette and the
+keys, the pane menu, a card of All Tabs. It holds the ids it was asked about, the connection
+(`connectionSerial`) and what its words said, and its answer is checked once, at the tap
+(`ServerConnection.mayClose`). The question stays up until it is answered: one that went by itself
+could leave a tap to land on the terminal under it. The answer closes nothing, and a notice says
+why, when:
+
+- **The connection dropped since**, also when it is back: "Couldn't close the session. The
+  connection to Desk dropped."
+- **The computer hasn't been read on this connection** (`agentStatesKnown`), so what it holds now
+  isn't known: "Desk is still reconnecting. Try again in a moment."
+- **What it said is no longer true**: the session has another name, the number of panes or tabs it
+  gave is another, an agent started or ended where it speaks of agents, or what it asked about, or
+  the tab or pane that was to stay, is gone. Also when a pane would close that wasn't there: "The
+  session changed. Nothing was closed."
+
+Anything else that changes, such as a tab's title, a tab's place or an agent's state, leaves the
+question as it is. A pane that closed in a session leaves Close Session as it is too.
+
 ## Launch
 
 A launch opens no connection until the app is on its way to the screen.

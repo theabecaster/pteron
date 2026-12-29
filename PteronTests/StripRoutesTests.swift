@@ -216,6 +216,19 @@ import Testing
         #expect(r.routes.confirmCloseTab() == nil)
     }
 
+    /// A pane that came to the tab after Close Tab asked: the answer closes nothing.
+    @Test func closeTabClosesNothingItDidNotName() throws {
+        let r = try rig()
+        r.routes.run(.close, tab: "web", session: "work", server: r.server)
+        let pane: (String) -> JSONObject = { ["block_id": $0, "creator_name": "com.superlogical.terminal"] }
+        r.server.views["work"] = SessionView(["revision": 2, "session_id": "work", "label": "work", "active_window_id": "web",
+                                              "windows": [["window_id": "web", "label": "web", "layers": [
+                                                  ["kind": "tiled", "blocks": [pane("b-web"), pane("b-new")]] as JSONObject,
+                                              ]] as JSONObject]])
+        #expect(r.routes.confirmCloseTab() == nil)
+        #expect(r.dialogs.closingTab == nil, "the question is answered")
+    }
+
     /// While a question is up, another tap asks nothing and closes nothing: the first question
     /// stays as it was.
     @Test func oneQuestionAtATime() throws {
