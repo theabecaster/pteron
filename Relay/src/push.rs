@@ -165,6 +165,8 @@ pub struct PushMessage {
     pub thread_id: String,
     pub collapse_id: Option<String>,
     pub server: String,
+    /// Where that server is (`BlockRef::at`). Never sent.
+    pub at: String,
     pub session_id: String,
     pub window_id: Option<String>,
     pub block_id: String,
@@ -221,6 +223,13 @@ impl PushMessage {
         };
         let ask = self.ask.clone().map(|a| Ask { whole: None, kind: None, ..a });
         PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ask, root: self.root.map(|_| true), ..self.without_wait() }
+    }
+
+    /// The same push with its server called `name`, as the phone it goes to knows it (`Device::known_as`),
+    /// and its stack with it where that is the server's.
+    pub fn known_as(&self, name: &str) -> PushMessage {
+        let thread_id = if self.thread_id == stack(&self.server) { stack(name) } else { &self.thread_id };
+        PushMessage { server: name.into(), thread_id: thread_id.into(), ..self.clone() }
     }
 
     /// The same push without the wait: the category without actions and no `record`, `fp` or
@@ -318,8 +327,8 @@ impl PushMessage {
     }
 
     /// The notification `send_test` sends: it says which computer it came from and opens
-    /// nothing. `server` is the Rex server's address as every push carries it.
-    pub fn test(server: &str) -> PushMessage {
+    /// nothing. `server` is the Rex server's address as every push carries it, and `at` where it is.
+    pub fn test(server: &str, at: &str) -> PushMessage {
         PushMessage {
             category: PushCategory::Notice,
             title: crate::app_name!().into(),
@@ -330,6 +339,7 @@ impl PushMessage {
             thread_id: TEST_THREAD.into(),
             collapse_id: None,
             server: server.into(),
+            at: at.into(),
             session_id: String::new(),
             window_id: None,
             block_id: String::new(),
@@ -340,9 +350,9 @@ impl PushMessage {
         }
     }
 
-    /// A command waits for approval on the computer of `server` (relay/root.rs).
-    pub fn root(server: &str) -> PushMessage {
-        PushMessage { interruption_level: "time-sensitive", root: Some(false), ..PushMessage::test(server) }
+    /// A command waits for approval on the computer of `server`, which is at `at` (relay/root.rs).
+    pub fn root(server: &str, at: &str) -> PushMessage {
+        PushMessage { interruption_level: "time-sensitive", root: Some(false), ..PushMessage::test(server, at) }
     }
 
     pub fn compose(i: &PushIntent, c: &BlockContext) -> PushMessage {
@@ -360,6 +370,7 @@ impl PushMessage {
             thread_id: i.block.block_id.clone(),
             collapse_id: None,
             server: i.block.server.clone(),
+            at: i.block.at.clone(),
             session_id: i.block.session_id.clone(),
             window_id: c.window_id.clone(),
             block_id: i.block.block_id.clone(),
@@ -400,6 +411,15 @@ impl PushMessage {
     }
 }
 
+/// The stack of a server's pushes: its name, at most 256 bytes of it.
+fn stack(server: &str) -> &str {
+    let mut end = server.len().min(256);
+    while !server.is_char_boundary(end) {
+        end -= 1;
+    }
+    &server[..end]
+}
+
 impl PushMessage {
     /// What an agent push or a notice looks like on the phone: a server's pushes form one stack
     /// (`thread-id` is the server's address, at most 256 bytes), and a pane's notices replace
@@ -409,11 +429,7 @@ impl PushMessage {
             return self;
         }
         if !self.server.is_empty() {
-            let mut end = self.server.len().min(256);
-            while !self.server.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.thread_id = self.server[..end].to_string();
+            self.thread_id = stack(&self.server).into();
         }
         if self.category == PushCategory::Notice && !self.block_id.is_empty() {
             self.collapse_id = Some(notice_collapse_id(&self.block_id));
@@ -522,6 +538,7 @@ mod tests {
     fn block() -> BlockRef {
         BlockRef {
             server: "https://rex.example.ts.net".into(),
+            at: String::new(),
             session_id: "session:s1".into(),
             block_id: "block:01a1-b1".into(),
         }
@@ -801,7 +818,7 @@ mod tests {
                 "window_id": "window:w1",
             })
         );
-        assert_eq!(PushMessage::test("https://rex.example.ts.net").wait, None);
+        assert_eq!(PushMessage::test("https://rex.example.ts.net", "").wait, None);
     }
 
     /// A finish is named by its report's time, and only for an app that can answer it.
@@ -949,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_test_notification_names_the_computer_and_no_session() {
-        let m = PushMessage::test("https://rex.example.ts.net");
+        let m = PushMessage::test("https://rex.example.ts.net", "");
         assert_eq!(
             m.payload(),
             json!({
@@ -971,7 +988,7 @@ mod tests {
         for none in ["", "https://", "/"] {
             assert_eq!(computer_name(none), "this computer", "{none:?}");
         }
-        assert_eq!(PushMessage::test("").payload()["aps"]["alert"]["body"], "Test notification from this computer");
+        assert_eq!(PushMessage::test("", "").payload()["aps"]["alert"]["body"], "Test notification from this computer");
     }
 
     #[test]
@@ -992,7 +1009,7 @@ mod tests {
         let plain = PushMessage::compose(&n, &ctx);
         assert_eq!((plain.thread_id.as_str(), plain.collapse_id), ("block:01a1-b1", None));
         // A test notification keeps its own thread; the app shows it while open.
-        let test = PushMessage::test("https://rex.example.ts.net");
+        let test = PushMessage::test("https://rex.example.ts.net", "");
         assert_eq!(test.clone().stacked().payload(), test.payload());
         // Long addresses and block ids stay within what APNs takes.
         let mut long = PushIntent::new(PushCategory::Notice, BlockRef { server: format!("https://{}\u{e9}.ts.net", "a".repeat(300)), ..block() });

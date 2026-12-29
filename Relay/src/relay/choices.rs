@@ -165,7 +165,7 @@ impl Relay {
         if !self.may_be_asked(d, false) {
             return;
         }
-        let Some(s) = self.server_named(&i.block.server).filter(|s| s.is_here()) else { return };
+        let Some(s) = self.server_of(&i.block).filter(|s| s.is_here()) else { return };
         let (session, block) = (m.session_id.clone(), i.block.block_id.clone());
         // The one whose word this is, and no other in the pane.
         let (Some(record), Some(agent)) = (&i.record_id, &i.agent) else { return };
@@ -519,7 +519,8 @@ impl Relay {
     pub(super) async fn tell_of(self: &Arc<Self>, s: &Server, place: &Place, id: &str, name: &str) -> bool {
         let devices = self.tellable();
         let Some(whole) = self.agents.choices.choice(id).and_then(|c| c.notice(&self.home())).filter(|_| !devices.is_empty()) else { return false };
-        let block = BlockRef { server: s.st.lock().unwrap().name.clone(), session_id: place.session.clone(), block_id: place.block.clone() };
+        let (server, at) = { let st = s.st.lock().unwrap(); (st.name.clone(), st.at()) };
+        let block = BlockRef { server, at, session_id: place.session.clone(), block_id: place.block.clone() };
         let mut intent = PushIntent::new(PushCategory::Blocked, block);
         (intent.state, intent.record_id, intent.agent) = (Some("blocked".into()), Some(place.record.clone()), Some(name.into()));
         intent.blocked_kind = Some("permission".into());

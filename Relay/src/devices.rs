@@ -10,7 +10,7 @@ use crate::notice::SeenDevices;
 use crate::util::{now_iso, sha256_hex, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,14 @@ pub struct Device {
     /// nothing, from before this field.
     #[serde(default)]
     pub push_version: u64,
+    /// `owner` says which computer it is of, where that isn't this one (`relay::identity_at`). False in an
+    /// entry of a version from before that.
+    #[serde(default)]
+    pub placed: bool,
+    /// What the phone calls each Rex server it reaches in a way that this helper can't tell (SSH), by the
+    /// server's own address (`relay::Server::at`). Its pushes name the server so.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub known_as: BTreeMap<String, String>,
     /// What someone at this computer allowed the phone (agents/grants.rs). It lasts as long as
     /// this registration: its owner and its secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +140,8 @@ impl Device {
             paused: false,
             presence_key: None,
             push_version: 0,
+            placed: true,
+            known_as: BTreeMap::new(),
             grant: None,
             change: 0,
             registered_at: now.clone(),
@@ -143,6 +153,11 @@ impl Device {
     /// and a JSON file is refused.
     pub fn is_valid_secret(s: &str) -> bool {
         (16..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }
+
+    /// A name a phone may give a server: a short word, nothing that could break a line or a push.
+    pub fn is_valid_name(s: &str) -> bool {
+        (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
     }
 
     /// An entry of devices.json this helper can use. One written before the gateway (it has an
@@ -815,7 +830,7 @@ mod tests {
         DeviceStore::open(path.clone()).register(d).unwrap();
         let file = on_disk(&path);
         let keys: Vec<&str> = file[0].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "push_secret", "push_version", "registered_at", "updated_at"]);
+        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "placed", "push_secret", "push_version", "registered_at", "updated_at"]);
         assert_eq!(file[0]["paused"], false);
         assert_eq!(file[0]["owner"], OWNER);
         assert_eq!(file[0]["gateway"], GATEWAY);

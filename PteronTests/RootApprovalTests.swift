@@ -50,8 +50,15 @@ import UIKit
     // MARK: The notification
 
     @Test func theNotificationNamesOnlyAComputer() throws {
-        let category = try #require(AppDelegate.notificationCategories().first { $0.identifier == "ROOT_REQUEST" })
-        #expect(category.actions.isEmpty, "nothing can be approved from a notification")
+        // Apple Watch shows the same category with the same buttons.
+        for allows in [true, false] {
+            let all = AppDelegate.notificationCategories(allows: allows)
+            let category = try #require(all.first { $0.identifier == "ROOT_REQUEST" })
+            #expect(category.actions.isEmpty, "nothing can be approved from a notification")
+            for other in all where other.identifier != PushAction.choice {
+                #expect(!other.actions.contains { PushAction.role($0.identifier) != nil }, "\(other.identifier)")
+            }
+        }
         #expect(PushRegistration.version == 5)
         // Whatever else came with it is left where it is.
         #expect(route(true, ["command": "apt-get update", "ask": "00112233445566ff", "seconds": 90]) == route(true))
@@ -59,13 +66,25 @@ import UIKit
         // Nor is it one of the requests that a notification or the watch can answer, whatever it is told to carry.
         let studio = [PushAction.Server(id: "1", url: Self.address, hostName: nil)]
         #expect(PushAction.ask(["server": Self.address], servers: studio) == nil && PushAction.target(["server": Self.address], servers: studio) == nil)
-        for other in AppDelegate.notificationCategories() where other.identifier != PushAction.choice {
-            #expect(!other.actions.contains { PushAction.role($0.identifier) != nil }, "\(other.identifier)")
-        }
         #expect([RootMessage.ask(about: Data(count: 16)), .approve(identity: Data(count: 32), signature: Data(count: 64)), .deny(identity: Data(count: 32))]
             .allSatisfy { ["root_ask", "root_answer"].contains($0.action) })
         // Not one that opens a pane.
         #expect(PushRoute(userInfo: ["server": Self.address]) == nil)
+    }
+
+    /// A computer added with SSH goes by the app's own name for it, which fits no other one.
+    @Test func aComputerOverSSHIsFoundByItsName() async throws {
+        let desk = try await Desk()
+        defer { desk.window.isHidden = true }
+        desk.ask("apt-get", "update")
+        let name = PushRoute.name(of: desk.server.id.uuidString)
+        let studio = [PushAction.Server(id: desk.server.id.uuidString, url: Self.address, hostName: nil)]
+        #expect(PushAction.ask(["server": name], servers: studio) == nil && PushAction.target(["server": name], servers: studio) == nil)
+        #expect(route(true, ["server": "unix:/home/alex/.local/state/rex/run/server.sock"]) == nil, "a socket's path names no computer")
+        await desk.model.open(try #require(route(true, ["server": PushRoute.name(of: UUID().uuidString)])), timeout: .milliseconds(1))
+        #expect(desk.presented == nil)
+        await desk.model.open(try #require(route(true, ["server": name])))
+        #expect(await eventually { desk.presented != nil })
     }
 
     /// Hazard 15: in front, a notice; the sheet only after a tap.

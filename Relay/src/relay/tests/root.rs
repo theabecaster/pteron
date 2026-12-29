@@ -650,7 +650,7 @@ async fn a_late_gateway_does_not_cost_the_phone_the_last_answer() {
 async fn a_push_is_not_sent_to_a_phone_that_may_not_get_it_any_more() {
     let room = Room::paired("t", vec![canned(200, SENT)]).await;
     let before = devices(&room.r)[0].clone();
-    let push = async || room.r.hand_over(&PushMessage::root(DESK_SERVER), &before).await;
+    let push = async || room.r.hand_over(&PushMessage::root(DESK_SERVER, &room.r.servers[0].at()), &before).await;
     let now = |change: &dyn Fn(&mut Device)| {
         let mut d = before.clone();
         change(&mut d);
@@ -692,8 +692,71 @@ async fn the_server_of_a_push_is_set_up_and_has_a_name() {
     second.st.lock().unwrap().ready = false;
     refused("the one that is set up has no name").await;
     first.st.lock().unwrap().name = "run/user/1000/rex/server.sock".into();
-    refused("it has no Tailscale address and goes by its socket, as a computer that is only reached over SSH").await;
+    refused("it has no Tailscale address and goes by its socket, and the phone gave it no name").await;
     assert_eq!(bodies(&room.seen).iter().map(|b| b["payload"]["server"].clone()).collect::<Vec<_>>(), ["https://second.example.ts.net"; 2]);
+    room.end().await;
+}
+
+/// A computer that the phone reaches over SSH, by the phone's own name for it, which is read right before the
+/// request as for every push.
+#[tokio::test]
+async fn a_push_names_the_computer_as_the_phone_does() {
+    const NAME: &str = "pteron-computer:6B29FC40-CA47-1067-B31D-00DD010662DA";
+    const SOCKET: &str = "unix:/home/alex/.local/state/rex/run/server.sock";
+    let room = Room::paired("v", vec![canned(200, SENT)]).await;
+    let (first, second) = (&room.r.servers[0], &room.r.servers[1]);
+    let calls = |s: &Arc<Server>, name: Option<&str>| {
+        let mut d = devices(&room.r).into_iter().find(|d| d.device_id == "a1b2c3d4").unwrap();
+        d.known_as = name.map(|n| (s.at(), n.to_string())).into_iter().collect();
+        room.r.store.lock().unwrap().register(d.clone()).unwrap();
+        d
+    };
+    first.st.lock().unwrap().name = SOCKET.into();
+    let named = calls(first, Some(NAME));
+    let there = async || room.r.act(first, "helper_status", &json!({}), &alex()).await.0.unwrap().get("root").cloned();
+    assert_eq!(there().await, Some(json!(std::env::consts::ARCH)));
+    drop(room.asks().await);
+    room.is_free().await;
+    let body = bodies(&room.seen).remove(0);
+    assert_eq!(body["payload"], json!({"aps": {"category": "ROOT_REQUEST"}, "server": NAME}));
+    assert_eq!(gateway_problem(&body, now() as i64), None);
+
+    // The name was taken back after the push was made: the path of the socket never leaves.
+    let push = room.r.root_push(&named).unwrap();
+    calls(first, None);
+    assert!(matches!(room.r.hand_over(&push, &named).await, SendResult::Failed(_)));
+    assert_eq!((there().await, room.seen.lock().unwrap().len()), (None, 1));
+    // The name of a server on another computer is none for this one.
+    calls(second, Some(NAME));
+    assert_eq!(there().await, None);
+
+    // Of two servers of this computer it is the one the phone has a name for.
+    second.st.lock().unwrap().name = SOCKET.into();
+    second.st.lock().unwrap().endpoint = Endpoint::parse(&format!("unix:{}", room.dir.join("other").display()));
+    first.st.lock().unwrap().name = DESK_SERVER.into();
+    let d = calls(second, Some(NAME));
+    assert_eq!(room.r.root_push(&d).unwrap().at, second.at());
+    let d = calls(second, None);
+    assert_eq!(room.r.root_push(&d).unwrap().server, DESK_SERVER);
+    room.end().await;
+}
+
+/// The phone was paired through Tailscale and comes over SSH now: it is registered to another identity, and
+/// what it was allowed doesn't go over (`is_own_user`). It has to be paired again.
+#[tokio::test]
+async fn a_phone_that_changed_its_way_here_is_paired_again() {
+    let room = Room::paired("w", vec![canned(200, SENT)]).await;
+    let own = format!("peer:{}", crate::platform::user_id());
+    let mut d = devices(&room.r).into_iter().find(|d| d.device_id == "a1b2c3d4").unwrap();
+    d.owner = own.clone();
+    room.r.store.lock().unwrap().register(d).unwrap();
+    let mut sudo = room.sudo(1, &[0, 0, 0, 1]).await;
+    assert_eq!(hears(&mut sudo).await, Some((2, vec![])));
+    room.is_free().await;
+    let me = app("a1b2c3d4", Some(&own));
+    assert_eq!(room.says("root_ask", &made("phone_ask"), &me).await, Err("not_allowed".into()));
+    room.pairs(&me).await;
+    drop(room.asks().await);
     room.end().await;
 }
 

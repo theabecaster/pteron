@@ -136,9 +136,13 @@ where the digits come. iOS shows what arrives while the app is not in front, so 
 failed while the computer could have been paired so, the page says to run `remove` there if it says "Paired with your iPhone".
 
 **A computer added with SSH** works like any other: the messages go through Rex and Beacon, whichever way the phone reaches Rex. But
-the push names the computer by its Tailscale address, and that is how the app finds it, by the name that Rex reports. So it needs
-Tailscale's HTTPS address for Rex on the computer, though not on the phone. Where Rex has none, Beacon's status has no `root`, so the
-item isn't there, and `pteron-sudo` hears at once that no phone can be asked.
+the push has to name the computer so that the app finds it: by the app's own name for it, which it gives Beacon with its registration
+(docs/notifications.md, The name of a computer over SSH), or by Rex's Tailscale address. The notification then reads "A computer asks
+for root", since the app's name for it is a random id. Where Beacon has neither, its status has no `root`, so the item isn't there,
+and `pteron-sudo` hears at once that no phone can be asked.
+
+A phone that was paired through Tailscale and then comes over SSH, or the other way, is somebody else to Beacon, and what it was
+allowed doesn't go over. `pteron-sudo` says that no phone can be asked until the phone is paired again.
 
 A computer whose notifications are off on this phone is not set up: it would never be asked. Nor is any on a phone without Face ID or
 Touch ID, or with it off for the app, since nothing else can approve. The first page says so in the place of Continue, before anything

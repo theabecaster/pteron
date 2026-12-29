@@ -37,12 +37,14 @@ enum NotificationTidy {
         delivered.filter { n in
             guard !n.namesNothing else { return false }
             guard let server else { return true }
-            return n.server.map { PushRoute(server: $0, sessionID: "").matches(serverURL: server.url, hostName: server.hostName) } ?? false
+            return n.server.map { PushRoute(server: $0, sessionID: "").matches(id: server.id, serverURL: server.url, hostName: server.hostName) } ?? false
         }.map(\.identifier)
     }
 
     /// One of the app's servers, as far as the rule reads it.
     struct Server: Equatable {
+        /// `ServerConfig.id`.
+        var id: String
         var url: String
         var hostName: String?
         /// The panes whose agent waits for the person now. Nil while that is not known: the
@@ -63,7 +65,8 @@ enum NotificationTidy {
     /// - on a server whose agents' states are known, a question or a "finished" whose agent
     ///   does not wait now, which includes a pane that is gone;
     /// - for a server that is not in the app, both kinds, but only while every server of the
-    ///   app is known, since a server that has not yet said its name can't be ruled out.
+    ///   app is known, since a server that has not yet said its name can't be ruled out. A push
+    ///   that has the app's own name for its computer (`PushRoute.isName`) could be from no other.
     ///
     /// A notification that says a reply waits as a draft (`PushAction.replyKept`) goes once that very
     /// draft was seen in Compose, sent or emptied, whatever the agent does and whatever else is written there.
@@ -79,15 +82,16 @@ enum NotificationTidy {
     private static func isStale(_ n: Delivered, servers: [Server]) -> Bool {
         let kept = n.category == PushAction.replyKept
         guard kept || agentCategories.contains(n.category), !PushTest.isTest(threadID: n.threadID),
-              let server = n.server, PushRoute.host(server) != nil else { return false }
+              let server = n.server, PushRoute.isName(server) || PushRoute.host(server) != nil else { return false }
         let route = PushRoute(server: server, sessionID: "")
-        let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
-        guard !from.isEmpty else { return servers.allSatisfy { $0.waiting != nil } }
+        let from = servers.filter { route.matches(id: $0.id, serverURL: $0.url, hostName: $0.hostName) }
+        guard let block = n.blockID, !block.isEmpty else { return false }
+        // The draft went with the computer: a kept reply has the only copy of the person's words.
+        guard !from.isEmpty else { return !kept && (PushRoute.isName(server) || servers.allSatisfy { $0.waiting != nil }) }
         if kept {
-            guard let id = PushAction.replyID(n.identifier), let block = n.blockID else { return false }
+            guard let id = PushAction.replyID(n.identifier) else { return false }
             return from.allSatisfy { $0.drafts?.contains(id) == false && $0.panes?.contains(block) == true }
         }
-        guard let block = n.blockID, !block.isEmpty else { return false }
         return from.allSatisfy { $0.waiting.map { !$0.contains(block) } ?? false }
     }
 

@@ -155,6 +155,7 @@ pub fn actions(roots: bool) -> Value {
                     "private": {"type": "boolean", "description": "Keep names and words out of the notifications to this phone (true) or not (false), as set_push_private does. Left out, it stays as it is."},
                     "setup_seal": {"type": "string", "description": concat!("From the ", crate::app_name!(), " setup that installed this helper: base64 of 32 bytes, made from its setup code for this registration.")},
                     "push_version": {"type": "integer", "description": "What the phone's app can take in a push. Left out: an app from before this."},
+                    "known_as": {"type": "string", "description": "What the notifications to this phone call this server, in place of its address. Left out: its address."},
                     "token": {"type": "string", "description": "No longer used."}
                 }
             }
@@ -275,6 +276,28 @@ fn ask_again_after(n: u32) -> Duration {
     Duration::from_millis(if cfg!(test) { 10 } else { 1000 }) * (1 << n.saturating_sub(1).min(6))
 }
 
+/// Who a client of `s` is among the clients of all the servers Beacon watches. A user's number says who it is
+/// on its own computer alone, so that of another computer goes with where its server is.
+fn identity_at(s: &Server, identity: &str) -> String {
+    if identity.starts_with("peer:") && !s.is_here() {
+        return format!("{identity}@{}", s.at());
+    }
+    identity.into()
+}
+
+/// Whether `old` is the registration that this very client of another computer made before its identity said
+/// so (`identity_at`): the same number, and the phone's own secret, which nobody else has.
+fn made_before(old: &Device, identity: &str, secret: &str) -> bool {
+    !old.placed && old.push_secret == secret && identity.split_once('@').is_some_and(|(number, _)| number.starts_with("peer:") && number == old.owner)
+}
+
+/// Whether `identity`, a client of `s`, is the very user Beacon runs as, on this computer. It may replace or
+/// remove anyone's registration, as it can with `forget`: a phone that came through Tailscale has this
+/// identity once it comes through SSH.
+fn is_own_user(s: &Server, identity: &str) -> bool {
+    cfg!(unix) && s.is_here() && identity == format!("peer:{}", crate::platform::user_id())
+}
+
 #[derive(Default)]
 struct ServerState {
     /// The server's address as the app knows it (its Tailscale HTTPS URL), sent in payloads.
@@ -333,10 +356,23 @@ impl ServerState {
     }
 }
 
+impl ServerState {
+    /// `Server::at`.
+    fn at(&self) -> String {
+        self.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default()
+    }
+}
+
 impl Server {
     /// Names this connection among the relay's, for what belongs to one server (port shares).
     fn key(&self) -> String {
         format!("{:p}", self as *const Server)
+    }
+
+    /// The address it is reached at, which stays the same while Tailscale comes and goes. Empty before the
+    /// first connection.
+    fn at(&self) -> String {
+        self.st.lock().unwrap().at()
     }
 
     /// Whether it is reached through this computer's own socket. One behind an address can be
@@ -1123,7 +1159,7 @@ impl Relay {
     /// The pane `b` that session `sid` told of, in the session it is in as far as is known.
     fn block_ref(&self, s: &Server, sid: &str, b: &str) -> BlockRef {
         let st = s.st.lock().unwrap();
-        BlockRef { server: st.name.clone(), session_id: st.homes.get(b).map_or(sid, String::as_str).into(), block_id: b.into() }
+        BlockRef { server: st.name.clone(), at: st.at(), session_id: st.homes.get(b).map_or(sid, String::as_str).into(), block_id: b.into() }
     }
 
     /// A pane closed in session `sid`. The new session may have told of it first: then it has
@@ -1505,7 +1541,7 @@ impl Relay {
     // MARK: Sending
 
     async fn dispatch(self: Arc<Self>, intent: PushIntent) {
-        let Some(s) = self.server_named(&intent.block.server) else { return };
+        let Some(s) = self.server_of(&intent.block) else { return };
         let intent = self.renamed(intent);
         // With every registered phone paused there is nobody to compose a notification for.
         if self.all_paused() {
@@ -1637,7 +1673,8 @@ impl Relay {
         let who = requester.who();
         // A client the server could not name can't own a registration, and nothing here is
         // for someone who may be anyone.
-        let Some(identity) = requester.identity.as_deref() else {
+        let identity = requester.identity.as_deref().map(|i| identity_at(s, i));
+        let Some(identity) = identity.as_deref() else {
             // The action's name is the caller's text: only a name the helper knows is repeated.
             let known = KNOWN_ACTIONS.contains(&action);
             info!("refused {} from {who}: the Rex server did not identify it", if known { action } else { "an unknown action" });
@@ -1645,7 +1682,7 @@ impl Relay {
         };
         let mut after = None;
         let outcome = match action {
-            "register_push" => self.register(args, requester, identity).inspect(|_| {
+            "register_push" => self.register(s, args, requester, identity).inspect(|_| {
                 // A registration that carries the setup's seal is the one the setup was for:
                 // its code has done its work. Any other registration is only a registration.
                 let (secret, device_id) = (args.str("push_secret").unwrap_or(""), args.str("device_id").unwrap_or(""));
@@ -1653,7 +1690,7 @@ impl Relay {
                     info!("the {APP} setup that installed this helper is complete, for {who}");
                 }
             }),
-            "unregister_push" => self.then_hooks(self.unregister(args, requester, identity)).await,
+            "unregister_push" => self.then_hooks(self.unregister(s, args, requester, identity)).await,
             "push_presence" => {
                 let background = args.bool("active") == Some(false);
                 if !requester.client_id.is_empty() {
@@ -1688,7 +1725,7 @@ impl Relay {
                 let own = self.own_device(requester, identity);
                 if let Some(d) = own.as_ref().filter(|_| s.is_here()) {
                     status["agents"] = self.agents_status(s, d).await;
-                    if self.root.is_open() && !requester.tagged && self.root_server().is_some() {
+                    if self.root.is_open() && !requester.tagged && self.root_push(d).is_some() {
                         status["root"] = json!(std::env::consts::ARCH);
                     }
                 }
@@ -1835,7 +1872,7 @@ impl Relay {
         }
         self.take_test_slot(&d.device_id, Instant::now())?;
         let server = s.st.lock().unwrap().name.clone();
-        let msg = PushMessage::test(&server);
+        let msg = PushMessage::test(&server, &s.at());
         info!("test notification asked for by {who}");
         let result = self.hand_over(&msg, &d).await;
         self.settle(&d, &result, now());
@@ -1894,8 +1931,9 @@ impl Relay {
     /// identity that asked. A phone registering the secret the helper already holds for it
     /// stays paused or not as it was; a new secret starts it resumed; `paused` among the args
     /// sets the value either way. A `setup_seal` among the args plays no part here: `act` reads it
-    /// once the registration is made.
-    fn register(&self, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+    /// once the registration is made. `known_as` counts for the server it came through alone: the phone
+    /// has one registration here, and knows each server by another name.
+    fn register(&self, s: &Server, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
         let who = requester.who();
         let bad = |m: &str| Err(error("bad_request", m));
         let secret = args.str("push_secret").unwrap_or("");
@@ -1950,6 +1988,14 @@ impl Relay {
             }
             None => None,
         };
+        let known_as = args.get("known_as").filter(|n| !n.is_null()).and_then(|n| {
+            let name = n.as_str().filter(|n| Device::is_valid_name(n));
+            if name.is_none() {
+                info!("the name {who} has for this server is not 1 to 128 visible ASCII characters; its notifications name the server as others do");
+            }
+            name.map(String::from)
+        });
+        let (at, own_user) = (s.at(), is_own_user(s, identity));
         let (d, count, new) = {
             let mut store = self.store();
             if store.is_dropped(secret) {
@@ -1957,8 +2003,9 @@ impl Relay {
                 return Err(error("secret_dropped", "The push gateway no longer accepts that secret. The phone needs a new one."));
             }
             // A phone belongs to whoever registered it first. Anyone else would be taking
-            // over where its pushes go, or cutting them off.
-            if store.get(dev_id).is_some_and(|old| old.owner != identity) {
+            // over where its pushes go, or cutting them off (but see `is_own_user`).
+            let before = store.get(dev_id).filter(|old| made_before(old, identity, secret)).map(|old| old.owner.clone());
+            if store.get(dev_id).is_some_and(|old| old.owner != identity && !own_user && before.is_none()) {
                 info!("refused a registration from {who}: #{dev_id} is registered to someone else");
                 return Err(error(
                     "not_your_device",
@@ -1966,7 +2013,14 @@ impl Relay {
                 ));
             }
             d.paused = paused.unwrap_or_else(|| store.get(dev_id).is_some_and(|old| old.paused && old.push_secret == secret));
-            // Left out, what the phone said last stands, also after its registration was gone.
+            d.known_as = store.get(dev_id).map(|old| old.known_as.clone()).unwrap_or_default();
+            match known_as {
+                Some(name) => d.known_as.insert(at, name),
+                None => d.known_as.remove(&at),
+            };
+            // Left out, what the phone said last stands, also after its registration was gone, and under the
+            // identity it had before.
+            let private = private.or_else(|| before.filter(|old| store.is_private(dev_id, old)).map(|_| true));
             if private.is_some_and(|private| store.set_private(dev_id, identity, private).is_err()) {
                 info!("no registration for {who}: what it asked for could not be saved");
                 return Err(not_saved());
@@ -2000,12 +2054,13 @@ impl Relay {
         Ok(json!({"registered": true, "devices": count, "push_enabled": !self.dry_run, "helper_version": VERSION}))
     }
 
-    /// `unregister_push`: by device id, and only for the identity that registered it. An old
-    /// app's `token` alone removes nothing.
-    fn unregister(&self, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+    /// `unregister_push`: by device id, and only for the identity that registered it, or for
+    /// Beacon's own user (`is_own_user`). An old app's `token` alone removes nothing.
+    fn unregister(&self, s: &Server, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+        let own_user = is_own_user(s, identity);
         let removed = args.str("device_id").map_or(Ok(false), |id| {
             let mut store = self.store();
-            let Some(secret) = store.get(id).filter(|d| d.owner == identity).map(|d| d.push_secret.clone()) else { return Ok(false) };
+            let Some(secret) = store.get(id).filter(|d| d.owner == identity || own_user).map(|d| d.push_secret.clone()) else { return Ok(false) };
             let removed = store.remove(id);
             if removed.is_ok() {
                 self.strikes.lock().unwrap().clear(&secret_hash(&secret));
@@ -2639,7 +2694,7 @@ impl Relay {
             m.wait = Wait::of(&asked);
             return Some(waits);
         }
-        let s = self.server_named(&intent.block.server)?;
+        let s = self.server_of(&intent.block)?;
         let home = |b: &BlockRef| s.st.lock().unwrap().homes.get(&b.block_id).cloned();
         let mut surveyed = false;
         loop {
@@ -2736,18 +2791,21 @@ impl Relay {
     /// The last step of every push, a test's too. Whether the phone wants names and words in it,
     /// whether it may still answer the request it is about, and whether that is alone in its pane, is read here for each single request, from
     /// its registration as it is then. Without one that has this secret nothing is sent.
+    /// Here too the server gets the name this phone has for it: everything before goes by Beacon's own. It
+    /// is found by where the push came from, since a server's name can become another one's.
     async fn hand_over(&self, m: &PushMessage, d: &Device) -> SendResult {
+        let at = if m.at.is_empty() { self.server_named(&m.server).map(|s| s.at()) } else { Some(m.at.clone()) };
         let last = || {
             let store = self.store();
             let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
             let choices = &self.agents.choices;
             let answers = if m.root.is_some() {
-                self.takes_root(now)
+                self.takes_root_push(now, m)
             } else {
                 m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some())
             };
             let alone = m.ask.as_ref().is_some_and(|ask| choices.is_alone(&ask.id));
-            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone })
+            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone, known_as: at.as_ref().and_then(|at| now.known_as.get(at)).cloned() })
         };
         self.sender.send(m, d, &last).await
     }
@@ -2973,14 +3031,14 @@ impl Relay {
             Some(kind) => held.into_iter().map(|p| (p, kind)).collect(),
             None => {
                 let mut away: HashSet<String> = HashSet::new();
-                let names: HashSet<String> = held.iter().filter(|p| !p.remote).map(|p| p.intent.block.server.clone()).collect();
-                for name in names {
-                    let shown = match self.server_named(&name) {
+                let places: HashMap<(&str, &str), &BlockRef> = held.iter().filter(|p| !p.remote).map(|p| &p.intent.block).map(|b| ((b.server.as_str(), b.at.as_str()), b)).collect();
+                for b in places.into_values() {
+                    let shown = match self.server_of(b) {
                         Some(s) => self.here(&s).await,
                         None => false,
                     };
                     if !shown {
-                        away.insert(name);
+                        away.insert(b.server.clone());
                     }
                 }
                 self.holds.lock().unwrap().due(Moment::now(), |server| away.contains(server))
@@ -3011,7 +3069,7 @@ impl Relay {
             if self.holds.lock().unwrap().waits(&d.device_id, Moment::now()).is_some() {
                 continue;
             }
-            let server = self.server_named(&p.intent.block.server);
+            let server = self.server_of(&p.intent.block);
             if is_app_claimed(&d, clients, &claims, at) {
                 debug!("still holding for {}: {APP} is open", d.who());
                 continue;
@@ -3050,7 +3108,7 @@ impl Relay {
                 debug!("still holding for {}: {APP} is open", d.who());
                 continue;
             }
-            let asked_on = self.server_named(&server);
+            let asked_on = self.server_of(&p.intent.block);
             let on_server = match &asked_on {
                 Some(s) => app_clients(s).await.unwrap_or_default(),
                 None => vec![],
@@ -3098,17 +3156,27 @@ impl Relay {
         !has_status
     }
 
+    /// The server a pane is on. None: Beacon isn't connected to one there, or can't tell which it is.
+    fn server_of(&self, b: &BlockRef) -> Option<Arc<Server>> {
+        if b.at.is_empty() {
+            return self.server_named(&b.server);
+        }
+        self.servers.iter().find(|s| s.at() == b.at).cloned()
+    }
+
+    /// The one server that has this name or had it, for a question held by a version that kept no more of
+    /// its server (`BlockRef::at`). None when two could be meant.
     fn server_named(&self, name: &str) -> Option<Arc<Server>> {
-        let is = |s: &&Arc<Server>, old: bool| {
+        let mut meant = self.servers.iter().filter(|s| {
             let st = s.st.lock().unwrap();
-            if old { st.old_names.iter().any(|n| n == name) } else { st.name == name }
-        };
-        self.servers.iter().find(|s| is(s, false)).or_else(|| self.servers.iter().find(|s| is(s, true))).cloned()
+            st.name == name || st.old_names.iter().any(|n| n == name)
+        });
+        meant.next().filter(|_| meant.next().is_none()).cloned()
     }
 
     /// The intent with its server's name and its pane's session as they are now.
     fn renamed(&self, mut i: PushIntent) -> PushIntent {
-        if let Some(s) = self.server_named(&i.block.server) {
+        if let Some(s) = self.server_of(&i.block) {
             let st = s.st.lock().unwrap();
             i.block.server = st.name.clone();
             if let Some(home) = st.homes.get(&i.block.block_id) {
@@ -3403,6 +3471,7 @@ mod tests {
     mod choices;
     #[cfg(unix)]
     mod root;
+    mod known_as;
 
     #[test]
     fn parses_session_view() {
@@ -3444,7 +3513,7 @@ mod tests {
         declared.sort_unstable();
         assert_eq!(known, declared);
         let args: Vec<&str> = a[0]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "paused", "private", "push_secret", "push_version", "setup_seal", "token"]);
+        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "known_as", "paused", "private", "push_secret", "push_version", "setup_seal", "token"]);
         assert_eq!(a[0]["args"]["properties"]["paused"]["type"], "boolean");
         let args: Vec<&str> = a[1]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(args, ["challenge", "device_id", "setup_challenge"]);
@@ -3642,7 +3711,7 @@ mod tests {
     }
 
     fn register(r: &Relay, args: &Value, identity: &str) -> Result<Value, Value> {
-        r.register(args, &app(args["device_id"].as_str().unwrap_or(""), Some(identity)), identity)
+        r.register(&server(), args, &app(args["device_id"].as_str().unwrap_or(""), Some(identity)), identity)
     }
 
     fn devices(r: &Relay) -> Vec<Device> {
@@ -3679,7 +3748,7 @@ mod tests {
         let with = |k: &str, v: Value| {
             let mut a = register_args();
             a[k] = v;
-            r.register(&a, &app("a1b2c3d4", Some(ALEX)), ALEX).unwrap_err()
+            r.register(&server(), &a, &app("a1b2c3d4", Some(ALEX)), ALEX).unwrap_err()
         };
         for (key, value) in [
             // Not on the allowlist, however well formed.
@@ -3708,7 +3777,7 @@ mod tests {
         // A client whose label names no device can't register one.
         for label in ["Alex's iPhone", "rex", "Alex's iPhone #A1B2C3D4", "a1b2c3d4"] {
             let bare = Requester { client_id: "client:9".into(), label: label.into(), identity: Some(ALEX.into()), tagged: false };
-            assert_eq!(r.register(&register_args(), &bare, ALEX).unwrap_err()["code"], "bad_request", "{label}");
+            assert_eq!(r.register(&server(), &register_args(), &bare, ALEX).unwrap_err()["code"], "bad_request", "{label}");
         }
         assert!(devices(&r).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
@@ -3830,10 +3899,10 @@ mod tests {
         // An old app's token alone removes nothing, and neither does an id nobody registered.
         let alex = app("a1b2c3d4", Some(ALEX));
         for args in [json!({"token": "ab".repeat(32)}), json!({}), json!({"device_id": "ffff0000"}), json!({"device_id": "A1B2C3D4"})] {
-            assert_eq!(r.unregister(&args, &alex, ALEX), Ok(json!({"removed": false})), "{args}");
+            assert_eq!(r.unregister(&server(), &args, &alex, ALEX), Ok(json!({"removed": false})), "{args}");
         }
         let other_client = Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()), tagged: false };
-        assert_eq!(r.unregister(&json!({"device_id": "a1b2c3d4", "token": "ab".repeat(32)}), &other_client, ALEX), Ok(json!({"removed": true})));
+        assert_eq!(r.unregister(&server(), &json!({"device_id": "a1b2c3d4", "token": "ab".repeat(32)}), &other_client, ALEX), Ok(json!({"removed": true})));
         assert!(devices(&r).is_empty());
 
         // Once it is gone the id is free again, for whoever registers first.
@@ -4153,7 +4222,7 @@ mod tests {
     }
 
     fn message(text: &str) -> PushMessage {
-        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: "s".into(), session_id: "session:1".into(), block_id: "block:1".into() });
+        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: "s".into(), at: String::new(), session_id: "session:1".into(), block_id: "block:1".into() });
         i.headline = Some("Deploy".into());
         i.text = Some(text.into());
         PushMessage::compose(&i, &BlockContext::default())
@@ -4161,7 +4230,7 @@ mod tests {
 
     /// One push of `m` to `devices` at time `t`, nobody at a desk, as `dispatch` sends it.
     async fn push_at(r: &Arc<Relay>, m: &PushMessage, devices: Vec<Device>, clients: &[ClientSnapshot], t: f64) {
-        let intent = PushIntent::new(m.category, BlockRef { server: m.server.clone(), session_id: m.session_id.clone(), block_id: m.block_id.clone() });
+        let intent = PushIntent::new(m.category, BlockRef { server: m.server.clone(), at: String::new(), session_id: m.session_id.clone(), block_id: m.block_id.clone() });
         r.deliver(&intent, m, devices, clients, &[], false, Moment { wall: t, mono: None }).await;
     }
 
@@ -4484,7 +4553,7 @@ mod tests {
         // The same phone again is still one, and a phone that left is gone from the count.
         register(&r, &register_args(), ALEX).unwrap();
         assert_eq!(status(&r, &alex).await["devices"], 2);
-        assert_eq!(r.unregister(&json!({"device_id": "ffff0000"}), &app("ffff0000", Some(SAM)), SAM), Ok(json!({"removed": true})));
+        assert_eq!(r.unregister(&server(), &json!({"device_id": "ffff0000"}), &app("ffff0000", Some(SAM)), SAM), Ok(json!({"removed": true})));
         assert_eq!(status(&r, &alex).await["devices"], 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4946,7 +5015,7 @@ mod tests {
 
     /// An agent's notification about a pane of the server named `server`.
     fn agent_event(server: &str) -> PushIntent {
-        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: server.into(), session_id: "session:1".into(), block_id: "block:1".into() });
+        let mut i = PushIntent::new(PushCategory::Notice, BlockRef { server: server.into(), at: String::new(), session_id: "session:1".into(), block_id: "block:1".into() });
         i.headline = Some("Deploy".into());
         i.text = Some("Hello".into());
         i
@@ -5110,11 +5179,11 @@ mod tests {
         assert_eq!(register(&r, &with(SECRET, Some(true)), ALEX).unwrap(), usual);
         assert!(paused(&r, "a1b2c3d4"));
         assert_eq!(devices(&r)[0].push_secret, SECRET);
-        assert_eq!(r.unregister(&json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Ok(json!({"removed": true})));
+        assert_eq!(r.unregister(&server(), &json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Ok(json!({"removed": true})));
         assert_eq!(register(&r, &with(SECRET, Some(true)), ALEX).unwrap(), usual);
         assert!(paused(&r, "a1b2c3d4"));
         // A registration after an unregister starts resumed, like a first one.
-        assert_eq!(r.unregister(&json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Ok(json!({"removed": true})));
+        assert_eq!(r.unregister(&server(), &json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Ok(json!({"removed": true})));
         assert_eq!(register(&r, &with(SECRET, None), ALEX).unwrap(), usual);
         assert!(!paused(&r, "a1b2c3d4"));
         // The value is on disk each time, and anything but a boolean is refused whole.
@@ -5242,10 +5311,10 @@ mod tests {
         let mut second = register_args();
         second["device_id"] = json!("ffff0000");
         second["push_secret"] = json!(NEW_SECRET);
-        assert_eq!(r.register(&second, &app("ffff0000", Some(ALEX)), ALEX), Err(not_saved.clone()));
+        assert_eq!(r.register(&server(), &second, &app("ffff0000", Some(ALEX)), ALEX), Err(not_saved.clone()));
         assert_eq!(devices(&r).len(), 1);
         // Taking the phone out.
-        assert_eq!(r.unregister(&json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Err(not_saved.clone()));
+        assert_eq!(r.unregister(&server(), &json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Err(not_saved.clone()));
         assert_eq!(devices(&r).len(), 1);
         assert_eq!(on_disk(), before);
 
@@ -5254,7 +5323,7 @@ mod tests {
         assert_eq!(set_paused(&r, &alex, true).await, Ok(json!({"paused": true, "registered": true})));
         assert!(paused(&r, "a1b2c3d4"));
         assert_ne!(on_disk(), before);
-        assert_eq!(r.unregister(&json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Ok(json!({"removed": true})));
+        assert_eq!(r.unregister(&server(), &json!({"device_id": "a1b2c3d4"}), &alex, ALEX), Ok(json!({"removed": true})));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -5272,8 +5341,8 @@ mod tests {
             args
         };
         register(&r, &register_args(), ALEX).unwrap();
-        assert_eq!(r.register(&phone("0000aaaa", &"B".repeat(43)), &app("0000aaaa", Some(ALEX)), ALEX).map(|v| v["devices"].clone()), Ok(json!(2)));
-        assert_eq!(r.register(&phone("ffff0000", NEW_SECRET), &sam, SAM).map(|v| v["devices"].clone()), Ok(json!(3)));
+        assert_eq!(r.register(&server(), &phone("0000aaaa", &"B".repeat(43)), &app("0000aaaa", Some(ALEX)), ALEX).map(|v| v["devices"].clone()), Ok(json!(2)));
+        assert_eq!(r.register(&server(), &phone("ffff0000", NEW_SECRET), &sam, SAM).map(|v| v["devices"].clone()), Ok(json!(3)));
         // Each sees the phones that are not theirs; someone with none sees all of them.
         for (who, others) in [(&alex, 1), (&sam, 2), (&app("00000000", Some("tailscale:1")), 3)] {
             let answer = status(&r, who).await;
@@ -5323,7 +5392,7 @@ mod tests {
     }
 
     fn desk_event(category: PushCategory, record: &str) -> PushIntent {
-        let mut i = PushIntent::new(category, BlockRef { server: DESK_SERVER.into(), session_id: "session:1".into(), block_id: "block:b1".into() });
+        let mut i = PushIntent::new(category, BlockRef { server: DESK_SERVER.into(), at: String::new(), session_id: "session:1".into(), block_id: "block:b1".into() });
         i.agent = Some("claude".into());
         i.text = Some("Which database?".into());
         if category != PushCategory::Notice {
@@ -5536,7 +5605,7 @@ mod tests {
     /// holds text: the payload stays within Apple's limit, and only the body gives way.
     #[test]
     fn the_largest_question_fits_the_limit_and_the_gateway_takes_it() {
-        let mut q = PushIntent::new(PushCategory::Blocked, BlockRef { server: format!("https://{}", "h".repeat(504)), session_id: format!("session:{}", "s".repeat(248)), block_id: format!("block:{}", "b".repeat(250)) });
+        let mut q = PushIntent::new(PushCategory::Blocked, BlockRef { server: format!("https://{}", "h".repeat(504)), at: String::new(), session_id: format!("session:{}", "s".repeat(248)), block_id: format!("block:{}", "b".repeat(250)) });
         q.state = Some("blocked".into());
         q.record_id = Some("r".repeat(128));
         q.agent = Some("🦖".repeat(200));
@@ -7280,7 +7349,7 @@ mod tests {
     /// The agent of `block:1` finished with this report. Returns once every phone was dealt with.
     async fn finished(r: &Arc<Relay>, done: Value) {
         let e = RelayEvent::Status(
-            BlockRef { server: DESK_SERVER.into(), session_id: "session:1".into(), block_id: "block:1".into() },
+            BlockRef { server: DESK_SERVER.into(), at: String::new(), session_id: "session:1".into(), block_id: "block:1".into() },
             StatusReport::from_event(&json!({"id": done["id"], "record": done})).unwrap(),
         );
         let decision = r.policy.lock().unwrap().decide(e, now());
@@ -9398,8 +9467,8 @@ mod tests {
             assert_eq!(r.store().get("a1b2c3d4").is_some_and(|d| d.allows(grants::ANSWERS)), reply.0.is_ok());
             reply.0.is_ok()
         };
-        let unregister = || r.unregister(&json!({"device_id": "a1b2c3d4"}), &alex, ALEX).unwrap();
-        let register = || r.register(&register_args(), &alex, ALEX).unwrap();
+        let unregister = || r.unregister(&server(), &json!({"device_id": "a1b2c3d4"}), &alex, ALEX).unwrap();
+        let register = || r.register(&server(), &register_args(), &alex, ALEX).unwrap();
         assert!(during(&|| r.store().allow("b1b2c3d4", None).map(drop).unwrap()).await, "another phone's");
         assert!(r.revoke_agents(&alex, ALEX).is_ok());
         assert!(!during(&|| drop(r.revoke_agents(&alex, ALEX).unwrap())).await);

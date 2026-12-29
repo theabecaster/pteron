@@ -34,7 +34,7 @@ struct ChoiceNotificationTests {
         var held: CheckedContinuation<Void, Never>?
         var holds = false
         /// Whether the iPhone shows the notification whole.
-        var room: Bool? = true
+        var room = true
         let rig: Base.Rig
 
         init(servers: [PushAction.Server] = Base.servers, locked: Bool = false, held: Base.HeldLimits? = nil) {
@@ -58,8 +58,8 @@ struct ChoiceNotificationTests {
 
     // MARK: Whether it was shown whole
 
-    static func room(_ text: UIContentSizeCategory = .large, _ width: CGFloat = 402, _ height: CGFloat = 874, watch: Bool? = false) -> NotificationRoom {
-        NotificationRoom(text: text, screen: CGSize(width: width, height: height), hasWatch: watch)
+    static func room(_ text: UIContentSizeCategory = .large, _ width: CGFloat = 402, _ height: CGFloat = 874) -> NotificationRoom {
+        NotificationRoom(text: text, screen: CGSize(width: width, height: height))
     }
 
     /// iOS cuts an opened notification without a word at the accessibility sizes, and on a screen smaller than
@@ -71,15 +71,13 @@ struct ChoiceNotificationTests {
         #expect(Self.room(.large, 375, 667).showsWhole == true && Self.room(.extraLarge, 375, 667).showsWhole == false && Self.room(.extraLarge, 375, 812).showsWhole == false)
         for text in [UIContentSizeCategory.accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge,
                      .accessibilityExtraExtraExtraLarge, .unspecified] {
-            #expect(Self.room(text).showsWhole == false && Self.room(text, watch: nil).showsWhole == false, "\(text.rawValue)")
+            #expect(Self.room(text).showsWhole == false, "\(text.rawValue)")
         }
         // Display Zoom on the smallest ones.
         #expect(Self.room(.large, 320, 693).showsWhole == false && Self.room(.large, 320, 568).showsWhole == false && Self.room(.large, 402, 600).showsWhole == false)
         // The folded Duo, the Duo open either way, and an iPad mini.
         #expect(Self.room(.large, 466, 678).showsWhole == true && Self.room(.extraLarge, 466, 678).showsWhole == false)
         for (width, height) in [(678.0, 951.0), (951, 678), (756, 1158)] { #expect(Self.room(.large, width, height).showsWhole == false) }
-        // A watch shows it too, and until it is known that there is none it isn't certain.
-        #expect(Self.room(watch: true).showsWhole == false && Self.room(watch: nil).showsWhole == nil)
     }
 
     /// Nothing is even asked, and a tap opens the sheet. Deny allows nothing, so it goes through.
@@ -96,51 +94,17 @@ struct ChoiceNotificationTests {
         #expect(d.left == 1 && d.rig.seen.removed == [["note-1"]])
     }
 
-    /// The size changes, or a watch becomes known, while Beacon is asked. What isn't known by then is refused.
+    /// The text size changes while Beacon is asked.
     @Test func theRoomIsLookedAtAgainBeforeTheAnswerLeaves() async throws {
-        for late in [false, nil] as [Bool?] {
-            let held = Base.HeldLimits(), w = World(held: held)
-            w.slow = true
-            w.room = true
-            let tap = Task { await w.rig.handle(Self.response()) }
-            try #require(await eventually { w.held != nil })
-            w.room = late
-            w.held?.resume()
-            await tap.value
-            await held.release()
-            #expect(w.left == 0 && w.rig.seen.removed.isEmpty && w.rig.seen.replaced.map(\.body) == [NotificationCopy.choiceNotSent])
-        }
-    }
-
-    /// A tap launched the app, and whether there is a watch is known a moment later. Until then nothing is asked.
-    @Test func allowWaitsUntilItIsKnownWhetherThereIsAWatch() async throws {
-        for (later, leaves) in [(true, true), (false, false)] {
-            let held = Base.HeldLimits(), w = World(held: held)
-            w.room = nil
-            let tap = Task { await w.rig.handle(Self.response()) }
-            try? await Task.sleep(for: .milliseconds(100))
-            #expect(w.asked.isEmpty && w.rig.seen.replaced.isEmpty)
-            // Told of something else: still not known.
-            w.rig.actions.roomChanged()
-            try? await Task.sleep(for: .milliseconds(50))
-            #expect(w.asked.isEmpty)
-            w.room = later
-            w.rig.actions.roomChanged()
-            await tap.value
-            await held.release()
-            #expect(w.asked.count == (leaves ? 1 : 0) && w.left == w.asked.count)
-            #expect(w.rig.seen.replaced.map(\.body) == (leaves ? [] : [NotificationCopy.choiceNotSent]))
-        }
-        // It never becomes known: that is no yes. Deny doesn't wait for it.
-        let held = Base.HeldLimits(), never = World(held: held), deny = World()
-        (never.room, deny.room) = (nil, nil)
-        let tap = Task { await never.rig.handle(Self.response()) }
-        try? await Task.sleep(for: .milliseconds(100))
-        await held.release()
+        let held = Base.HeldLimits(), w = World(held: held)
+        w.slow = true
+        let tap = Task { await w.rig.handle(Self.response()) }
+        try #require(await eventually { w.held != nil })
+        w.room = false
+        w.held?.resume()
         await tap.value
-        #expect(never.asked.isEmpty && never.left == 0 && never.rig.seen.removed.isEmpty && never.rig.seen.replaced.count == 1)
-        await deny.rig.handle(Self.response(PushAction.deny))
-        #expect(deny.left == 1)
+        await held.release()
+        #expect(w.left == 0 && w.rig.seen.removed.isEmpty && w.rig.seen.replaced.map(\.body) == [NotificationCopy.choiceNotSent])
     }
 
     /// The title came through the gateway as it is, and a later Beacon may send more.
@@ -173,41 +137,21 @@ struct ChoiceNotificationTests {
         #expect(some.count == all.count && some.symmetricDifference(all).allSatisfy { $0.identifier == "AGENT_CHOICE" })
     }
 
-    /// Allow Once isn't registered before it is known that there is no watch, and then at once. A launch in the
-    /// background keeps running until then: iOS would suspend it with the button gone.
-    @Test func allowOnceIsRegisteredAsSoonAsThereIsSurelyNoWatch() throws {
-        try #require(NotificationRoom.now(hasWatch: false).showsWhole == true, "a simulator that shows it whole")
-        for watch in [false, true] {
-            let link = GlanceBridgeTests.FakeLink(), suite = "choice-register-\(UUID().uuidString)"
-            let defaults = try #require(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let model = AppModel(prefs: Prefs(defaults: defaults), connect: false, bridge: GlanceBridge { link })
-            let delegate = AppDelegate()
-            var offered: [Bool] = []
-            delegate.register = { all in
-                offered.append(all.first { $0.identifier == PushAction.choice }?.actions.contains { $0.identifier == PushAction.allowOnce } == true)
-            }
-            AppDelegate.launching(with: model)
-            delegate.takeLaunchModel()
-            model.bridge.listen()
-            #expect(offered == [false] && delegate.watchTask?.running == true)
-            if watch { link.open() } else { link.openAlone() }
-            #expect(offered == (watch ? [false] : [false, true]) && delegate.watchTask == nil)
-            // One is paired later, and unpaired again.
-            link.isPaired = true
-            link.onEvent?(.watchChanged)
-            #expect(offered.last == false)
-            link.isPaired = false
-            link.onEvent?(.watchChanged)
-            #expect(offered == (watch ? [false, true] : [false, true, false, true]))
+    /// The order and the marks decide what a Double Tap on Apple Watch does: it runs the first action that isn't
+    /// destructive. That has to be Show, which only opens the app. Were Show marked as destructive it would be Deny, and
+    /// with Deny marked as well it would be Allow Once, so neither may ever be, with Allow Once offered or not.
+    @Test func aDoubleTapOnARequestIsShowAndNeverAnAnswer() throws {
+        for (allows, order) in [(true, ["SHOW", "DENY", "ALLOW_ONCE"]), (false, ["SHOW", "DENY"])] {
+            let actions = try #require(AppDelegate.notificationCategories(allows: allows).first { $0.identifier == "AGENT_CHOICE" }).actions
+            #expect(actions.map(\.identifier) == order)
+            for action in actions.prefix(2) { #expect(!action.options.contains(.destructive), "\(action.identifier)") }
         }
     }
 
-    /// Hazard 9. A Double Tap on the watch runs the first action that isn't destructive: that is Show.
+    /// Hazard 9.
     @Test func showIsFirstAndNothingLastingIsOffered() throws {
         let category = try #require(AppDelegate.notificationCategories().first { $0.identifier == "AGENT_CHOICE" })
         #expect(category.actions.map(\.identifier) == ["SHOW", "DENY", "ALLOW_ONCE"] && category.actions.map(\.title) == ["Show", "Deny", "Allow Once"])
-        #expect(category.actions.first { !$0.options.contains(.destructive) }?.identifier == "SHOW")
         #expect(category.actions.dropFirst().allSatisfy { $0.options == [.authenticationRequired] })
         for plain in ["AGENT_PICK", "QUESTION"] {
             let found = AppDelegate.notificationCategories().first { $0.identifier == plain }
@@ -405,7 +349,7 @@ struct ChoiceNotificationTests {
         for (state, waits) in [("blocked", true), ("working", false), ("done", false)] {
             let w = try await GlanceActionsTests.World(record: ["id": "", "app": "codex", "state": state])
             defer { w.fake.stop() }
-            let short = OneShotHelper(w.server.id, address: w.address, deviceID: "a1b2c3d4")
+            let short = OneShotHelper(w.server.id, control: RexControl(address: w.address, client: ServerConnection.client(deviceID: "a1b2c3d4")))
             #expect(await short.connect())
             #expect(await short.stillWaits(ask) == waits, "\(state)")
             #expect(w.methods == ["session.attach", GlanceActionsTests.status])
@@ -427,7 +371,7 @@ struct ChoiceNotificationTests {
             let w = try await GlanceActionsTests.World()
             defer { w.fake.stop() }
             w.fake.reply(GlanceActionsTests.status, reply)
-            let short = OneShotHelper(w.server.id, address: w.address, deviceID: "a1b2c3d4")
+            let short = OneShotHelper(w.server.id, control: RexControl(address: w.address, client: ServerConnection.client(deviceID: "a1b2c3d4")))
             #expect(await short.connect())
             #expect(await short.stillWaits(ask) == waits, "\(reply)")
             short.close()

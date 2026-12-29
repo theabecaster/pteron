@@ -15,6 +15,8 @@ protocol HelperChannel: AnyObject {
     /// The app's own Rex client id on that connection.
     func clientID(_ computer: UUID) -> String?
     func name(_ computer: UUID) -> String
+    /// It was added with SSH: its address there says nothing to the pushes that come from it.
+    func isOverSSH(_ computer: UUID) -> Bool
     /// The computer's clients (`client.list`). Nil when the call failed.
     func clients(_ computer: UUID) async -> [JSONObject]?
     /// One action of the helper that is the client `relay`.
@@ -1067,7 +1069,8 @@ final class PushReconciler {
         var args = PushRegistration.arguments(gateway: address, secret: secret, environment: phone.environment,
                                               deviceName: phone.deviceName(), deviceID: phone.deviceID,
                                               setup: setup, code: setups[id] == setupCode ? setupCode : nil,
-                                              presenceKey: own ? presenceKey() : nil)
+                                              presenceKey: own ? presenceKey() : nil,
+                                              knownAs: channel.isOverSSH(id) ? PushRoute.name(of: id.uuidString) : nil)
         args["paused"] = false
         // Every time: left out, a helper keeps what it was told before. One that doesn't know the
         // field ignores it, so only its status confirms it (`helperSays`).

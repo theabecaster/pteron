@@ -13,11 +13,8 @@ extension AppModel {
         var short: OneShotHelper?
         defer { short?.close() }
         if !(mayConnect && !inBackground && server.control.state == .connected) {
-            // No socket is opened to a computer that has stopped answering, or while the tunnel looks down.
-            guard !server.control.dormant, !reconnect.breakerOpen else { return .unreached }
-            let made = OneShotHelper(id, address: server.config.url, deviceID: push.deviceID)
-            short = made
-            guard await made.connect() else { return .unreached }
+            short = shortHelper(server)
+            guard let short, await short.connect() else { return .unreached }
         }
         let read = ChoiceRead(await push.choices(id, .ask(ask.id), over: short), for: .ask(ask.id))
         let end: ChoiceEnd
@@ -33,5 +30,12 @@ extension AppModel {
             if let short { return await short.stillWaits(ask) }
             return await ChoiceEnd.stillWaits(server.control, session: server.session(holding: ask.block) ?? ask.session, block: ask.block)
         }
+    }
+
+    /// Nil: no socket is opened to a computer that has stopped answering, or, for one on the tailnet, while the
+    /// tunnel looks down.
+    func shortHelper(_ server: ServerConnection) -> OneShotHelper? {
+        guard !server.control.dormant, !(reconnect.breakerOpen && server.control.sharesTailnet) else { return nil }
+        return OneShotHelper(server.id, control: makeControl(server.config, client: ServerConnection.client(deviceID: push.deviceID)))
     }
 }

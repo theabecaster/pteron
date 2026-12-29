@@ -190,6 +190,9 @@ final class HelperStandIn: HelperChannel {
     @MainActor
     final class Computer {
         var name: String
+        /// It was added with SSH, and what each registration told its helper to call it.
+        var isOverSSH = false
+        var knownAs: [String?] = []
         /// Counts connections. Nil while the computer cannot be reached.
         var serial: Int? = 1
         /// A helper is connected there.
@@ -325,6 +328,8 @@ final class HelperStandIn: HelperChannel {
 
     func name(_ computer: UUID) -> String { all[computer]?.name ?? "" }
 
+    func isOverSSH(_ computer: UUID) -> Bool { all[computer]?.isOverSSH == true }
+
     func clients(_ computer: UUID) async -> [JSONObject]? {
         guard let c = all[computer], c.serial != nil else { return nil }
         c.lists += 1
@@ -385,6 +390,7 @@ final class HelperStandIn: HelperChannel {
             // A registration without the key takes away one the helper held.
             c.presenceKey = args.str("presence_key")
             c.presenceKeys.append(c.presenceKey)
+            c.knownAs.append(args.str("known_as"))
             var reply: JSONObject = ["registered": true, "push_enabled": true]
             if c.registrationSaysVersion { reply["helper_version"] = c.version }
             return .success(reply)

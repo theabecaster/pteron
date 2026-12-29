@@ -11,7 +11,8 @@ struct RootRoute: Equatable, Sendable {
     var isTapped: Bool
 
     init?(category: String, userInfo: [AnyHashable: Any], isTapped: Bool) {
-        guard category == Self.category, let server = userInfo["server"] as? String, PushRoute.host(server) != nil else { return nil }
+        guard category == Self.category, let server = userInfo["server"] as? String,
+              PushRoute.isName(server) || PushRoute.host(server) != nil else { return nil }
         self.server = server
         self.isTapped = isTapped
     }
@@ -28,7 +29,7 @@ extension AppModel {
     func open(_ route: RootRoute, scene: String? = nil, timeout: Duration = .seconds(30)) async {
         let end = ContinuousClock.now + timeout, push = PushRoute(server: route.server, sessionID: "")
         while true {
-            let all = servers.filter { push.matches(serverURL: $0.config.url, hostName: $0.hostName) }
+            let all = servers.filter { push.matches(id: $0.id.uuidString, serverURL: $0.config.url, hostName: $0.hostName) }
             if let server = all.first(where: { root.pairings[$0.id] != nil }) ?? all.first {
                 startNow(server.id)
                 let came = ContinuousClock.now

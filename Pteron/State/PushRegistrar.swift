@@ -1249,6 +1249,7 @@ final class ServerHelpers: HelperChannel {
     func clientID(_ computer: UUID) -> String? { server(computer)?.control.clientID }
 
     func name(_ computer: UUID) -> String { server(computer)?.config.name ?? "" }
+    func isOverSSH(_ computer: UUID) -> Bool { server(computer)?.config.ssh != nil }
 
     func clients(_ computer: UUID) async -> [JSONObject]? {
         guard let s = server(computer), let list = try? await s.control.call("client.list") else { return nil }
@@ -1277,11 +1278,12 @@ final class ServerHelpers: HelperChannel {
 @MainActor
 final class OneShotHelper: HelperChannel {
     private let computer: UUID
-    private let control: RexControl
+    let control: RexControl
 
-    init(_ computer: UUID, address: String, deviceID: String) {
+    /// `control`: a connection made for this job, which isn't connected yet.
+    init(_ computer: UUID, control: RexControl) {
         self.computer = computer
-        control = RexControl(address: address, client: ServerConnection.client(deviceID: deviceID))
+        self.control = control
     }
 
     /// False when it couldn't connect.
@@ -1307,6 +1309,8 @@ final class OneShotHelper: HelperChannel {
     func connection(_ computer: UUID) -> Int? { control.state == .connected ? 1 : nil }
     func clientID(_ computer: UUID) -> String? { control.clientID }
     func name(_ computer: UUID) -> String { "" }
+    /// Asked only to sign the phone up, which this never does.
+    func isOverSSH(_ computer: UUID) -> Bool { false }
 
     func clients(_ computer: UUID) async -> [JSONObject]? { try? await control.call("client.list").arr("clients") }
 

@@ -253,6 +253,13 @@ fn message(action: &str, args: &Value) -> Option<(Vec<u8>, u8)> {
     fits.then_some((bytes, number))
 }
 
+/// Whether the phone can tell which computer the push `m` is from: by its own name for the server
+/// (`Device::known_as`), or by a Tailscale address. A server without one goes by its socket, which says
+/// nothing to a phone.
+fn finds(d: &Device, m: &PushMessage) -> bool {
+    d.known_as.contains_key(&m.at) || m.server.starts_with("https://")
+}
+
 impl Relay {
     /// `root_ask`, `root_answer` and `root_pair`: hands one message of the phone to the program
     /// that waits, and its answer back.
@@ -408,19 +415,25 @@ impl Relay {
         }
     }
 
-    /// The Rex server of this computer that a push names. The phone finds the computer by it, also one that it
-    /// reaches over SSH, so only a Tailscale address will do: without one a server goes by its socket,
-    /// which says nothing to a phone.
-    pub(super) fn root_server(&self) -> Option<String> {
-        self.servers.iter().filter(|s| s.is_here() && s.conn.is_connected()).find_map(|s| {
+    /// The push that tells the phone `d` of a command, from a Rex server of this computer that the phone can
+    /// find: one it has a name for, or else one with a Tailscale address.
+    pub(super) fn root_push(&self, d: &Device) -> Option<PushMessage> {
+        let pushes = self.servers.iter().filter(|s| s.is_here() && s.conn.is_connected()).filter_map(|s| {
             let st = s.st.lock().unwrap();
-            (st.ready && st.name.starts_with("https://")).then(|| st.name.clone())
-        })
+            Some(PushMessage::root(&st.name, &st.at())).filter(|m| st.ready && finds(d, m))
+        });
+        // `max_by_key` takes the last of equals.
+        pushes.rev().max_by_key(|m| d.known_as.contains_key(&m.at))
     }
 
     /// Whether a push of a root command may go to this phone, as it is registered now.
     pub(super) fn takes_root(&self, d: &Device) -> bool {
         !d.paused && d.push_version >= ROOTS && self.root.knows(&Phone::of(d))
+    }
+
+    /// The same for this very push, whose server the phone must still be able to find.
+    pub(super) fn takes_root_push(&self, d: &Device, m: &PushMessage) -> bool {
+        self.takes_root(d) && finds(d, m)
     }
 
     /// Tells the paired phone that a command waits, now or not at all, whether or not somebody is
@@ -432,13 +445,12 @@ impl Relay {
             info!("no push of a root command: no phone can be asked");
             return false;
         }
-        let Some(server) = self.root_server() else {
-            info!("no push of a root command: Rex is not connected, or has no Tailscale address");
-            return false;
-        };
-        let push = PushMessage::root(&server);
         let tell = async |d: Option<&Device>| {
             let Some(d) = d else { return false };
+            let Some(push) = self.root_push(d) else {
+                info!("no push of a root command to {}: Rex is not connected, or the phone could not tell which computer asks", d.who());
+                return false;
+            };
             let sent = self.send_now(d, &push).await;
             info!("push of a root command to {}: {}", d.who(), if sent { "sent" } else { "not sent" });
             sent

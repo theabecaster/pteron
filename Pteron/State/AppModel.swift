@@ -577,9 +577,9 @@ final class AppModel {
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
     /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
-    /// launch of the person's own keeps on disk. `lock`, `fonts`, `ssh`, `bridge`: a test's own.
+    /// launch of the person's own keeps on disk. `lock`, `fonts`, `ssh`: a test's own.
     init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
-         lock: AppLock? = nil, fonts: TerminalFonts? = nil, ssh: SSHAccess? = nil, bridge: GlanceBridge? = nil) {
+         lock: AppLock? = nil, fonts: TerminalFonts? = nil, ssh: SSHAccess? = nil) {
         self.prefs = prefs
         self.ssh = ssh ?? SSHAccess()
         self.fonts = fonts ?? TerminalFonts(prefs: prefs)
@@ -595,7 +595,7 @@ final class AppModel {
         // The App Group's container is looked up at the writer's first read or write, off the
         // main thread, not here on the launch path.
         // The session with the watch is made at the first written snapshot, not here.
-        let bridge = bridge ?? GlanceBridge { WCSessionLink() }
+        let bridge = GlanceBridge { WCSessionLink() }
         self.bridge = bridge
         var parts = GlanceWriter.Parts(reload: GlanceReload.all, wrote: bridge.wrote)
         #if DEBUG
@@ -1332,7 +1332,7 @@ final class AppModel {
         tidy.servers = { [weak self] in
             (self?.servers ?? []).map { s in
                 let known = s.agentsCurrent && s.control.state == .connected
-                return NotificationTidy.Server(url: s.config.url, hostName: s.hostName,
+                return NotificationTidy.Server(id: s.id.uuidString, url: s.config.url, hostName: s.hostName,
                                                waiting: known ? Set(s.agentKeys.filter { $0.state == "blocked" }.map(\.blockID)) : nil,
                                                drafts: self?.compose.unopened(server: s.id),
                                                panes: known ? Set(s.views.values.flatMap(\.windows).flatMap(\.allBlocks).map(\.id)) : nil)
@@ -1483,7 +1483,7 @@ final class AppModel {
     func open(_ route: PushRoute, scene: String? = nil, timeout: Double = 30) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }) {
+            if let s = source(of: route) {
                 let w = window(holding: route.blockID, tab: route.windowID, on: s, asked: windowList.window(scene: scene))
                 if w.openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
                     if let ask = route.ask, let block = route.blockID, let tab = w.openRequest {
@@ -1495,6 +1495,16 @@ final class AppModel {
             guard Date() < end else { return false }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
+    }
+
+    /// The computer a push came from. A Beacon from before 0.13.0 calls a server without Tailscale by the
+    /// path of its socket, which names no computer: then it is the one computer added with SSH that has the
+    /// push's session loaded, if there is just one. Only for a tap, which types nothing.
+    func source(of route: PushRoute) -> ServerConnection? {
+        if let s = servers.first(where: { route.matches(id: $0.id.uuidString, serverURL: $0.config.url, hostName: $0.hostName) }) { return s }
+        guard !PushRoute.isName(route.server), PushRoute.host(route.server) == nil else { return nil }
+        let holding = servers.filter { $0.config.ssh != nil && $0.views[route.sessionID] != nil }
+        return holding.count == 1 ? holding[0] : nil
     }
 
     // MARK: Links (controls)

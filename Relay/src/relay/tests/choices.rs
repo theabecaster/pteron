@@ -199,7 +199,7 @@ impl Desk {
 
     /// What a push of the agent `app` to `device` names.
     async fn offered(&self, device: &Device, app: &str) -> Option<crate::push::Ask> {
-        let block = BlockRef { server: self.r.servers[0].st.lock().unwrap().name.clone(), session_id: "session:1".into(), block_id: "block:1".into() };
+        let block = self.r.block_ref(&self.r.servers[0], "session:1", "block:1");
         let mut i = PushIntent::new(PushCategory::Blocked, block);
         (i.record_id, i.agent) = (Some(String::new()), Some(app.into()));
         let mut m = PushMessage::compose(&i, &BlockContext::default());
@@ -583,7 +583,7 @@ async fn a_push_loses_its_buttons_when_its_request_is_not_alone_any_more() {
     let add = |block: &str| choices.add(None, ask.choice.clone(), place(block), agents::choice::Tie::Working, 0, to.clone()).unwrap();
     let id = add("block:1");
     add("block:2");
-    let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, BlockRef { server: "desk".into(), session_id: "session:1".into(), block_id: "block:1".into() }), &BlockContext::default());
+    let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, BlockRef { server: "desk".into(), at: String::new(), session_id: "session:1".into(), block_id: "block:1".into() }), &BlockContext::default());
     m.ask = Some(crate::push::Ask { id: id.clone(), whole: ask.choice.notice("/h"), kind: ask.choice.kind(), needed: false });
     let went = async || {
         let from = sent(&seen);

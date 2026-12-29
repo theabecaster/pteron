@@ -132,7 +132,7 @@ the request is whole, exactly one decision has the role that was tapped, and, fo
 is one that belongs on the sheet (`Finding.sheetOnly`). Allow Once also needs a phone that showed the notification whole
 ([below](#what-a-notification-shows-whole)). Anything else sends nothing, also when Beacon can't be asked or
 the time runs out. Any new way to answer that doesn't show Beacon's own text has to go through the same check. In
-the background it uses one short connection of its own (`OneShotHelper`), which proves Beacon's pinned key anew, and none
+the background it uses one short connection of its own (`OneShotHelper`, over SSH where the computer was added so), which proves Beacon's pinned key anew, and none
 at all to a computer that has stopped answering ([architecture.md](architecture.md), Offline).
 
 What ended well removes the notification. Everything else puts it back without a sound, with the words of the table
@@ -169,16 +169,11 @@ notification says "Not sent. Open Pteron to see the request.", when
 - the screen is lower than 844 points and the text is larger than the standard size, or the screen is smaller than
   375 × 667 points, as with Display Zoom;
 - the screen is wider than 500 points: an iPad and the open Duo weren't measured;
-- a watch is paired, or the system hasn't said yet whether one is. iOS shows a notification with its buttons on the
-  watch too, and tells the app nothing about where one was tapped. How the watch shows the text wasn't measured;
 - the title, the subtitle or the body is over Beacon's limit. The first two came through the push gateway unchecked.
 
-It is asked before Beacon is, and again as the last thing before the answer leaves; what isn't known is a no each
-time. After a launch for the tap the first check waits up to 5 seconds for the word on the watch. Deny isn't held back.
-Where the check would refuse, the category is registered without Allow Once
-(`AppDelegate.notificationCategories(allows:)`), at launch and whenever the text size or the watch changes. So each
-launch registers it without Allow Once first, and with it as soon as the system says that there is no watch; a launch in
-the background keeps running until then. That is only to spare the person a button that does nothing: a suspended app
+It is asked before Beacon is, and again as the last thing before the answer leaves. Deny isn't held back. Where the
+check would refuse, the category is registered without Allow Once (`AppDelegate.notificationCategories(allows:)`), at
+launch and whenever the text size changes. That is only to spare the person a button that does nothing: a suspended app
 may hear late of a new text size, so the check at the tap is what counts. On the simulator the size was right from the
 first moment of the action, also in an app that was in the background when it changed or wasn't running.
 
@@ -198,8 +193,19 @@ for. The numbers are points: the most the opened notification shows, and what th
 On the 13 mini that leaves less than a line, so the app asks for 844 points there. On its side an iPhone shows the
 worst text whole too.
 
-Not measured: a real phone, its locked Lock Screen, a watch, an iPad, the open Duo, and Display Zoom, which the app
-sees only as a smaller screen.
+Not measured: a real phone, its locked Lock Screen, an iPad, the open Duo, and Display Zoom, which the app sees only
+as a smaller screen.
+
+**On a paired Apple Watch** iOS shows the notification with the same buttons, and tells the app nothing about where one
+was tapped. So the check above holds for a tap there too, though it looks only at the iPhone.
+
+- Measured on simulators of the SE 3 (40 mm) and the Ultra 4 (49 mm), at the standard and the largest text size, with
+  notifications the paired iPhone mirrored: the text was never cut. An end mark at the end of the text always
+  came before the buttons, which follow in the order Show, Deny, Allow Once.
+- Only documented by Apple, not tried: a Double Tap runs the first action that isn't destructive. That is Show, and a
+  test holds the order and that neither Show nor Deny is destructive.
+- Show on the watch opens Pteron's watch app, not the app on the iPhone.
+- Not measured: a real watch.
 
 One gap remains: a text size that is set for Pteron alone (Settings → Accessibility → Per-App Settings) is what the app
 reads, while iOS draws the notification in the system's own. With a larger system size than Pteron's, Allow Once can be
