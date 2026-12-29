@@ -25,6 +25,9 @@ enum PushAction {
     static func replyID(_ identifier: String) -> UUID? {
         identifier.hasPrefix("reply-") ? UUID(uuidString: String(identifier.dropFirst("reply-".count))) : nil
     }
+    /// Names the word that an action (`actionID`) wasn't sent. Not the push's identifier, which the agent's next
+    /// question has too: neither takes the other's place.
+    static func unsentIdentifier(_ action: String) -> String { "unsent-\(action)" }
     /// A notice that is its own and only copy.
     static let notice = "NOTICE"
 
@@ -180,7 +183,7 @@ enum PushAction {
 struct PushActionResponse: Equatable, Sendable {
     /// The action's identifier.
     var action: String
-    /// The notification's request identifier, which removes or replaces it.
+    /// The notification's request identifier, which removes it.
     var request: String
     /// When the notification was delivered.
     var delivered: Date
@@ -220,10 +223,10 @@ struct PushActionResponse: Equatable, Sendable {
 /// `WatchAction` the watch sends and hands it to `GlanceActions`, so the same guard decides:
 /// the status is read, and one write goes out only while the pane still shows that wait.
 ///
-/// - Typed: the delivered notification is removed.
+/// - Typed: the delivered notification is removed, if it is still the one that was tapped.
 /// - Not typed, for any reason, one of them that another action answered the same wait a
-///   moment ago: the notification is put back under the same identifier, so it is never
-///   lost: as a banner, since the person who just tapped takes it for sent otherwise, without a
+///   moment ago: the notification is put back under an identifier of its own, so it is never
+///   lost and takes no newer one's place: as a banner, since the person who just tapped takes it for sent otherwise, without a
 ///   sound and without actions, with the payload's fields, so a tap opens the pane. Its text says why.
 /// - The same tap delivered again: nothing, the first one decides.
 ///
@@ -238,6 +241,8 @@ final class NotificationActions {
     @MainActor
     struct Center {
         var remove: @MainActor ([String]) -> Void
+        /// What is in the list now.
+        var delivered: @MainActor () async -> [Delivered]
         /// Puts the notification back, and returns once Notification Center has it.
         var replace: @MainActor (Replacement) async -> Void
         /// The same, handed over and not waited for: for the moment the system's time ends.
@@ -250,6 +255,13 @@ final class NotificationActions {
             remove: {
                 UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: $0)
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0)
+            },
+            delivered: {
+                await withCheckedContinuation { (c: CheckedContinuation<[Delivered], Never>) in
+                    UNUserNotificationCenter.current().getDeliveredNotifications { list in
+                        c.resume(returning: list.map { Delivered(identifier: $0.request.identifier, at: $0.date) })
+                    }
+                }
             },
             replace: { replacement in
                 let request = UNNotificationRequest(identifier: replacement.identifier, content: replacement.content, trigger: nil)
@@ -265,6 +277,12 @@ final class NotificationActions {
                 do { try await UNUserNotificationCenter.current().add(request) } catch { return false }
                 return true
             })
+    }
+
+    /// A notification in the list. Its identifier may be a later push's too, and the time tells them apart.
+    struct Delivered: Equatable, Sendable {
+        var identifier: String
+        var at: Date
     }
 
     /// The notification that takes the place of one whose action typed nothing.
@@ -410,7 +428,7 @@ final class NotificationActions {
         if response.action == PushAction.reply { return await reply(response, handled: handled) }
         if let role = PushAction.role(response.action) { return await choose(role, response, handled: handled) }
         guard let kind = PushAction.kind(response.action) else { return handled() }
-        func replacement(_ words: String) -> Replacement { word(words, on: response, as: response.request) }
+        func replacement(_ words: String) -> Replacement { word(words, on: response, as: Self.unsent(response)) }
         let job = Job(handled)
         let expiry = Expiry()
         // The app may be in the background, or launched there for this. When that time runs
@@ -431,7 +449,7 @@ final class NotificationActions {
         case .leave:
             break
         case .remove:
-            center.remove([response.request])
+            await removeAnswered(response)
         case .replace(let words):
             await put(replacement(words))
         }
@@ -447,6 +465,20 @@ final class NotificationActions {
         }
         return Replacement(identifier: identifier, title: response.title, subtitle: response.subtitle,
                            body: words, thread: response.thread, info: response.info, category: category)
+    }
+
+    private static func unsent(_ response: PushActionResponse) -> String {
+        PushAction.unsentIdentifier(PushAction.actionID(request: response.request, delivered: response.delivered, action: response.action))
+    }
+
+    /// Removes the notification that was answered, but not a newer one that has its identifier by now: that is
+    /// the agent's next question.
+    private func removeAnswered(_ response: PushActionResponse) async {
+        let delivered = center.delivered
+        let there = await within(parts.centerLimit) { await delivered() } ?? []
+        // Compared as `actionID` does, to the millisecond.
+        func name(_ request: String, _ at: Date) -> String { PushAction.actionID(request: request, delivered: at, action: response.action) }
+        if there.contains(where: { name($0.identifier, $0.at) == name(response.request, response.delivered) }) { center.remove([response.request]) }
     }
 
     /// Puts a notification into the list, and waits for that, `centerLimit` at most.
@@ -469,7 +501,7 @@ final class NotificationActions {
         func told(_ end: ChoiceEnd?) -> Replacement? {
             let (outcome, isOpen) = PushAction.outcome(cut ? .onlyInPane : end ?? (left ? .unsure : .unreached))
             guard case .replace(let words) = outcome else { return nil }
-            var word = word(words, on: response, as: response.request)
+            var word = word(words, on: response, as: Self.unsent(response))
             if !isOpen { word.info["ask"] = nil }
             return word
         }
@@ -512,7 +544,7 @@ final class NotificationActions {
         }
         over = true
         guard job.settle() else { return }
-        if let word = told(answer) { await put(word) } else { center.remove([response.request]) }
+        if let word = told(answer) { await put(word) } else { await removeAnswered(response) }
     }
 
     /// Reply, from its text to what the person is told: nothing when it was sent, else one quiet

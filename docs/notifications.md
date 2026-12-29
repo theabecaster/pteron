@@ -1014,8 +1014,10 @@ is no setting, prompt, sound or haptic for them.
   | not typed: the agent no longer waits, or waits for something else | put back: "The question changed. Open Pteron to see it." |
   | not typed, or not known to be: the computer couldn't be reached or didn't answer in time, the server is not in the app or is there twice, the app's model didn't come in time, or the system's time ran out | put back: "Couldn't send. Open Pteron." |
 
-  "Put back" is a local notification under the same request identifier, so it takes the place of
-  the one iOS cleared for the action and the question is never lost. It shows as a banner,
+  "Put back" is a local notification with an identifier of its own (`PushAction.unsentIdentifier`), since iOS
+  cleared the one that was tapped: the question is never lost, and the agent's next one, whose push has the first one's
+  identifier again, is neither replaced nor hidden by it. For the same reason a notification is removed only while the
+  one in the list is still the one that was tapped, by the time it was delivered. The word shows as a banner,
   also in front (`PushPresentation`), because the person who just tapped takes it for sent otherwise. It is
   `active`, so a Focus holds it back, and has no sound and no actions (category `AGENT_BLOCKED`), and keeps the title, the subtitle, the thread and the
   payload's fields, so a tap opens the pane and the tidier removes it like any question. This and the word about

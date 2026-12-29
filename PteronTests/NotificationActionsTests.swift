@@ -16,6 +16,10 @@ import UserNotifications
     static let address = "https://studio.example.ts.net"
     static let servers = [PushAction.Server(id: serverID, url: address, hostName: nil)]
     static let delivered = Date(timeIntervalSince1970: 1_800_000_000)
+    /// The identifier of the word that an action wasn't sent.
+    static func unsent(_ kind: WatchAction.Kind = .enter, delivered: Date = delivered) -> String {
+        "unsent-" + PushAction.actionID(request: "1a-e40c292c", delivered: delivered, action: PushAction.identifier(kind))
+    }
     static let changed = "The question changed. Open \(Brand.appName) to see it."
     static let failed = "The connection to the computer dropped. Open \(Brand.appName) to check."
     static let answered = "Already answered a moment ago. Open \(Brand.appName) if it's still waiting."
@@ -37,6 +41,8 @@ import UserNotifications
     final class Seen {
         var log: [String] = []
         var removed: [[String]] = []
+        /// What is in the list: the notifications these tests answer.
+        var delivered = ["1a-e40c292c", "note-1"].map { NotificationActions.Delivered(identifier: $0, at: NotificationActionsTests.delivered) }
         var replaced: [NotificationActions.Replacement] = []
         /// Put back without being waited for, in the moment the system's time ran out.
         var posted: [NotificationActions.Replacement] = []
@@ -155,6 +161,7 @@ import UserNotifications
                     seen.log.append("remove")
                     seen.removed.append(ids)
                 },
+                delivered: { [seen] in seen.delivered },
                 replace: { [seen] replacement in
                     seen.log.append("replace")
                     seen.replaced.append(replacement)
@@ -407,8 +414,9 @@ import UserNotifications
 
     private func expectReplaced(_ rig: Rig, with words: String, _ comment: Comment? = nil) {
         #expect(rig.seen.removed.isEmpty, comment)
-        #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: "1a-e40c292c", title: "Claude · api", subtitle: "work",
+        #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: rig.seen.replaced.first?.identifier ?? "", title: "Claude · api", subtitle: "work",
                                                                       body: words, thread: Self.address, info: Self.info)], comment)
+        #expect(rig.seen.replaced.first?.identifier.hasPrefix("unsent-1a-e40c292c|") == true, comment)
         #expect(rig.seen.log.first == "begin" && rig.seen.log.suffix(2) == ["replace", "end"], comment)
     }
 
@@ -450,7 +458,7 @@ import UserNotifications
         await rig.actions.handle(Self.response(info: info))
         #expect(rig.channel?.calls == ["status", "close"] && rig.channel?.written.isEmpty == true)
         #expect(rig.seen.removed.isEmpty && rig.seen.replaced.map(\.body) == [Self.changed])
-        #expect(rig.seen.replaced.first?.identifier == "1a-e40c292c")
+        #expect(rig.seen.replaced.first?.identifier == Self.unsent())
         // The same words under another record id.
         var other = Self.info
         other["record"] = "claude-2"
@@ -711,7 +719,7 @@ import UserNotifications
         let rig = Rig()
         rig.channel?.records = [:]
         let stuck = NotificationActions(
-            center: .init(remove: { _ in }, replace: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }, post: { _ in }, schedule: { _, _ in true }),
+            center: .init(remove: { _ in }, delivered: { [] }, replace: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }, post: { _ in }, schedule: { _, _ in true }),
             parts: .init(sleep: { _ in try? await Task.sleep(nanoseconds: 50_000_000) }),
             background: { [seen = rig.seen] _ in
                 seen.log.append("begin")
@@ -737,7 +745,7 @@ import UserNotifications
         let expire = try #require(rig.seen.expire)
         expire()
         // Nothing was awaited since `expire()`: this is the state when the task ends.
-        #expect(rig.seen.posted == [NotificationActions.Replacement(identifier: "1a-e40c292c", title: "Claude · api", subtitle: "work",
+        #expect(rig.seen.posted == [NotificationActions.Replacement(identifier: Self.unsent(), title: "Claude · api", subtitle: "work",
                                                                     body: Self.failed, thread: Self.address, info: Self.info)])
         #expect(rig.seen.handled == 1)
         #expect(rig.seen.log == ["begin", "channel \(Self.serverID)", "post", "handled"])
@@ -762,7 +770,7 @@ import UserNotifications
         parts.sleep = { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }
         let seen = Seen()
         let actions = NotificationActions(
-            center: .init(remove: { _ in seen.log.append("remove") }, replace: { seen.replaced.append($0) }, post: { seen.posted.append($0) },
+            center: .init(remove: { _ in seen.log.append("remove") }, delivered: { [] }, replace: { seen.replaced.append($0) }, post: { seen.posted.append($0) },
                           schedule: { _, _ in true }),
             parts: parts,
             background: { expired in
@@ -804,7 +812,7 @@ import UserNotifications
         // there is no second replacement.
         let seen = Seen()
         let slow = NotificationActions(
-            center: .init(remove: { _ in }, replace: { replacement in
+            center: .init(remove: { _ in }, delivered: { [] }, replace: { replacement in
                 seen.replaced.append(replacement)
                 await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
             }, post: { seen.posted.append($0) },
@@ -852,7 +860,7 @@ import UserNotifications
         // Never removed for this: the agent may have asked the very same question again.
         // Put back in place, quiet, saying it was answered, and a tap opens the pane.
         #expect(rig.seen.removed.isEmpty && rig.seen.posted.isEmpty && rig.seen.handled == 1)
-        #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: "1a-e40c292c", title: "Claude · api", subtitle: "work",
+        #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: Self.unsent(), title: "Claude · api", subtitle: "work",
                                                                       body: Self.answered, thread: Self.address, info: Self.info)])
         let content = rig.seen.replaced[0].content
         #expect(content.interruptionLevel == .active && content.sound == nil)
@@ -890,7 +898,36 @@ import UserNotifications
         #expect(rig.channel?.written == ["\r"])
         #expect(rig.seen.removed == [["1a-e40c292c"]])
         #expect(rig.seen.replaced.map(\.body) == [Self.answered])
-        #expect(rig.seen.replaced.first?.identifier == "1a-e40c292c")
+        #expect(rig.seen.replaced.first?.identifier == Self.unsent(delivered: Self.delivered.addingTimeInterval(5)))
+    }
+
+    /// The agent asks its next question (B) in the same pane, with the same identifier, before the end of the
+    /// answer to the first (A) is known. A's end, good or not, leaves B in the list.
+    @Test func whatBecomesOfAnAnsweredNotificationLeavesANewerOneAlone() async {
+        let later = NotificationActions.Delivered(identifier: "1a-e40c292c", at: Self.delivered.addingTimeInterval(3))
+        for sent in [true, false] {
+            let rig = Rig()
+            if !sent { rig.channel?.records = nil }
+            rig.seen.delivered = [later]
+            await rig.handle(Self.response())
+            #expect(rig.channel?.written == (sent ? ["\r"] : []) && rig.seen.handled == 1)
+            #expect(rig.seen.removed.isEmpty && rig.seen.posted.isEmpty)
+            #expect(rig.seen.replaced.map(\.identifier) == (sent ? [] : [Self.unsent()]) && Self.unsent() != later.identifier)
+        }
+        // The other order: B comes after A's end, and neither its push nor its own answer touches A's word.
+        let rig = Rig()
+        rig.channel?.records = nil
+        await rig.handle(Self.response())
+        rig.channel?.records = ["claude": ProgramStatus(GlanceActionsTests.waiting)]
+        rig.seen.delivered = [later]
+        rig.clock.advance(60)
+        await rig.handle(Self.response(delivered: later.at))
+        #expect(rig.seen.replaced.map(\.identifier) == [Self.unsent()] && rig.seen.removed == [[later.identifier]])
+        // Nothing is in the list any more: iOS cleared it for the action.
+        let cleared = Rig()
+        cleared.seen.delivered = []
+        await cleared.handle(Self.response())
+        #expect(cleared.seen.removed.isEmpty && cleared.seen.replaced.isEmpty && cleared.seen.handled == 1)
     }
 
     /// A push that names its report answers that one only; a push from a Beacon that names
@@ -935,7 +972,7 @@ import UserNotifications
     // MARK: The notification that comes back
 
     /// Hazard 10. Whatever went wrong, the person hears nothing and sees it once: one notification
-    /// under the identifier of the one acted on, a banner with no sound, no badge and no
+    /// under an identifier of its own, a banner with no sound, no badge and no
     /// actions, and nothing else is posted or removed.
     @Test func aRefusedOrFailedActionReplacesInPlaceWithoutASound() async {
         let refused = Rig()
@@ -948,7 +985,7 @@ import UserNotifications
             #expect(rig.seen.replaced.count == 1 && rig.seen.removed.isEmpty)
             #expect(rig.seen.log.filter { $0 == "replace" }.count == 1)
             let replacement = rig.seen.replaced[0]
-            #expect(replacement.identifier == Self.response().request)
+            #expect(replacement.identifier == Self.unsent())
             let content = replacement.content
             #expect(content.interruptionLevel == .active)
             #expect(content.sound == nil && content.badge == nil)
