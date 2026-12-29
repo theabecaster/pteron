@@ -415,9 +415,10 @@ final class GhosttyRenderer: @unchecked Sendable {
         return true
     }
 
-    /// Test hook: builds and encodes the current state into `target` like `renderOffscreen`, but
-    /// leaves the commit to the caller, who stands in for a GPU that has not run the frame yet.
-    /// Call `offscreenCommitted()` after committing.
+    /// Builds and encodes the current state into `target` like `renderOffscreen`, but leaves the
+    /// commit to the caller: `SnapshotPicture`, which may have to leave it out, and tests, which
+    /// stand in for a GPU that has not run the frame yet. Call `offscreenCommitted()` after
+    /// committing, before another frame.
     func encodeOffscreen(into target: MTLTexture, now: CFTimeInterval = CACurrentMediaTime()) -> MTLCommandBuffer? {
         guard let metal = GhosttyMetal.shared else { return nil }
         markRedraw()
