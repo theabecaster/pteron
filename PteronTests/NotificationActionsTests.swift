@@ -17,9 +17,7 @@ import UserNotifications
     static let servers = [PushAction.Server(id: serverID, url: address, hostName: nil)]
     static let delivered = Date(timeIntervalSince1970: 1_800_000_000)
     /// The identifier of the word that an action wasn't sent.
-    static func unsent(_ kind: WatchAction.Kind = .enter, delivered: Date = delivered) -> String {
-        "unsent-" + PushAction.actionID(request: "1a-e40c292c", delivered: delivered, action: PushAction.identifier(kind))
-    }
+    static let unsent = "unsent-1a-e40c292c"
     static let changed = "The question changed. Open \(Brand.appName) to see it."
     static let failed = "The connection to the computer dropped. Open \(Brand.appName) to check."
     static let answered = "Already answered a moment ago. Open \(Brand.appName) if it's still waiting."
@@ -416,7 +414,7 @@ import UserNotifications
         #expect(rig.seen.removed.isEmpty, comment)
         #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: rig.seen.replaced.first?.identifier ?? "", title: "Claude · api", subtitle: "work",
                                                                       body: words, thread: Self.address, info: Self.info)], comment)
-        #expect(rig.seen.replaced.first?.identifier.hasPrefix("unsent-1a-e40c292c|") == true, comment)
+        #expect(rig.seen.replaced.first?.identifier == Self.unsent, comment)
         #expect(rig.seen.log.first == "begin" && rig.seen.log.suffix(2) == ["replace", "end"], comment)
     }
 
@@ -458,7 +456,7 @@ import UserNotifications
         await rig.actions.handle(Self.response(info: info))
         #expect(rig.channel?.calls == ["status", "close"] && rig.channel?.written.isEmpty == true)
         #expect(rig.seen.removed.isEmpty && rig.seen.replaced.map(\.body) == [Self.changed])
-        #expect(rig.seen.replaced.first?.identifier == Self.unsent())
+        #expect(rig.seen.replaced.first?.identifier == Self.unsent)
         // The same words under another record id.
         var other = Self.info
         other["record"] = "claude-2"
@@ -745,7 +743,7 @@ import UserNotifications
         let expire = try #require(rig.seen.expire)
         expire()
         // Nothing was awaited since `expire()`: this is the state when the task ends.
-        #expect(rig.seen.posted == [NotificationActions.Replacement(identifier: Self.unsent(), title: "Claude · api", subtitle: "work",
+        #expect(rig.seen.posted == [NotificationActions.Replacement(identifier: Self.unsent, title: "Claude · api", subtitle: "work",
                                                                     body: Self.failed, thread: Self.address, info: Self.info)])
         #expect(rig.seen.handled == 1)
         #expect(rig.seen.log == ["begin", "channel \(Self.serverID)", "post", "handled"])
@@ -860,7 +858,7 @@ import UserNotifications
         // Never removed for this: the agent may have asked the very same question again.
         // Put back in place, quiet, saying it was answered, and a tap opens the pane.
         #expect(rig.seen.removed.isEmpty && rig.seen.posted.isEmpty && rig.seen.handled == 1)
-        #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: Self.unsent(), title: "Claude · api", subtitle: "work",
+        #expect(rig.seen.replaced == [NotificationActions.Replacement(identifier: Self.unsent, title: "Claude · api", subtitle: "work",
                                                                       body: Self.answered, thread: Self.address, info: Self.info)])
         let content = rig.seen.replaced[0].content
         #expect(content.interruptionLevel == .active && content.sound == nil)
@@ -898,7 +896,7 @@ import UserNotifications
         #expect(rig.channel?.written == ["\r"])
         #expect(rig.seen.removed == [["1a-e40c292c"]])
         #expect(rig.seen.replaced.map(\.body) == [Self.answered])
-        #expect(rig.seen.replaced.first?.identifier == Self.unsent(delivered: Self.delivered.addingTimeInterval(5)))
+        #expect(rig.seen.replaced.first?.identifier == Self.unsent)
     }
 
     /// The agent asks its next question (B) in the same pane, with the same identifier, before the end of the
@@ -912,7 +910,7 @@ import UserNotifications
             await rig.handle(Self.response())
             #expect(rig.channel?.written == (sent ? ["\r"] : []) && rig.seen.handled == 1)
             #expect(rig.seen.removed.isEmpty && rig.seen.posted.isEmpty)
-            #expect(rig.seen.replaced.map(\.identifier) == (sent ? [] : [Self.unsent()]) && Self.unsent() != later.identifier)
+            #expect(rig.seen.replaced.map(\.identifier) == (sent ? [] : [Self.unsent]) && Self.unsent != later.identifier)
         }
         // The other order: B comes after A's end, and neither its push nor its own answer touches A's word.
         let rig = Rig()
@@ -922,7 +920,12 @@ import UserNotifications
         rig.seen.delivered = [later]
         rig.clock.advance(60)
         await rig.handle(Self.response(delivered: later.at))
-        #expect(rig.seen.replaced.map(\.identifier) == [Self.unsent()] && rig.seen.removed == [[later.identifier]])
+        #expect(rig.seen.replaced.map(\.identifier) == [Self.unsent] && rig.seen.removed == [[later.identifier]])
+        // B's own word, when that isn't sent either, takes the place of A's: they don't pile up.
+        rig.channel?.records = nil
+        rig.clock.advance(60)
+        await rig.handle(Self.response(delivered: later.at.addingTimeInterval(60)))
+        #expect(rig.seen.replaced.map(\.identifier) == [Self.unsent, Self.unsent])
         // Nothing is in the list any more: iOS cleared it for the action.
         let cleared = Rig()
         cleared.seen.delivered = []
@@ -985,7 +988,7 @@ import UserNotifications
             #expect(rig.seen.replaced.count == 1 && rig.seen.removed.isEmpty)
             #expect(rig.seen.log.filter { $0 == "replace" }.count == 1)
             let replacement = rig.seen.replaced[0]
-            #expect(replacement.identifier == Self.unsent())
+            #expect(replacement.identifier == Self.unsent)
             let content = replacement.content
             #expect(content.interruptionLevel == .active)
             #expect(content.sound == nil && content.badge == nil)

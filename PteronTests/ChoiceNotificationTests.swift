@@ -219,7 +219,7 @@ struct ChoiceNotificationTests {
             await w.rig.handle(Self.response())
             #expect(w.rig.seen.removed.isEmpty && w.rig.seen.replaced.map(\.body) == [words], "\(end)")
             let back = w.rig.seen.replaced.first
-            #expect(back?.identifier.hasPrefix("unsent-note-1|") == true && (back?.info["ask"] != nil) == isOpen, "\(end)")
+            #expect(back?.identifier == "unsent-note-1" && (back?.info["ask"] != nil) == isOpen, "\(end)")
             // A tap still finds the pane, and never a button.
             #expect(back?.info["block_id"] == "block:1a")
         }

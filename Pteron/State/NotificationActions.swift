@@ -25,9 +25,9 @@ enum PushAction {
     static func replyID(_ identifier: String) -> UUID? {
         identifier.hasPrefix("reply-") ? UUID(uuidString: String(identifier.dropFirst("reply-".count))) : nil
     }
-    /// Names the word that an action (`actionID`) wasn't sent. Not the push's identifier, which the agent's next
-    /// question has too: neither takes the other's place.
-    static func unsentIdentifier(_ action: String) -> String { "unsent-\(action)" }
+    /// Names the word that an action on the notification `request` wasn't sent. Not the push's identifier, which the
+    /// agent's next question has too: neither takes the other's place. A later such word takes the earlier one's.
+    static func unsentIdentifier(_ request: String) -> String { "unsent-\(request)" }
     /// A notice that is its own and only copy.
     static let notice = "NOTICE"
 
@@ -468,7 +468,7 @@ final class NotificationActions {
     }
 
     private static func unsent(_ response: PushActionResponse) -> String {
-        PushAction.unsentIdentifier(PushAction.actionID(request: response.request, delivered: response.delivered, action: response.action))
+        PushAction.unsentIdentifier(response.request)
     }
 
     /// Removes the notification that was answered, but not a newer one that has its identifier by now: that is
