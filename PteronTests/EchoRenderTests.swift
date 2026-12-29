@@ -13,7 +13,8 @@ final class EchoPane {
     private(set) var seq = 0
     let cols: Int
     let rows: Int
-    private let place: EchoPlace
+    /// Where the keys are typed.
+    var place: EchoPlace
 
     /// `before` is output ahead of the prompt (history to scroll into).
     init(cols: Int = 20, rows: Int = 4, level: EchoLevel? = .slow, before: String = "", screen: String = EchoPane.prompt, place: EchoPlace = .prompt) {
