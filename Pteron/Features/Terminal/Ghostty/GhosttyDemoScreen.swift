@@ -98,8 +98,8 @@ final class GhosttyDemoView: UIView {
         let terminal = terminal
         let core = terminal.core
         // The capture goes on after the snapshot: that part is parsed right after the restore.
-        let restoring = terminal.restoreSnapshot(bytes, trailing: { GhosttyDemo.stripRexMessages($0) }, failed: {
-            terminal.feed(text: "ghosttyDemo: snapshot did not decode\r\n")
+        let restoring = terminal.restoreSnapshot(bytes, trailing: { GhosttyDemo.stripRexMessages($0) }, done: { ok in
+            if !ok { terminal.feed(text: "ghosttyDemo: snapshot did not decode\r\n") }
         })
         if !restoring { core.feed(GhosttyDemo.stripRexMessages(bytes[...])) }
         GhosttySelectionDemo.applyIfRequested(to: terminal)

@@ -303,7 +303,7 @@ public protocol TerminalSink: AnyObject {
     /// Return false from any part if the snapshot can't be restored. The sink then gets no more
     /// parts of it; once the snapshot's bytes have gone by, the stream sends `streamReset`,
     /// `streamResized` and `streamSnapshot` (from `terminal.format`) instead, as it does after
-    /// `end(complete: false)`. If a restore fails after `end`, call `snapshotRestoreFailed()`.
+    /// `end(complete: false)`. If a restore fails after `end`, call `snapshotRestoreFailed(of:)`.
     ///
     /// The bytes are borrowed views of the received chunks. The filter copies nothing, and the
     /// sink makes the one copy a restore needs: into the buffer its decoder reads, which has to
@@ -348,9 +348,9 @@ public extension TerminalSink {
 ///   the snapshot's `end`. Until `begin` the sink keeps showing what it had.
 /// - On a resume (RESUME): `streamStatus(.reconnecting)`, `streamStatus(.live)`, then
 ///   the stream goes on from the first byte not yet received, which may be in the middle of the
-///   snapshot. No reset and no new snapshot.
+///   snapshot (the fence then stays up until its end). No reset and no new snapshot.
 /// - If the Ghostty snapshot can't be used (the sink returns false for a part, the snapshot ends
-///   with `end(complete: false)` or never begins, or `snapshotRestoreFailed()` is called): the
+///   with `end(complete: false)` or never begins, or `snapshotRestoreFailed(of:)` is called): the
 ///   data stream stays open. Once the snapshot's bytes have gone by, the stream's output is
 ///   dropped while `terminal.size` and `terminal.format` are read, then come `streamReset`,
 ///   `streamResized`, `streamSnapshot`, and output again. Messages (`streamResized` and the
@@ -478,10 +478,10 @@ public final class TerminalStream {
     private var failedStarts = 0
     /// True while a resync reads the screen; stream output is dropped meanwhile.
     private var resyncing = false
-    /// The stream was parked or dropped while a resync read the screen: the output dropped for it
-    /// is in no screen the sink has, so a RESUME reads the screen again. A fresh start draws it
-    /// anyway.
-    private var readWasCut = false
+    /// A RESUME owes the sink a screen read: the stream was parked or dropped while a resync
+    /// read the screen, so the output dropped for it is in no screen the sink has, or a restore
+    /// failed with no live stream to read beside. A fresh start draws the screen anyway.
+    private var owesScreenRead = false
     private var resyncSeq = 0
     /// True between `pauseReading()` and `resumeReading()`.
     public private(set) var readingPaused = false
@@ -498,6 +498,10 @@ public final class TerminalStream {
     /// unused (the old path takes over at the first Rex message, which follows the snapshot).
     private enum SnapshotState { case none, awaiting, restoring, refused }
     private var snapshotState = SnapshotState.none
+    /// Which stream's snapshot a restore's result belongs to. A RESUME goes on with the same one.
+    public private(set) var snapshotSerial = 0
+    /// The snapshot that has ended and that the sink may still be decoding. It outlives a park.
+    private var decoding: Int?
 
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
@@ -572,7 +576,7 @@ public final class TerminalStream {
     /// dropped queue, a write that failed, a stream that is stopped or parked. Whoever mirrors the
     /// program's line (the keyboard's shadow document) can't count on what it sent so far.
     public var onInputDropped: (@MainActor () -> Void)?
-    /// True once the sink has been given a screen (a snapshot or a screen read).
+    /// True once the sink has a screen: a snapshot it has restored, or a screen read.
     private var hasScreen = false
 
     /// `echoGate` is the server's predicted-echo gate: the stream gives it a sample per answered
@@ -807,6 +811,7 @@ public final class TerminalStream {
         live = false
         waitingForControl = false
         token = nil
+        snapshotSerial += 1
         failedStarts = 0
         attachRetries = 0
         dropInput()
@@ -865,6 +870,9 @@ public final class TerminalStream {
         stopped = false
         control.streamStarted(self)
         fence.raise(exact: hasScreen)
+        // A snapshot that ended before the park is still to replace the screen on show, and the
+        // stream will not say so again: keys go only if it brings the same screen.
+        if decoding == snapshotSerial { fence.changed() }
         let myGen = gen
         Task {
             guard myGen == self.gen, !self.stopped else { return }
@@ -901,6 +909,7 @@ public final class TerminalStream {
         waitingForControl = false
         // The old stream is over: a status 1000 close ends it on the server.
         token = nil
+        snapshotSerial += 1
         endSnapshotTurn()
         ws?.close()
         ws = nil
@@ -1317,11 +1326,22 @@ public final class TerminalStream {
 
     /// The sink could not restore a Ghostty snapshot it had accepted. Redraws from
     /// `terminal.format` on the open data stream (no reconnect), and stops using snapshots.
-    public func snapshotRestoreFailed() {
-        guard !ghosttySnapshotFailed else { return }
+    ///
+    /// `serial` is the `snapshotSerial` the snapshot ended under: a failure from before a
+    /// restart says nothing about the new stream's snapshot, and is ignored. The sink reports it
+    /// before it answers a `streamWhenParsed` asked after the snapshot.
+    public func snapshotRestoreFailed(of serial: Int) {
+        guard serial == snapshotSerial, !ghosttySnapshotFailed else { return }
         ghosttySnapshotFailed = true
         switch snapshotState {
         case .none:
+            // No stream to read beside: the next RESUME reads first (`acceptWelcome`).
+            guard live else {
+                owesScreenRead = true
+                return
+            }
+            // The snapshot's end was no arrival after all: the read's is.
+            fence.raise(exact: hasScreen)
             readScreenAndRedraw()
         case .awaiting, .restoring:
             // The snapshot is still on its way. It gets no more parts, and its framing is no
@@ -1350,7 +1370,14 @@ public final class TerminalStream {
             endSnapshotTurn()
             if ok, complete {
                 snapshotState = .none
-                hasScreen = true
+                // The sink may still be decoding it: a screen only once that has worked.
+                let serial = snapshotSerial
+                decoding = serial
+                sink?.streamWhenParsed { [weak self] in
+                    guard let self, serial == self.snapshotSerial else { return }
+                    self.decoding = nil
+                    if !self.ghosttySnapshotFailed { self.hasScreen = true }
+                }
                 fence.arrived()
                 return true
             }
@@ -1422,7 +1449,7 @@ public final class TerminalStream {
         guard resyncing else { return }
         resyncing = false
         resyncSeq += 1
-        readWasCut = true
+        owesScreenRead = true
     }
 
     /// - Parameter kept: the early socket of the start that waited for its session's attach,
@@ -1442,8 +1469,8 @@ public final class TerminalStream {
         endSnapshotTurn()
         wakeReader()
         resyncing = false
-        readWasCut = false
-        snapshotState = .none
+        // `snapshotState` stays with the old stream's filter until the WELCOME (`beginStream`):
+        // a start that never sends its HELLO leaves that stream to a RESUME.
         live = false
         waitingForControl = false
         let myGen = gen
@@ -1818,13 +1845,13 @@ public final class TerminalStream {
         live = true
         sink?.streamStatus(.live)
         // A resume goes on where it stopped, and a stream without a snapshot was just seeded:
-        // what comes now is new. A snapshot arrives first otherwise (`handleSnapshot`).
-        // Unless a screen read was cut by a park or a drop: it runs again, and the fence waits
-        // for it.
-        if readWasCut {
-            readWasCut = false
+        // what comes now is new. Unless a snapshot is still to come, or its rest is: its end is
+        // the arrival (`handleSnapshot`), or the read that stands in for it. An owed screen read
+        // runs now, and the fence waits for it.
+        if owesScreenRead {
+            owesScreenRead = false
             readScreenAndRedraw()
-        } else if !fresh || !collectSnapshot {
+        } else if snapshotState == .none {
             fence.arrived()
         }
     }
@@ -1858,6 +1885,8 @@ public final class TerminalStream {
     /// A fresh stream starts: byte count zero and a new filter. (Internal for tests.)
     func beginStream(nonce nn: UInt64, collectSnapshot: Bool) {
         nonce = nn
+        snapshotSerial += 1
+        owesScreenRead = false
         received = 0
         sizesSaid = 0
         filter = APCFilter(nonce: nn, passesSnapshot: collectSnapshot)

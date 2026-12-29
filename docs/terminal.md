@@ -71,7 +71,7 @@ with a new ticket up to 6 times, 50 ms apart.
 ### If the snapshot can't be restored
 
 The host returns false for a part, the snapshot ends incomplete, or the restore fails afterwards
-(`TerminalStream.snapshotRestoreFailed()`). The data stream stays open. Once the snapshot's bytes
+(`TerminalStream.snapshotRestoreFailed(of:)`). The data stream stays open. Once the snapshot's bytes
 have gone by, the stream reads `terminal.size` and `terminal.format` (`vt`, then `blob_read` until
 `eof`: the screen and the newest 1 MB of scrollback as escape sequences) and the host resets and
 feeds that. Output during the read is dropped. From then on that stream reads the screen this way
@@ -81,7 +81,11 @@ sample computer, which sends no snapshot. A size the stream itself has said stan
 read: the claim's own resize can come between the two calls, and the size from before it, reported
 last, would read as another client's (the chip, Fit and mirror). A text read for another size than
 that is read again, three reads at most (`TerminalStream.screenReads`), then drawn as it is. A
-read a park or a drop cut into runs again after the RESUME, and the fence waits for it.
+read is owed across a drop or a park: one that was cut runs again after the RESUME, and one runs
+for a restore that failed meanwhile. The fence waits for it. A failure names its snapshot
+(`snapshotSerial`), so one from before a restart is ignored. Until a cold pane's snapshot is
+decoded the stream counts the pane as having no screen. A pane that parks and returns while one is
+being decoded treats it as something that arrived: keys go only if the screen comes back the same.
 
 ## Output
 
@@ -185,9 +189,10 @@ from a program state the user has not seen.
 - **Up**: from `start()` until the first screen, and on every data socket drop, wake, return from
   the park and fresh restart. Raising it while up keeps the same fence.
 - **Down**, only when all hold:
-  1. the stream has arrived: a RESUME's WELCOME, the end of a fresh snapshot (or the screen read
-     that stands in for it), or a wake's pong. A snapshot still coming in has not arrived,
-     whatever else answers;
+  1. the stream has arrived: a RESUME's WELCOME with no snapshot and no screen read outstanding,
+     the end of a fresh snapshot (or the screen read that stands in for it), or a wake's pong. A
+     snapshot still coming in has not arrived, whatever else answers: after a drop in the middle
+     of one, the RESUME brings the rest, and its end is the arrival;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
