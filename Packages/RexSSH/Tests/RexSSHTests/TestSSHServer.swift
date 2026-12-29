@@ -426,7 +426,9 @@ final class SlowLink: @unchecked Sendable {
     private var held: [any Channel] = []
 
     /// From now on nothing gets through, either way, and nobody is told: the other end is gone.
+    /// What a read that is under way still brings is dropped.
     func hold() { lock.withLock { isHeld = true } }
+    private var isSilent: Bool { lock.withLock { isHeld } }
 
     private func readOn(_ channel: any Channel) {
         let goesOn = lock.withLock {
@@ -478,6 +480,7 @@ final class SlowLink: @unchecked Sendable {
         func channelActive(context: ChannelHandlerContext) { context.read() }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            if link.isSilent { return }
             let b = unwrapInboundIn(data)
             got += b.readableBytes
             to.write(b, promise: nil)

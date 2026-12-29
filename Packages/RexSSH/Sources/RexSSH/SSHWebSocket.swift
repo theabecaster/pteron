@@ -69,7 +69,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     private var pings = CircularBuffer<(number: UInt64, behindMessages: Bool, done: @Sendable ((any Error)?) -> Void)>()
     /// Pongs that are here before their turn: each waits until `unread` messages were taken and
     /// another one was asked for.
-    private var heldPongs: [(unread: Int, done: @Sendable ((any Error)?) -> Void)] = []
+    private(set) var heldPongs: [(unread: Int, done: @Sendable ((any Error)?) -> Void)] = []
     private var lastPing: UInt64 = 0
     /// A ping of the server's whose pong waits for room on the channel. The newest one only: its
     /// pong answers those before it.

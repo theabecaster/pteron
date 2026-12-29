@@ -57,6 +57,7 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   the WebSocket upgrade), then half per message either way. It is a model, not checked against a
   real slow link. It delays without limiting: a burst stays a burst. Events, file transfers and
   tunnels are not delayed. Also in the benchmark's `BENCH` build.
+  Over SSH a pane's check at a return can then pass output that still waits in the delay (`pingBehindMessages`).
 - No argument: a Debug build logs one `CONTROL_API negotiated=<n> server=<n>` line per control
   connection (the API revision it got and the newest the server speaks), one
   `CONTROL_SYNC creators=read|kept` line per full sync (whether it read `block_creator.list`), and

@@ -105,6 +105,9 @@ final class SSHLinkTests: XCTestCase {
                 if busy { XCTAssertGreaterThanOrEqual(took, .seconds(3), what) } else { XCTAssertLessThan(took, .seconds(2), what) }
             }
         }
+        // The server answers what it held, or its promises are never kept.
+        rig.server.holdsChannels = false
+        await until { rig.server.socketsClosed == 2 }
         link.close()
     }
 

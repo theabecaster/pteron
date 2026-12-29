@@ -146,25 +146,26 @@ final class SSHWebSocketTests: XCTestCase {
     /// A pane's pong counts when what came before it was used: a plain one passes the messages
     /// that nobody has read yet, and this one doesn't.
     func testAPongBehindMessagesWaitsUntilTheyWereUsed() async throws {
-        final class Flag: @unchecked Sendable {
-            // `@unchecked`: `on` is read and written under `lock`.
-            private let lock = NSLock()
-            private var on = false
-            var isOn: Bool { lock.withLock { on } }
-            func raise() { lock.withLock { on = true } }
+        let link = rig.link()
+        let socket = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.terminal.v1", ownsLink: true)
+        socket.resume()
+        let s = SSHDataSocket(socket)
+        // How many messages each held pong still has before it.
+        let held: @Sendable () async throws -> [Int] = { try await link.loop.submit { socket.heldPongs.map(\.unread) }.get() }
+        try await within(10) {
+            for i in 1...2 { try await s.send(Data([UInt8(i)])) }
+            // Its pong comes after everything the server sent before it, and passes it here.
+            try await s.ping()
         }
-        let s = rig.socket(), told = Flag()
-        try await within(10) { for i in 1...2 { try await s.send(Data([UInt8(i)])) } }
-        let ping = Task { try await s.pingBehindMessages(); told.raise() }
-        // Each plain pong comes after everything the server sent before it.
+        let ping = Task { try await s.pingBehindMessages() }
+        await until { (try? await held()) == [2] }
         for i in 1...2 {
-            try await within(10) { try await s.ping(); try await s.ping() }
-            XCTAssertFalse(told.isOn, "before message \(i)")
             let got = try await within(10) { try await s.receive() }
             XCTAssertEqual(got, Data([UInt8(i)]))
+            // The last message was taken and may not be used yet.
+            let left = try await held()
+            XCTAssertEqual(left, [2 - i])
         }
-        try await within(10) { try await s.ping() }
-        XCTAssertFalse(told.isOn, "the last message was taken and may not be used yet")
         let third = Task { try await s.receive() }
         try await within(10) { try await ping.value }
         // With a `receive` waiting there is nothing to wait for.
@@ -174,10 +175,10 @@ final class SSHWebSocketTests: XCTestCase {
         XCTAssertEqual(last, Data([3]))
 
         // One that is held ends with the socket.
-        let held = Task { try await s.pingBehindMessages() }
-        try await within(10) { try await s.ping(); try await s.ping() }
+        let cut = Task { try await s.pingBehindMessages() }
+        await until { (try? await held()) == [0] }
         s.abort()
-        let error = await failure(within: 2) { try await held.value }
+        let error = await failure(within: 2) { try await cut.value }
         XCTAssertEqual((error as? URLError)?.code, .cancelled)
     }
 
