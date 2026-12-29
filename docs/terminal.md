@@ -188,8 +188,10 @@ socket to a host whose control connection has no welcome; it waits on
 - When a ping of the control connection is late and waits on only because other sockets deliver,
   each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
-  host is dropped at once, without a status 1000 close: the token stays good, the fence goes up,
-  and the welcome brings each stream back with only the bytes it missed.
+  host is dropped at once, without a status 1000 close: the fence goes up and
+  the token is kept. If the server still has the client at the welcome (over SSH, or after a lost
+  connection), each stream comes back with only the bytes it missed. Over HTTPS the app's cancel
+  of the control socket ends the client when it arrives, and the panes start fresh.
 - URLSession can call a pong handler twice (the second time with an error, when the socket drops
   while the ping waits), so the ping and the socket's receive resume through `ResumeOnce`
   (`URLSessionStreamSocket.ping`): only the first call counts. A second resume of a checked

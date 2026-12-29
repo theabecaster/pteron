@@ -34,6 +34,8 @@ enum WeakScenarios {
         var resumed: [Bool]
         var welcomed: [Double]
         var snapshots: Int
+        /// Data sockets asked for, those that never came to a stream included.
+        var dataSockets: Int
         var resumes: Int
         /// The control sockets' pings: when each left, and its pong if one came.
         var pings: [(sent: Double, pong: Double?)]
@@ -57,7 +59,7 @@ enum WeakScenarios {
     /// Runs `scenario` on a rig at rest and reads what came of it.
     static func facts(of rig: WeakRig, _ scenario: () async -> Void) async -> Facts {
         let t0 = rig.time, attempts = rig.attempts.count, drops = rig.drops.count, welcomes = rig.connected.count
-        let snapshots = rig.server.snapshots, resumes = rig.server.resumes, calls = rig.server.calls.count
+        let snapshots = rig.server.snapshots, dataSockets = rig.transport.panes.count, resumes = rig.server.resumes, calls = rig.server.calls.count
         let fences = rig.panes.map(\.fence.count), ends = rig.panes.map(\.snapshotEnds.count), said = rig.panes.map(\.statuses.count)
         await scenario()
         func since(_ p: [(sent: Double, pong: Double?)]) -> [(sent: Double, pong: Double?)] {
@@ -75,7 +77,7 @@ enum WeakScenarios {
         return Facts(drops: rig.drops.dropFirst(drops).map { $0 - t0 }, attempts: rig.attempts.dropFirst(attempts).map { $0 - t0 },
                      resumed: rig.server.welcomes.dropFirst(welcomes).map(\.resumed),
                      welcomed: rig.connected.dropFirst(welcomes).map { $0 - t0 },
-                     snapshots: rig.server.snapshots - snapshots, resumes: rig.server.resumes - resumes,
+                     snapshots: rig.server.snapshots - snapshots, dataSockets: rig.transport.panes.count - dataSockets, resumes: rig.server.resumes - resumes,
                      pings: rig.transport.controls.flatMap { since($0.pings) }, panes: panes,
                      calls: rig.server.calls.dropFirst(calls).map { ($0.method, $0.at - t0) })
     }

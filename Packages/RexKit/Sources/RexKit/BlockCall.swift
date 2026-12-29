@@ -24,7 +24,9 @@ public enum BlockCall {
     /// Calls whose reply can be large: on a slow link it takes longer than the pong's deadline,
     /// and nothing of it shows before it is whole (`ReconnectPolicy.pongDeadlineLongCall`).
     private static let long: Set<String> = ["session.bootstrap", "session.attach", "session.list", "session.view",
-                                            "block_creator.list", "client.keymap"]
+                                            "block_creator.list", "client.keymap",
+                                            prefix + "format", prefix + "blob_read", prefix + "list_dir"]
+    /// The terminal's among them, by the short names `block.method` takes.
     private static let longOfTerminal: Set<String> = ["format", "blob_read", "list_dir"]
     /// What the app asks of a Beacon through `client.perform`.
     private static let longOfHelper: Set<String> = [ChangeList.action, FileDiff.action, "last_answer"]
@@ -34,9 +36,7 @@ public enum BlockCall {
         switch method {
         case anyBlock: return longOfTerminal.contains(payload?.str("method") ?? "")
         case "client.perform": return longOfHelper.contains(payload?.str("action") ?? "")
-        default:
-            return long.contains(method)
-                || method.hasPrefix(prefix) && longOfTerminal.contains(String(method.dropFirst(prefix.count)))
+        default: return long.contains(method)
         }
     }
 }

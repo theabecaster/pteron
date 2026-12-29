@@ -583,7 +583,7 @@ public final class RexControl {
     /// How long nothing has come in while a call waited: since the last frame, or since the
     /// oldest waiting call went out if that was later.
     private var quiet: Double {
-        let since = max(lastInbound, sentAt.values.map(\.at).min() ?? clock.now)
+        let since = max(lastInbound, sentAt.values.lazy.map(\.at).min() ?? clock.now)
         return clock.now.timeIntervalSince(since)
     }
 
