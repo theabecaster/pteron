@@ -106,6 +106,8 @@ The app shows the lines to run at the computer and runs nothing itself. All are 
 paired already the second one only updates the program, so the third, `pteron-root pair`, follows for that case: a new phone, or
 **Pair Again**. On a new computer the second line waits for the phone, and the page is gone before the third matters. No line
 holds anything that came from a computer. `RootSetupTests` compares the second with the file.
+When its terminal closes, the second line ends and takes its folder in `/root` with it. sudo-rs (Ubuntu 26.04) doesn't pass that on:
+there it ends by itself, after 10 minutes without the phone or 5 without the digits.
 
 **For a release of the root program**: `Root/package.sh` writes `Root/dist/setup-<arch>.txt`. Put both hashes into
 `RootProgram.hashes` and the version of `Root/Cargo.toml` into `RootProgram.version`; it must not be older than `RootVersion.oldest`,

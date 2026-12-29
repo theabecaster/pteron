@@ -101,7 +101,11 @@ fn forget() {
 }
 
 pub fn wait_for(what: &str, is: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(40);
+    wait_within(Duration::from_secs(40), what, is);
+}
+
+pub fn wait_within(most: Duration, what: &str, is: impl Fn() -> bool) {
+    let end = Instant::now() + most;
     while !is() {
         assert!(Instant::now() < end, "waited too long for {what}");
         std::thread::sleep(Duration::from_millis(20));

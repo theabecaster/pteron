@@ -1,7 +1,7 @@
 //! The hazards of `install`, `pair` and `remove`, with a terminal that this program types into.
 //! The machine is prepared by `machine/prepare.sh`; `asker` is an administrator with a password.
 
-use crate::hazards::{call, not_known, not_run, result, run, servers, starts, still_works, wait_for, waiting};
+use crate::hazards::{call, not_known, not_run, result, run, servers, starts, still_works, wait_for, wait_within, waiting};
 use crate::phone::{group, ids, Meeting, Phone, Shown, PAIRING, SUDO};
 use pteron_root::format::Word;
 use std::fs::{File, Permissions};
@@ -348,6 +348,8 @@ fn line_stopped() {
 }
 
 /// The window is closed, or SSH is lost: the kernel hangs up, and nothing can be written there any more.
+/// sudo-rs (Ubuntu 26.04) keeps that to itself. There the line ends when nobody has typed the digits for
+/// five minutes, and cleans up then.
 fn line_hung_up() {
     line_ended(|mut terminal| {
         // Our end was open only here, so this closes it.
@@ -369,7 +371,9 @@ fn line_ended(how: fn(Terminal)) {
     assert!(std::fs::read_dir("/root").unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("pteron.")));
     how(terminal);
     // Where sudo runs the line in the terminal itself, the shell above it can end first.
-    wait_for("the line's end", || !Command::new("pgrep").args(["-f", "/root/pteron.XXXXXX"]).output().unwrap().status.success());
+    let sudo = Command::new("/usr/bin/sudo").arg("--version").output().unwrap();
+    let most = if String::from_utf8_lossy(&sudo.stdout).contains("sudo-rs") { 5 * 60 + 40 } else { 40 };
+    wait_within(Duration::from_secs(most), "the line's end", || !Command::new("pgrep").args(["-f", "/root/pteron.XXXXXX"]).output().unwrap().status.success());
     no_trace_of_the_line();
     unpaired(&phone);
     finish(pairs(uid()), &mut phone);
