@@ -118,18 +118,31 @@ struct AgentPrompt: Equatable, Sendable {
     /// from a side conversation, another agent or a new session is gone once something is typed, so
     /// here the rows around the field must tell, and what isn't known there counts as another one.
     static func halfTyped(_ screen: ScreenRows, of agent: AgentKind) -> HalfTyped? {
-        guard screen.rows.indices.contains(screen.row), isBlank(screen.after) else { return nil }
-        let first: Int? = switch agent {
-        case .claude: claudeMain(screen)
-        case .codex: codexMain(screen)
-        default: nil
-        }
-        guard let first, screen.row - first < clearableRows else { return nil }
+        guard screen.rows.indices.contains(screen.row), isBlank(screen.after),
+              let first = mainRow(screen, of: agent), screen.row - first < clearableRows else { return nil }
         // The cursor may stand in a row that is trimmed shorter than where it is.
         let text = (screen.rows[first..<screen.row] + [screen.before]).joined(separator: "\n").dropFirst()
         // In a further row there is at least a line end.
         guard screen.row > first || !text.allSatisfy(\.isWhitespace) else { return nil }
         return HalfTyped(text: String(text), keys: String(repeating: "\u{15}", count: 2 * (screen.row - first + 1)))
+    }
+
+    /// The agent's main field with the cursor at the end of its text, for predicted echo. Nil for any
+    /// field that isn't surely the main one, as in `halfTyped`.
+    static func mainField(_ screen: ScreenRows, of agent: AgentKind) -> EchoField? {
+        if let field = AgentPrompt(screen, of: agent), field.isEmpty { return EchoField(markRow: screen.row, hinted: !field.rest.isEmpty) }
+        guard screen.rows.indices.contains(screen.row), isBlank(screen.after), let first = mainRow(screen, of: agent) else { return nil }
+        let text = (screen.rows[first..<screen.row] + [screen.before]).joined(separator: "\n").dropFirst()
+        return text.first { !$0.isWhitespace }.flatMap { $0.unicodeScalars.first }.map { EchoField(markRow: first, first: $0.value) }
+    }
+
+    /// The first row of the field that is surely the agent's main one.
+    private static func mainRow(_ screen: ScreenRows, of agent: AgentKind) -> Int? {
+        switch agent {
+        case .claude: claudeMain(screen)
+        case .codex: codexMain(screen)
+        default: nil
+        }
     }
 
     /// The first row of Claude Code's main field. The rule above it carries a name for a subagent's

@@ -2,11 +2,11 @@ import Foundation
 import GhosttyVt
 
 /// The rows of a pane's screen and its cursor: where a program that takes input shows what was just
-/// typed. For a pane that has no terminal here.
+/// typed.
 enum GhosttyInputRows {
-    /// `vt`: what the server's terminal writes for itself (`terminal.format` as `vt`, not trimmed,
-    /// with the cursor), whole or from the start of any row above the screen. Nil when it can't
-    /// be drawn.
+    /// For a pane that has no terminal here. `vt`: what the server's terminal writes for itself
+    /// (`terminal.format` as `vt`, not trimmed, with the cursor), whole or from the start of any row
+    /// above the screen. Nil when it can't be drawn.
     static func read(vt: String, cols: Int, rows: Int) -> ScreenRows? {
         guard cols > 1, rows > 0, let c = UInt16(exactly: cols), let r = UInt16(exactly: rows) else { return nil }
         var made: GhosttyTerminal?
@@ -17,7 +17,14 @@ enum GhosttyInputRows {
         ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &clustering)
         let bytes = Array(vt.utf8)
         bytes.withUnsafeBufferPointer { ghostty_terminal_vt_write(t, $0.baseAddress, $0.count) }
+        return read(t)
+    }
 
+    /// The active area of `t`. The caller has it to itself.
+    static func read(_ t: GhosttyTerminal) -> ScreenRows? {
+        var c: UInt16 = 0, r: UInt16 = 0
+        ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &c)
+        ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_ROWS, &r)
         var x: UInt16 = 0, y: UInt16 = 0, wrap = false
         ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_CURSOR_X, &x)
         ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &y)

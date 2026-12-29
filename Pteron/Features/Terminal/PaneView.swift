@@ -111,7 +111,8 @@ struct PaneHostView: UIViewRepresentable {
         // Read for each key while predicted echo is on (a slow link), never otherwise.
         host.echoContext = { [weak server, blockID] in
             let meta = server?.meta[blockID]
-            return (agent: meta?.agentKind != nil, foreground: meta?.foreground)
+            return (agent: meta?.agentKind, inFront: TypingAids.agentInFront(foreground: meta?.foreground, statusApp: meta?.topStatus?.app),
+                    foreground: meta?.foreground)
         }
         // Read when compose opens: what its empty field says.
         host.composeContext = { [weak server, blockID] in

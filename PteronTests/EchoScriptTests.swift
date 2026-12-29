@@ -3,7 +3,7 @@ import Synchronization
 import XCTest
 @testable import Pteron
 
-/// Predicted echo against what real shells wrote: recorded sessions played through the real
+/// Predicted echo against what real shells and agents wrote: recorded sessions played through the real
 /// `GhosttyCore`, its `GhosttyEchoGrid` and the predictor on the feed queue. Nothing here draws;
 /// the overlay the core publishes is what a frame would latch.
 final class EchoScriptTests: XCTestCase {
@@ -216,6 +216,144 @@ final class EchoScriptTests: XCTestCase {
         XCTAssertEqual(run.counters.mismatched, 0)
         XCTAssertEqual(run.counters.vanished, 0)
         XCTAssertGreaterThan(run.moments[(at + 1)...].reduce(0) { $0 + ($1.overlay?.cells.count ?? 0) }, 0, "typing after it is predicted again")
+    }
+
+    // MARK: In an agent's field
+
+    /// What one recording of an agent's field showed, frame by frame.
+    private struct FieldRun {
+        var counters = EchoPredictor.Counters()
+        /// Guessed letters that went without the program showing them there.
+        var taken: [String] = []
+        /// Of the keys that were typed as a character, those on screen in the frame after it.
+        var atOnce = 0, typed = 0
+        /// Guesses drawn after the mark.
+        var afterMark = 0
+        var ticks = 0
+    }
+
+    /// Plays a recording of Claude Code or Codex and checks every frame that shows a guess: it is in the
+    /// field, on a cell without the program's text, and with exactly one cursor on screen.
+    private func playField(_ name: String, split: Bool, level: EchoLevel = .slow) throws -> FieldRun {
+        let fixture = try EchoFixture.load(name)
+        let player = EchoPlayer(fixture, level: level)
+        player.splitsOutput = split
+        var run = FieldRun()
+        var last: EchoFrame?
+        player.play { m in
+            guard let frame = EchoFrame(player.core) else { return XCTFail("\(name): no frame") }
+            defer { last = frame }
+            let at = "\(name) split=\(split) at \(m.time) \(m.event)"
+            if let overlay = frame.overlay {
+                XCTAssertEqual(overlay.place, player.place, at)
+                XCTAssertEqual(frame.cursors, 1, "\(at): cursors on screen")
+                let field = Self.field(frame)
+                for cell in overlay.cells {
+                    XCTAssertTrue(field.contains(cell.row) && cell.col >= 2 && cell.col < fixture.cols - 1, "\(at): \(cell.col),\(cell.row) is outside the field \(field)")
+                    if cell.hasGlyph, cell.mask == nil { XCTAssertEqual(frame.rows[cell.row][cell.col].scalar, 0, "\(at): a guess over the program's text") }
+                }
+                if m.mark == "secret" { run.afterMark += overlay.cells.count }
+            }
+            if case .typed(let kind) = m.event, case .char(let b) = kind, b != 0x20 {
+                run.typed += 1
+                let shown = frame.overlay?.cells.filter(\.hasGlyph).count ?? 0
+                if shown > last?.overlay?.cells.filter(\.hasGlyph).count ?? 0 { run.atOnce += 1 }
+            }
+            // Every guess that went: the program shows it, in this row or in the one the field moved to,
+            // or a guess for a later key stands there.
+            guard let before = last, let old = before.overlay else { return }
+            if case .typed = m.event { return }
+            for cell in old.cells where cell.hasGlyph {
+                let line = before.seen(cell.row)[...cell.col]
+                let kept = frame.overlay?.cells.contains { $0.col == cell.col && $0.row == cell.row } ?? false
+                    || frame.rows.indices.contains { frame.seen($0)[...cell.col] == line }
+                if !kept { run.taken.append("\(String(format: "%.3f", m.time)) \(m.event) '\(Character(Unicode.Scalar(cell.scalar)!))' at \(cell.col),\(cell.row)") }
+            }
+        }
+        run.counters = player.counters
+        run.ticks = player.core.echo.ticks.load(ordering: .relaxed)
+        if Self.traces { print("ECHOTRACE \(name) split=\(split) at once \(run.atOnce)/\(run.typed) \(run.counters) taken=\(run.taken)") }
+        return run
+    }
+
+    /// The rows of the field on screen, read without the app's own rules.
+    private static func field(_ frame: EchoFrame) -> ClosedRange<Int> {
+        let rows = frame.rows.map { $0.map(\.scalar) }
+        if let bottom = rows.lastIndex(where: { $0[0] == 0x2500 && $0[1] == 0x2500 }),
+           let top = rows[..<bottom].lastIndex(where: { $0[0] == 0x2500 && $0[1] == 0x2500 }) { return (top + 1)...(bottom - 1) }
+        guard let first = rows.lastIndex(where: { $0[0] == 0x203A }) else { return -1...(-1) }
+        return first...((rows[first...].firstIndex { $0.allSatisfy { $0 == 0 } } ?? rows.count) - 1)
+    }
+
+    private static let recordings: [String] = {
+        let places = ["message-48-150", "message-48-1000", "message-100-1000", "edits-48-150", "edits-100-1000", "words-100-1000", "busy-100-1000", "question-100-1000"]
+        return ["claude", "claude-full", "codex"].flatMap { agent in places.map { "\(agent)-\($0)" } } + ["codex-secret-48-150"]
+    }()
+
+    func testWhatIsTypedToAnAgentIsGuessedRightAndOnlyInItsField() throws {
+        for name in Self.recordings {
+            for split in [false, true] {
+                let run = try playField(name, split: split)
+                let c = run.counters
+                XCTAssertEqual(c.mismatched, 0, "\(name) split=\(split)")
+                XCTAssertEqual(c.vanished, 0, "\(name) split=\(split)")
+                // Claude Code moves "before" to the next row when it doesn't fit: its two guessed letters go.
+                let moved = name.hasPrefix("claude") && name.hasSuffix("message-100-1000")
+                XCTAssertEqual(run.taken.count, moved ? 2 : 0, "\(name) split=\(split): \(run.taken)")
+                // What isn't drawn is each line's proof, its first key or word.
+                if !name.contains("secret") { XCTAssertGreaterThan(Double(c.drawn), 0.85 * Double(c.placed), "\(name) split=\(split)") }
+                XCTAssertEqual(run.afterMark, 0, "\(name) split=\(split): nothing in a secret question")
+            }
+        }
+    }
+
+    /// A field's pane without a script. Time is real here: the core's own timers run.
+    private func field(_ agent: AgentKind, _ screen: (String) -> String) -> GhosttyCore {
+        let core = GhosttyCore(cols: 40, rows: 6)
+        core.setEchoLevel(.slow, ack: (lastSeq: 0, answeredThrough: 0, settled: true))
+        core.feed(Array(screen("").utf8))
+        core.echoTyped(.char(0x61), in: .field(agent), seq: 1, at: EchoClock.now)
+        core.echoAnswered(through: 1, at: EchoClock.now)
+        core.feed(Array(screen("a").utf8))
+        core.echoTyped(.char(0x62), in: .field(agent), seq: 2, at: EchoClock.now)
+        core.sync()
+        XCTAssertEqual(core.publishedEcho?.cells.filter(\.hasGlyph).map(\.scalar), [0x62], "\(agent)")
+        return core
+    }
+
+    /// A deadline that passes while an update is open runs once: nothing can be judged before it ends.
+    func testACutUpdateKeepsNoTimerRunning() {
+        for (agent, screen) in [(.claude, AgentScreens.claude), (.codex, { AgentScreens.codex($0) })] as [(AgentKind, (String) -> String)] {
+            let core = field(agent, screen)
+            core.echoAnswered(through: 2, at: EchoClock.now)
+            // Something else stands there: wrong 100 ms after the answer, but the next update comes first.
+            core.feed(Array((screen("zz") + "\u{1b}[?2026h").utf8))
+            core.sync()
+            Thread.sleep(forTimeInterval: 0.6)
+            core.sync()
+            XCTAssertLessThanOrEqual(core.echo.ticks.load(ordering: .relaxed), 2, "\(agent)")
+            XCTAssertNil(core.publishedEcho)
+            core.feed(Array("\u{1b}[?2026l".utf8))
+            core.sync()
+            Thread.sleep(forTimeInterval: 0.05)
+            core.sync()
+            XCTAssertLessThanOrEqual(core.echo.ticks.load(ordering: .relaxed), 4, "\(agent)")
+            XCTAssertEqual(core.echoCounters?.mismatchedDrawn, 1, "\(agent): judged with the first finished screen")
+        }
+    }
+
+    /// An update the app ends itself, after its limit, leaves half a screen: no guess on it.
+    func testAScreenTheAppShowedUnfinishedHasNoGuess() {
+        let core = field(.codex) { AgentScreens.codex($0) }
+        core.feed(Array("\u{1b}[?2026h\u{1b}[H\u{1b}[2J› a".utf8))
+        core.sync()
+        XCTAssertEqual(EchoFrame(core)?.overlay?.cells.filter(\.hasGlyph).count, 1, "the frame kept meanwhile has its own")
+        XCTAssertNotNil(core.lockFrame(now: CACurrentMediaTime() + 2))
+        XCTAssertNil(core.frameEcho)
+        core.unlockFrame()
+        core.feed(Array("\u{1b}[1;4H".utf8))
+        core.sync()
+        XCTAssertNil(core.publishedEcho)
     }
 
     // MARK: Predictions off

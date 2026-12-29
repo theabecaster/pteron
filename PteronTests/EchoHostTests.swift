@@ -6,7 +6,7 @@ import XCTest
 
 /// Predicted echo through a whole pane on a slow link: the host follows its server's gate,
 /// listens to its stream only while predictions are on, and lets a key be a guess only at a
-/// shell's prompt.
+/// shell's prompt and in the field of Claude Code or Codex.
 @MainActor
 final class EchoHostTests: XCTestCase {
     /// Holds the stream's 50 ms settle (the only wait of that length in the stream) until the
@@ -46,7 +46,7 @@ final class EchoHostTests: XCTestCase {
 
     /// A live pane at a prompt marked with OSC 133, on a link whose gate says `level`. With
     /// `settled`, the 50 ms since the host began to listen have passed.
-    private func pane(level: EchoLevel?, agent: Bool = false, foreground: String? = "zsh", context: Bool = true,
+    private func pane(level: EchoLevel?, agent: AgentKind? = nil, inFront: Bool = true, foreground: String? = "zsh", context: Bool = true,
                       prompt: String = EchoPane.prompt, settled: Bool = true) async -> Pane {
         let link = ScriptedEchoLink(writeDelay: .zero) { _ in await Task.yield() }
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
@@ -55,11 +55,11 @@ final class EchoHostTests: XCTestCase {
         let settles = Settles()
         stream.sleep = settles.sleep
         let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
-        if context { host.echoContext = { (agent: agent, foreground: foreground) } }
+        if context { host.echoContext = { (agent: agent, inFront: inFront, foreground: foreground) } }
         stream.start()
         await wait("the stream to be live with its fence down") { link.isOpen && !stream.isFenced }
         link.deliver(Array(prompt.utf8))
-        await wait("the prompt") { host.term.core.sync(); return host.term.core.rowText(0) == "$" }
+        await wait("the prompt") { host.term.core.sync(); return host.term.core.rowText(0).hasPrefix("$") }
         let p = Pane(settles: settles, host: host, stream: stream, link: link, gate: gate)
         panes.append(p)
         if settled, stream.writeObserver != nil { await settle(p) }
@@ -201,14 +201,40 @@ final class EchoHostTests: XCTestCase {
         return true
     }
 
-    func testAnAgentPaneNeverPredicts() async {
-        let p = await pane(level: .slow, agent: true, foreground: "claude")
-        for c in "hello agent, this is fifty keys of typing in a box".prefix(50) { p.host.term.insertText(String(c)) }
-        await wait("the writes") { !p.stream.hasPendingInput }
-        p.core.sync()
-        XCTAssertEqual(p.core.echoCounters?.placed, 0, "no key was even tracked")
-        XCTAssertEqual(p.core.echo.publishes.load(ordering: .relaxed), 0)
-        XCTAssertNil(p.core.publishedEcho)
+    func testAPaneOfAnotherAgentOrOneBehindAnotherProgramNeverPredicts() async {
+        for (agent, inFront) in [(.pi, true), (.codex, false), (.claude, false)] as [(AgentKind, Bool)] {
+            let p = await pane(level: .slow, agent: agent, inFront: inFront, foreground: agent.rawValue, prompt: AgentScreens.codex("", above: "$"))
+            p.link.deliver(Array(AgentScreens.codex("", above: "$ now").utf8))
+            await wait("the field") { p.core.sync(); return p.core.rowText(0) == "$ now" }
+            for c in "hello agent, this is fifty keys of typing in a box".prefix(50) { p.host.term.insertText(String(c)) }
+            await wait("the writes") { !p.stream.hasPendingInput }
+            p.core.sync()
+            XCTAssertEqual(p.core.echoCounters?.placed, 0, "\(agent) in front: \(inFront): no key was even tracked")
+            XCTAssertEqual(p.core.echo.publishes.load(ordering: .relaxed), 0)
+            XCTAssertNil(p.core.publishedEcho)
+        }
+    }
+
+    func testInCodexsFieldWhatTheKeyboardTypesIsDrawnAndAPasteIsNot() async {
+        let p = await pane(level: .slow, agent: .codex, foreground: "codex", prompt: AgentScreens.codex("", above: "$"))
+        p.link.deliver(Array(AgentScreens.codex("", above: "$ now").utf8))
+        await wait("the field") { p.core.sync(); return p.core.rowText(0) == "$ now" }
+        await type(p, "r")
+        XCTAssertEqual(guesses(p), "", "the first key is its own proof")
+        p.link.deliver(Array(AgentScreens.codex("r", above: "$").utf8))
+        await wait("the echo") { p.core.sync(); return p.core.rowText(1) == "› r" }
+        // A word swiped or corrected arrives as one text.
+        p.host.term.insertText("ead")
+        XCTAssertEqual(guesses(p), "ead")
+        XCTAssertEqual(p.core.publishedEcho?.place, .field(.codex))
+        await wait("the write") { p.link.written.joined() == "read" && !p.stream.hasPendingInput }
+        // The same bytes from a paste end the line.
+        let placed = p.core.echoCounters?.placed
+        p.host.sendKey(Array("ab".utf8))
+        p.host.term.insertText("c")
+        XCTAssertEqual(guesses(p), "ead")
+        XCTAssertEqual(p.core.echoCounters?.placed, placed)
+        await wait("the writes") { p.link.written.joined() == "readabc" && !p.stream.hasPendingInput }
     }
 
     func testOtherProgramsAndAnUnknownForegroundNeverPredict() async {
@@ -242,6 +268,7 @@ final class EchoHostTests: XCTestCase {
         let placed = p.core.echoCounters?.placed
         // A paste, a swipe-typed word, an armed Control: none is a single printable byte.
         p.host.sendKey(Array("ab".utf8))
+        p.host.engineSendEdit(Array("ab".utf8))
         p.host.sendKey([0x03])
         p.host.sendKey(Array("\u{1b}[A".utf8))
         XCTAssertEqual(guesses(p), "")

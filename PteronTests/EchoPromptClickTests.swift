@@ -47,4 +47,19 @@ final class EchoPromptClickTests: XCTestCase {
         XCTAssertEqual(EchoPromptClick.click(engine: .none, nearReal: true, facts(tap: 10, wide: true)), GhosttyPromptClick.none,
                        "near the program's cursor nothing moves, as without guesses")
     }
+
+    /// The shell's click mode from before an agent started sends no arrow keys into its field.
+    func testATapInAnAgentsFieldMovesNoCursor() {
+        for (screen, place) in [(EchoPane.prompt, .prompt), (AgentScreens.codex(""), .field(.codex))] as [(String, EchoPlace)] {
+            let pane = EchoPane(cols: 40, rows: 6, screen: screen, place: place)
+            pane.type("a")
+            pane.answer()
+            pane.server(place == .prompt ? "a" : AgentScreens.codex("a"))
+            pane.type("b")
+            XCTAssertNotNil(pane.core.publishedEcho?.cursor)
+            // The frame that shows the guess.
+            XCTAssertNotNil(EchoFrame(pane.core)?.overlay)
+            if place != .prompt { XCTAssertNil(pane.core.echoTapFacts(viewportCol: 2, row: 0)) }
+        }
+    }
 }

@@ -15,6 +15,12 @@ struct FakeEchoGrid: EchoGrid {
     var scrollbackRows = 0
     var marks = EchoPromptMarks()
     var cursorAtPrompt = true
+    var cursorVisible = true
+    var fieldAllows = true
+    var updates = EchoUpdates()
+    /// The agent's field, as the app would find it.
+    var fieldFound: EchoField?
+    func field(_ agent: AgentKind) -> EchoField? { fieldFound }
     private var serial = 0
     /// The background new text gets.
     var pen = EchoCell()
@@ -118,6 +124,9 @@ final class EchoScript {
     /// The row the script watches in `seen`.
     var watchRow = 0
 
+    /// Where the keys are typed.
+    var place = EchoPlace.prompt
+
     init(level: EchoLevel = .slow, cols: Int = 80, rows: Int = 24) {
         grid = FakeEchoGrid(cols: cols, rows: rows)
         p = EchoPredictor(level: level)
@@ -155,7 +164,7 @@ final class EchoScript {
     @discardableResult
     func key(_ kind: EchoInputKind) -> Int {
         seq += 1
-        p.typed(kind, seq: seq, at: now, grid: grid)
+        p.typed(kind, in: place, seq: seq, at: now, grid: grid)
         record()
         return seq
     }

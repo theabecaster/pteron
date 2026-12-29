@@ -2165,10 +2165,13 @@ public final class TerminalStream {
     /// write may carry (a paste) goes as consecutive writes, each after the one before it was
     /// answered (`cutFront`). See the note above for what happens when the connection breaks in
     /// the middle of a write: it drops the rest of a long paste too.
+    ///
+    /// `edit`: the keyboard typed these bytes, so predicted echo may take several characters as
+    /// typing (`EchoInputClassifier.classify(edit:)`). It changes nothing that is sent.
     @discardableResult
-    public func send(_ bytes: [UInt8]) -> Bool { send(bytes, report: false) }
+    public func send(_ bytes: [UInt8], edit: Bool = false) -> Bool { send(bytes, report: false, edit: edit) }
 
-    private func send(_ bytes: [UInt8], report: Bool) -> Bool {
+    private func send(_ bytes: [UInt8], report: Bool, edit: Bool = false) -> Bool {
         guard !bytes.isEmpty else { return true }
         guard !stopped, let text = String(bytes: bytes, encoding: .utf8) else {
             if !report { onInputDropped?() }
@@ -2179,7 +2182,8 @@ public final class TerminalStream {
             _ = noteInput(EchoInputClassifier.boundary(bytes))
             return true
         }
-        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes),
+        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes)
+                                : edit ? EchoInputClassifier.classify(edit: bytes) : EchoInputClassifier.classify(bytes),
                             typing: !(report && Self.isFocusReport(bytes)))
         append(text, through: seq, now: true)
         return true

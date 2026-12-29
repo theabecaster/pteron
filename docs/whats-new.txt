@@ -32,3 +32,4 @@
 - Connect to a Mac or Linux computer with SSH, without Tailscale.
 - Adding a computer with SSH goes on by itself after you allow the local network, and says more clearly what to do when it can't be found.
 - Put your computers in the order you want: Settings, Computers, Edit.
+- On a slow connection, what you type to Claude Code or Codex shows right away.

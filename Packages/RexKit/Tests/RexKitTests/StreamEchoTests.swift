@@ -85,6 +85,19 @@ final class StreamEchoTests: XCTestCase {
         return (s, r, log)
     }
 
+    /// Several characters are typing only when the caller says that the keyboard made them. What is
+    /// sent is the same.
+    func testAnEditIsToldFromAPasteOfTheSameBytes() async {
+        for edit in [true, false] {
+            let link = FakeLink()
+            let (s, r, _) = stream(link)
+            s.send(Array("\u{7f}\u{7f}he".utf8), edit: edit)
+            XCTAssertEqual(r.inputs, [edit ? .edit(backspaces: 2, text: Array("he".utf8)) : .boundary(newLine: false)])
+            _ = await eventually { !link.written.isEmpty }
+            XCTAssertEqual(link.written, ["\u{7f}\u{7f}he"])
+        }
+    }
+
     func testFunnelClassifies() async {
         let link = FakeLink()
         let (s, r, _) = stream(link)

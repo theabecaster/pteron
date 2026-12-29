@@ -11,9 +11,9 @@ import GhosttyVt
 
 extension GhosttyTerminalView {
     /// Bytes for the program from something the user did. Typing shows live output again.
-    private func sendInput(_ bytes: [UInt8]) {
+    private func sendInput(_ bytes: [UInt8], edit: Bool = false) {
         guard !bytes.isEmpty else { return }
-        engineDelegate?.engineSend(bytes)
+        if edit { engineDelegate?.engineSendEdit(bytes) } else { engineDelegate?.engineSend(bytes) }
         // The scroller owns the viewport: it jumps to the bottom if the view is scrolled up.
         scrollToBottomForInput()
     }
@@ -37,12 +37,12 @@ extension GhosttyTerminalView {
     /// Sends what an edit of the shadow document means for the program's line, as one write.
     func sendEdit(_ edit: GhosttyInputEdit) {
         guard !edit.isEmpty else { return }
-        sendTyped(GhosttyInputKeymap.typed(edit.text), backspaces: edit.backspaces, move: edit.move)
+        sendTyped(GhosttyInputKeymap.typed(edit.text), backspaces: edit.backspaces, move: edit.move, edit: true)
     }
 
     /// Encodes key events and sends them as one write, after `move` arrow keys (negative: Left)
-    /// and `backspaces` Backspace keys.
-    func sendTyped(_ keys: [GhosttyInputKey], backspaces: Int = 0, move: Int = 0) {
+    /// and `backspaces` Backspace keys. `edit`: the system keyboard made the change.
+    func sendTyped(_ keys: [GhosttyInputKey], backspaces: Int = 0, move: Int = 0, edit: Bool = false) {
         var bytes: [UInt8] = []
         if move != 0 {
             let one = core.input.encode(GhosttyInputKey(move < 0 ? GHOSTTY_KEY_ARROW_LEFT : GHOSTTY_KEY_ARROW_RIGHT))
@@ -53,7 +53,7 @@ extension GhosttyTerminalView {
             for _ in 0..<backspaces { bytes += one }
         }
         for key in keys { bytes += core.input.encode(key) }
-        sendInput(bytes)
+        sendInput(bytes, edit: edit)
     }
 
     /// A key that isn't text: the line the shadow document mirrors is no longer what was typed.
@@ -370,7 +370,7 @@ extension GhosttyTerminalView {
         }
         keys[0].mods |= takeOneShotModifiers()
         keys[0] = legacyControl(keys[0])
-        sendTyped(keys)
+        sendTyped(keys, edit: true)
     }
 
     /// The key bar's ctrl with Return or Tab from the system keyboard, for a program that asked
@@ -403,7 +403,7 @@ extension GhosttyTerminalView {
             inputState.down[pending.usage] = key
         }
         key.mods |= takeOneShotModifiers()
-        sendTyped([key], backspaces: backspaces - 1)
+        sendTyped([key], backspaces: backspaces - 1, edit: true)
     }
 
     /// With the key bar's ⌘ on, a key is a shortcut, never text: nothing is typed, the shadow

@@ -153,8 +153,13 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
   guess beside the character that confirms it, or rows without the guess they were judged
   against. Every grid change from outside the parser (resize, reset, restore, theme, dropped
   output) clears the guesses in its own lock section.
-- **Drawing.** The row builder turns the overlay into three small instance lists (masks, glyphs,
-  underlines and the cursor) with a version of their own; rows keep their `rowsVersion` reuse.
+- **A hold's frame has its own guesses.** One slice can end an update and begin the next, as Codex
+  often does. So when a hold begins, a line in an agent's field is judged on the screen just finished
+  (`echoFinished`, inside the write), and only then does the held frame take the overlay. Rows
+  drawn while the update is open (a scroll, the 1 s limit) get none from a field (`echoUpdateBegan`).
+- **Drawing.** The row builder turns the overlay into three small instance lists (masks with the
+  cursor a program paints itself, glyphs, underlines and the cursor) with a version of their own;
+  rows keep their `rowsVersion` reuse.
   The renderer keeps them in their own buffers, one set per frame in flight, and fills a set only
   when its `EchoFill` (the lists' version and the cursor) differs from what it holds. A pane with
   no overlay has no buffers and builds nothing.
@@ -162,7 +167,8 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
   (one `nil` check per input call), `echoPublished` stays `nil`, and builder and renderer take
   the path without it. `EchoParityTests` holds that.
 - **Timers.** One `asyncAfter` on the feed queue for the predictor's next deadline (the 1.5 s
-  cap, the 300 ms slow signal), armed only while a guess is pending.
+  cap, the 300 ms slow signal, the 100 ms before a field's line is given up), armed only while a
+  guess is pending. The last one waits for a finished screen, so a cut update keeps no timer running.
 
 ## From bytes to a frame
 

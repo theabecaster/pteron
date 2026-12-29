@@ -717,6 +717,7 @@ final class GhosttyCore: @unchecked Sendable {
             stateLock.lock()
             let old = terminal
             terminal = restored
+            echo.updates.lose()
             configure(restored)
             var c: UInt16 = 0, r: UInt16 = 0
             ghostty_terminal_get(restored, GHOSTTY_TERMINAL_DATA_COLS, &c)
@@ -791,6 +792,8 @@ final class GhosttyCore: @unchecked Sendable {
     /// It doesn't mark the core dirty: the renderer can't read anything before `termLock` is
     /// released, and whoever holds it (a write, a reset, a resize, a restore) does that then.
     private func renderHoldChanged(_ nowHeld: Bool) {
+        // Predicted echo counts the updates while a predictor exists.
+        if echo.predictor != nil, let t = terminal { if nowHeld { echoFinished(t) } else { echo.updates.end() } }
         stateLock.lock()
         if nowHeld, let rs = renderState, let t = terminal {
             // Upstream: capture the frame the program wants left on screen, at the moment the
@@ -804,6 +807,7 @@ final class GhosttyCore: @unchecked Sendable {
             ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, &atBottom)
             frameEcho = atBottom ? echoPublished : nil
         }
+        if nowHeld, echo.predictor != nil { echoUpdateBegan() }
         held = nowHeld
         // The terminal has no clock. Wake the renderer after the limit so it can end a hold the
         // program never released. One timer at a time: a redraw loop begins a hold per frame.
@@ -966,6 +970,8 @@ final class GhosttyCore: @unchecked Sendable {
             return nil
         }
         if held, now - holdStarted >= Self.renderHoldTimeout {
+            // The program did not finish this screen.
+            if echo.predictor != nil { echo.updates.lose() }
             // Changing the mode ourselves doesn't call the hold callback.
             var cfg = GhosttyTerminalModeConfig(mode: ghostty_mode_new(2026, false), value: false)
             ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_MODE, &cfg)

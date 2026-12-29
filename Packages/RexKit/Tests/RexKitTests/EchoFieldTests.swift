@@ -1,0 +1,448 @@
+import XCTest
+@testable import RexKit
+
+/// The prediction engine in an agent's message field, against invented screens. What the real
+/// programs draw is in the app's `EchoScriptTests`.
+final class EchoFieldTests: XCTestCase {
+    /// An agent's pane: the field's mark `>` at the row's start, the text from column 2, the cursor behind
+    /// it. Codex shows the terminal's cursor; Claude Code hides it and paints its cell.
+    private final class Pane {
+        let s: EchoScript
+        let agent: AgentKind
+        var row: Int
+        var text: String
+
+        init(_ agent: AgentKind = .codex, text: String = "", row: Int = 10, cols: Int = 40, level: EchoLevel = .slow) {
+            s = EchoScript(level: level, cols: cols)
+            s.place = .field(agent)
+            self.agent = agent
+            self.row = row
+            self.text = text
+            show(text)
+        }
+
+        /// The program's next finished screen, with the field on `row`.
+        func show(_ text: String, row: Int? = nil, updates: Bool = true, change: (inout FakeEchoGrid) -> Void = { _ in }) {
+            let old = self.row
+            self.text = text
+            self.row = row ?? old
+            s.output { g in
+                if updates { g.updates.begin() }
+                g.cells[old] = Array(repeating: .blank, count: g.cols)
+                draw(&g)
+                change(&g)
+                if updates { g.updates.end() }
+            }
+        }
+
+        private func draw(_ g: inout FakeEchoGrid) {
+            var cells = Array(repeating: EchoCell.blank, count: g.cols)
+            cells[0].scalar = 0x3e
+            for (i, u) in text.unicodeScalars.enumerated() { cells[2 + i].scalar = u.value }
+            g.cursorX = 2 + text.unicodeScalars.count
+            g.cursorY = row
+            g.cursorVisible = agent == .codex
+            cells[g.cursorX].inverse = agent == .claude
+            g.cells[row] = cells
+            g.fieldFound = EchoField(markRow: row, first: text.unicodeScalars.first?.value)
+        }
+
+        /// Types and answers the line's first key, which the program shows.
+        func proven(_ first: String) {
+            s.type(first)
+            show(text + first)
+            s.answerAll()
+        }
+
+        func edit(_ text: String) { s.key(EchoInputClassifier.classify(edit: Array(text.utf8))) }
+        var c: EchoPredictor.Counters { s.p.counters }
+        var line: String { s.visible(row) }
+    }
+
+    func testTheFirstKeyProvesTheFieldAndTheRestShowsAtOnce() {
+        for agent in [AgentKind.codex, .claude] {
+            let p = Pane(agent)
+            p.s.type("r")
+            XCTAssertNil(p.s.overlay, "\(agent): the first key is never drawn")
+            p.s.type("e")
+            XCTAssertNil(p.s.overlay)
+            p.show("r")
+            p.s.answer(1)
+            XCTAssertEqual(p.line, "> re", "\(agent)")
+            p.s.type("ad")
+            XCTAssertEqual(p.line, "> read")
+            p.show("read")
+            p.s.answerAll()
+            XCTAssertNil(p.s.overlay)
+            XCTAssertEqual(p.c.confirmed, 4)
+            XCTAssertNil(p.s.p.takeInputModeRequest(), "the tty is never read")
+        }
+    }
+
+    func testCodexKeepsTheTerminalsCursorAndClaudeCodeItsPaintedOne() {
+        let codex = Pane()
+        codex.proven("a")
+        codex.s.type("b")
+        XCTAssertEqual(codex.s.overlay?.cursor, .init(col: 4, row: 10))
+        XCTAssertNil(codex.s.overlay?.painted)
+
+        let claude = Pane(.claude)
+        claude.proven("a")
+        claude.s.type("b")
+        XCTAssertNil(claude.s.overlay?.cursor)
+        XCTAssertEqual(claude.s.overlay?.painted, .init(at: .init(col: 4, row: 10), color: .default))
+        XCTAssertEqual(claude.s.overlay?.cells, [.init(col: 3, row: 10, scalar: 0x62, mask: .default, underlined: true)], "the painted cell is covered")
+        // Back at the program's cell: neither.
+        claude.s.type("\u{7f}")
+        XCTAssertNil(claude.s.overlay)
+        // One further back: the stale letter and the painted cell are both covered.
+        claude.show("ab")
+        claude.s.type("c")
+        claude.s.type("\u{7f}")
+        XCTAssertEqual(claude.s.overlay?.painted?.at, .init(col: 3, row: 10))
+        XCTAssertEqual(Set(claude.s.overlay?.cells.filter { $0.mask != nil }.map(\.col) ?? []), [3, 4])
+        XCTAssertEqual(claude.line, "> a")
+    }
+
+    func testUnpaintedCellDrawsNothing() {
+        let p = Pane(.claude)
+        p.proven("a")
+        p.s.type("b")
+        XCTAssertNotNil(p.s.overlay)
+        p.show("a") { $0.cells[10][3].inverse = false }
+        XCTAssertNil(p.s.overlay)
+        let placed = p.c.placed
+        p.s.answerAll()
+        p.s.type("c")
+        XCTAssertEqual(p.c.placed, placed, "and nothing starts")
+        XCTAssertEqual(p.c.mismatched, 0)
+    }
+
+    func testWithoutUpdatesNothing() {
+        let s = EchoScript()
+        s.place = .field(.codex)
+        s.output { g in
+            g.write("> ")
+            g.fieldFound = EchoField(markRow: 0)
+        }
+        s.type("ab")
+        s.echo("ab")
+        s.answerAll()
+        s.type("cd")
+        XCTAssertEqual(s.p.counters.placed, 0)
+        XCTAssertTrue(s.history.allSatisfy { $0 == nil })
+    }
+
+    func testAnythingButThePlainMainFieldStartsNothing() {
+        let changes: [(String, (inout FakeEchoGrid) -> Void)] = [
+            ("another field", { $0.fieldFound = nil }), ("insert mode or all keys reported", { $0.fieldAllows = false }),
+            ("text behind the cursor", { $0.cells[10][20].scalar = 0x78 }), ("a command", { $0.fieldFound?.first = 0x2f }),
+            ("the cursor hidden", { $0.cursorVisible = false }), ("a wrap waiting", { $0.pendingWrap = true }),
+        ]
+        for (what, change) in changes {
+            let p = Pane(text: "x")
+            p.show("x", change: change)
+            p.s.type("a")
+            XCTAssertEqual(p.c.placed, 0, what)
+        }
+        for first in "/!#?" {
+            let p = Pane()
+            p.s.type(String(first))
+            XCTAssertEqual(p.c.placed, 0, "\(first) in an empty field")
+            let q = Pane(text: "x ")
+            q.s.type(String(first))
+            XCTAssertEqual(q.c.placed, 1, "\(first) behind text")
+        }
+    }
+
+    /// The hint of an empty field stands in the way of no key, and nothing is drawn over it.
+    func testTypingOnOverTheHint() {
+        let p = Pane()
+        p.show("") { g in
+            for (i, u) in "Ask Codex".unicodeScalars.enumerated() { g.cells[10][2 + i].scalar = u.value }
+            g.fieldFound = EchoField(markRow: 10, hinted: true)
+        }
+        p.s.type("read")
+        XCTAssertEqual(p.c.placed, 4)
+        XCTAssertNil(p.s.overlay)
+        p.show("r")
+        p.s.answer(1)
+        XCTAssertEqual(p.line, "> read")
+    }
+
+    func testEmptiedLineStartsAnew() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b\u{7f}\u{7f}")
+        XCTAssertEqual(p.line, ">")
+        let placed = p.c.placed
+        p.s.type("!")
+        XCTAssertEqual(p.c.placed, placed, "nothing is added to an emptied line")
+        // The program took the `!` as a mode.
+        p.show("") { $0.cells[10][0].scalar = 0x21; $0.fieldFound = nil }
+        p.s.answerAll()
+        p.s.type("ls")
+        XCTAssertEqual(p.c.placed, placed)
+        XCTAssertNil(p.s.overlay)
+    }
+
+    /// An empty field shows its hint again: that says nothing against the guesses.
+    func testTheHintComesBackOverAnEmptiedLine() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b\u{7f}\u{7f}")
+        p.s.answerAll()
+        p.show("") { g in
+            for (i, u) in "Ask Codex".unicodeScalars.enumerated() { g.cells[10][2 + i].scalar = u.value }
+            g.fieldFound = EchoField(markRow: 10, hinted: true)
+        }
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.mismatched, 0)
+        XCTAssertEqual(p.c.confirmed, 4)
+        p.s.type("c")
+        XCTAssertEqual(p.c.placed, 5, "the next line starts")
+    }
+
+    func testTypedAheadAfterReturn() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b\r")
+        let placed = p.c.placed
+        p.s.type("xy")
+        XCTAssertEqual(p.c.placed, placed, "nothing starts until everything is answered")
+        p.show("")
+        p.s.answerAll()
+        XCTAssertNil(p.s.overlay)
+        p.s.advance(EchoPredictor.patience)
+        p.s.tick()
+        p.s.type("z")
+        XCTAssertEqual(p.c.placed, placed + 1)
+        XCTAssertNil(p.s.overlay, "and its first key stays undrawn")
+        XCTAssertEqual(p.c.mismatched, 0)
+    }
+
+    func testTheRowsEndStaysFree() {
+        let p = Pane(cols: 12)
+        p.proven("a")
+        p.s.type("bcdefghij")
+        XCTAssertEqual(p.line, "> abcdefgh", "two cells stay free")
+        // The program wraps the word: the letters go with that screen, and nothing is locked.
+        p.show("", row: 9) { $0.cells[10] = $0.cells[9]; $0.cells[10][0].scalar = 0; $0.cursorY = 10; $0.cursorX = 5 }
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.mismatched, 0)
+    }
+
+    func testTheWordThatMovesTakesItsGuessesAlong() {
+        let p = Pane(cols: 12)
+        p.proven("a")
+        p.s.type(" bcdefghi")
+        XCTAssertEqual(p.line, "> a bcdefg")
+        p.show("a") { g in
+            for (i, u) in "bcdefghi".unicodeScalars.enumerated() { g.cells[11][2 + i].scalar = u.value }
+            g.cursorX = 10
+            g.cursorY = 11
+        }
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.resets, 1)
+        XCTAssertEqual(p.c.mismatched, 0)
+        p.s.answerAll()
+        p.text = "bcdefghi"
+        p.show("x", row: 12)
+        p.s.type("y")
+        XCTAssertGreaterThan(p.c.placed, 8, "the next line starts")
+    }
+
+    func testTheLineIsFoundWhereTheFieldMoved() {
+        for closed in [false, true] {
+            let p = Pane()
+            p.proven("a")
+            p.s.type("bc")
+            if closed { _ = p.s.boundary() }
+            p.show("a", row: closed ? 8 : 15) { if closed { $0.cursorY = 10 } }
+            if closed {
+                XCTAssertNil(p.s.overlay, "the program wrote on below it")
+            } else {
+                XCTAssertEqual(p.line, "> abc")
+                XCTAssertEqual(p.s.overlay?.cells.map(\.row), [15, 15])
+            }
+            XCTAssertEqual(p.c.mismatched, 0)
+        }
+    }
+
+    func testTwinRowsDropTheLine() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("bc")
+        _ = p.s.boundary()
+        XCTAssertEqual(p.line, "> abc")
+        p.show("a") { $0.cells[8] = $0.cells[10] }
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.resets, 1)
+        XCTAssertEqual(p.c.mismatched, 0)
+    }
+
+    func testCutUpdateIsNotFinished() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b")
+        p.s.output { $0.updates.begin() }
+        XCTAssertNil(p.s.overlay, "rows of an open update get no guess: the frame kept meanwhile has its own")
+        p.s.type("c")
+        XCTAssertEqual(p.c.placed, 3, "a key typed meanwhile is added unseen")
+        p.s.output { $0.updates.lose() }
+        XCTAssertNil(p.s.overlay)
+        // Half a screen is no evidence, whatever is on it.
+        p.s.output { $0.cells[10][2].scalar = 0x7a }
+        p.s.answerAll()
+        p.s.advance(0.2)
+        p.s.tick()
+        XCTAssertEqual(p.c.mismatched, 0)
+        p.show("a")
+        XCTAssertEqual(p.line, "> abc")
+        let q = Pane()
+        q.s.output { $0.updates.begin() }
+        q.s.type("a")
+        XCTAssertEqual(q.c.placed, 0, "no line starts in an open update")
+    }
+
+    /// The deadlines of a line whose update never ends: each is met once.
+    func testADeadlineInACutUpdateIsMetOnce() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b")
+        p.s.answerAll()
+        p.show("z")
+        XCTAssertNotNil(p.s.p.nextDeadline())
+        p.s.output { $0.updates.begin() }
+        var ticks = 0
+        while let due = p.s.p.nextDeadline(), ticks < 100 {
+            p.s.now = max(p.s.now, due) + 0.001
+            p.s.tick()
+            ticks += 1
+        }
+        XCTAssertEqual(ticks, 1, "only the cap")
+        XCTAssertEqual(p.c.capped, 1)
+    }
+
+    func testWordTakenBackBriefly() {
+        let p = Pane()
+        p.proven("r")
+        p.s.type("ead")
+        p.show("read")
+        p.s.answerAll()
+        p.s.type(" t")
+        p.show("r")
+        XCTAssertNil(p.s.overlay, "nothing is drawn over a screen that lacks the line")
+        p.s.answer(p.s.seq)
+        p.s.advance(0.06)
+        p.show("read")
+        XCTAssertEqual(p.line, "> read t")
+        p.show("read t")
+        XCTAssertEqual(p.c.mismatched, 0)
+        XCTAssertEqual(p.c.resets, 0)
+    }
+
+    func testContraryCellsHideAtOnceAndAreWrongLater() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b")
+        p.s.answer(2)
+        p.show("ax")
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.mismatched, 0)
+        XCTAssertEqual(p.s.p.nextDeadline() ?? 0, p.s.now + EchoPredictor.patience, accuracy: 0.001)
+        p.s.advance(EchoPredictor.patience + 0.001)
+        p.s.tick()
+        XCTAssertEqual(p.c.mismatchedDrawn, 1)
+        XCTAssertNil(p.s.p.nextDeadline())
+    }
+
+    func testASwallowedKeyGoesWithTheCap() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b")
+        p.s.answerAll()
+        p.show("a")
+        XCTAssertEqual(p.line, "> ab", "not there yet is no proof")
+        p.s.advance(EchoPredictor.cap)
+        p.s.tick()
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.vanished, 1)
+    }
+
+    // MARK: Several characters in one write
+
+    func testACorrectedWordShowsAtOnce() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type(" teh")
+        p.edit("\u{7f}\u{7f}he ")
+        XCTAssertEqual(p.line, "> a the")
+        XCTAssertEqual(p.s.overlay?.cursor?.col, 8)
+        p.show("a teh")
+        XCTAssertEqual(p.line, "> a the")
+        p.show("a the ")
+        p.s.answerAll()
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.confirmed, p.c.placed)
+    }
+
+    func testASwipedWordIsItsOwnProofAsAWhole() {
+        let p = Pane()
+        p.edit("read")
+        p.edit(" the")
+        XCTAssertNil(p.s.overlay)
+        p.s.answerAll()
+        p.show("r")
+        XCTAssertNil(p.s.overlay, "a part of the word proves nothing")
+        p.show("read")
+        XCTAssertEqual(p.line, "> read the")
+        XCTAssertEqual(p.c.confirmed, 4)
+    }
+
+    func testEditBeforeTheLine() {
+        // Into the text from before the line, or on past its start: all of it or nothing.
+        for edit in ["\u{7f}\u{7f}\u{7f}he", "\u{7f}\u{7f}he"] {
+            let p = Pane(text: "x")
+            p.proven("a")
+            p.s.type("b")
+            let placed = p.c.placed
+            p.edit(edit)
+            XCTAssertEqual(p.c.placed, placed)
+            XCTAssertEqual(p.line, "> xab", "and the line has ended")
+            p.s.type("c")
+            XCTAssertEqual(p.c.placed, placed)
+        }
+        let p = Pane(text: "teh")
+        p.edit("\u{7f}\u{7f}he")
+        XCTAssertEqual(p.c.placed, 0, "a correction starts no line")
+        // The program shows something else for a long text.
+        let q = Pane()
+        q.proven("a")
+        q.edit("bcd")
+        XCTAssertEqual(q.line, "> abcd")
+        q.show("a[1]")
+        XCTAssertNil(q.s.overlay)
+    }
+
+    func testTheShellTakesAnEditAsTheEndOfItsLine() {
+        let s = EchoScript()
+        s.prompt()
+        s.typeEchoed("a")
+        s.key(EchoInputClassifier.classify(edit: Array("bc".utf8)))
+        XCTAssertNil(s.overlay)
+        XCTAssertEqual(s.p.counters.placed, 1)
+    }
+
+    func testAChangeOfPlaceEndsTheLine() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b")
+        p.s.place = .prompt
+        p.s.type("c")
+        XCTAssertEqual(p.c.placed, 2)
+        p.s.place = .field(.claude)
+        p.s.type("d")
+        XCTAssertEqual(p.c.placed, 2)
+    }
+}

@@ -4,7 +4,7 @@ import Synchronization
 import XCTest
 @testable import Pteron
 
-/// A pane at a shell prompt marked with OSC 133, with a predictor a test drives by hand: what
+/// A pane at a shell prompt marked with OSC 133 (or with another `screen`), with a predictor a test drives by hand: what
 /// the host will tell the core (keys, answers, settles) and what the server writes. Time is the
 /// test's.
 final class EchoPane {
@@ -13,16 +13,20 @@ final class EchoPane {
     private(set) var seq = 0
     let cols: Int
     let rows: Int
+    private let place: EchoPlace
 
     /// `before` is output ahead of the prompt (history to scroll into).
-    init(cols: Int = 20, rows: Int = 4, level: EchoLevel? = .slow, before: String = "") {
+    init(cols: Int = 20, rows: Int = 4, level: EchoLevel? = .slow, before: String = "", screen: String = EchoPane.prompt, place: EchoPlace = .prompt) {
+        self.place = place
         self.cols = cols
         self.rows = rows
         core = GhosttyCore(cols: cols, rows: rows)
         let clock = clock
         core.echo.clock = { clock.now }
-        core.feed(Array((before + Self.prompt).utf8))
+        // Only updates that a predictor saw end say that a field's screen is finished.
+        if place == .prompt { core.feed(Array((before + screen).utf8)) }
         if let level { core.setEchoLevel(level, ack: (lastSeq: 0, answeredThrough: 0, settled: true)) }
+        if place != .prompt { core.feed(Array((before + screen).utf8)) }
         core.sync()
     }
 
@@ -31,13 +35,13 @@ final class EchoPane {
     /// The user types one printable character.
     func type(_ c: Character) {
         seq += 1
-        core.echoTyped(.char(c.asciiValue ?? 0x3f), seq: seq, at: clock.now)
+        core.echoTyped(.char(c.asciiValue ?? 0x3f), in: place, seq: seq, at: clock.now)
         core.sync()
     }
 
     func backspace() {
         seq += 1
-        core.echoTyped(.backspace, seq: seq, at: clock.now)
+        core.echoTyped(.backspace, in: place, seq: seq, at: clock.now)
         core.sync()
     }
 
@@ -412,6 +416,43 @@ final class EchoRenderTests: XCTestCase {
         pane.server("x")
         XCTAssertTrue(renderer.renderOffscreen(into: texture, now: 100))
         XCTAssertEqual(pixel(texture, x, y), bg)
+    }
+
+    /// Claude Code's own cursor, an inverse blank it paints: covered where it is and drawn after the
+    /// last guess, pixel for pixel as the program itself draws it there.
+    func testTheCursorAProgramPaintsMovesWithTheGuesses() throws {
+        let metal = try XCTUnwrap(GhosttyMetal.shared)
+        let atlas = GhosttyGlyphAtlas(pointSize: 12, scale: 2)
+        let m = atlas.metrics
+        for (text, ground) in [(0xadbac7, 0x22272e), (0x1f2328, 0xffffff)] as [(UInt32, UInt32)] {
+            func image(_ pane: EchoPane) throws -> [UInt8] {
+                var c = GhosttyThemeColors.fallback
+                c.foreground = text
+                c.background = ground
+                pane.core.setColors(c)
+                pane.core.sync()
+                let texture = try target(metal.device, width: pane.cols * m.cellWidth, height: pane.rows * m.cellHeight)
+                XCTAssertTrue(GhosttyRenderer(core: pane.core, atlas: atlas).renderOffscreen(into: texture, now: 100))
+                return bytes(texture)
+            }
+            let pane = EchoPane(cols: 40, rows: 6, screen: AgentScreens.claude(""), place: .field(.claude))
+            // New colours are a change of the grid: they go first.
+            _ = try image(pane)
+            pane.server(AgentScreens.claude(""))
+            pane.type("a")
+            pane.answer()
+            pane.server(AgentScreens.claude("a"))
+            pane.type("b")
+            pane.answer()
+            pane.server(AgentScreens.claude("ab"))
+            pane.backspace()
+            XCTAssertEqual(pane.core.publishedEcho?.painted?.at, .init(col: 3, row: 1))
+            let renderer = GhosttyRenderer(core: pane.core, atlas: atlas)
+            let texture = try target(metal.device, width: pane.cols * m.cellWidth, height: pane.rows * m.cellHeight)
+            XCTAssertTrue(renderer.renderOffscreen(into: texture, now: 100))
+            let real = EchoPane(cols: 40, rows: 6, screen: AgentScreens.claude("a"), place: .field(.claude))
+            XCTAssertEqual(bytes(texture), try image(real), "on \(String(ground, radix: 16))")
+        }
     }
 
     // MARK: Nothing is built or copied without a change

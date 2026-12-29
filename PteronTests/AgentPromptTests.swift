@@ -192,6 +192,23 @@ struct AgentPromptTests {
         #expect(keys(Self.codexDraft(status: "  gpt-5.6 default · ~/work · hi · Main\n  [default]"), .codex) == 2)
     }
 
+    // MARK: Where what is typed may be guessed
+
+    @Test func theMainFieldIsFoundWithItsFirstCharacter() {
+        func field(_ screen: String, _ agent: AgentKind) -> EchoField? { AgentPrompt.mainField(ScreenRows(drawn: screen), of: agent) }
+        #expect(field(Self.claude("❯\u{A0}▮"), .claude) == EchoField(markRow: 7))
+        #expect(field(Self.claude("❯\u{A0}▯try \"fix the tests\""), .claude) == EchoField(markRow: 7, hinted: true))
+        #expect(field(Self.claude("❯\u{A0}/help▮"), .claude) == EchoField(markRow: 7, first: 0x2f))
+        #expect(field(Self.claude("❯\u{A0}one\n  two▮"), .claude) == EchoField(markRow: 7, first: 0x6f))
+        #expect(field(Self.codexDraft(), .codex) == EchoField(markRow: 7, first: 0x64))
+        #expect(field(Self.codex("› ▯Ask Codex to do anything"), .codex)?.hinted == true)
+        // Text behind the cursor, another conversation's field, another agent.
+        #expect(field(Self.claude("❯\u{A0}hello ther▮e"), .claude) == nil)
+        #expect(field(Self.claude("❯\u{A0}note▮", footer: "  ⏵⏵ bypass permissions on\n\n  ◯ main\n  ⏺ general-purpose"), .claude) == nil)
+        #expect(field(Self.codexDraft(hints: "  Side from main thread · ⌃/ to switch · ⌃c to archive"), .codex) == nil)
+        #expect(field(Self.claude("❯\u{A0}▮"), .pi) == nil)
+    }
+
     /// After the keys the field may hold less than before, and never more or something else.
     @Test func whatIsLeftOfTheTextIsToldFromNewText() {
         func half(_ field: String) -> AgentPrompt.HalfTyped? { AgentPrompt.halfTyped(ScreenRows(drawn: Self.claude("❯\u{A0}" + field)), of: .claude) }

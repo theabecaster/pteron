@@ -8,7 +8,10 @@ public enum EchoInputKind: Equatable, Sendable {
     case char(UInt8)
     /// Exactly DEL (0x7f), the encoder's Backspace without the Kitty protocol.
     case backspace
-    /// Anything else: control bytes, escape sequences, several bytes in one call (paste, swipe,
+    /// What the keyboard changed in one write: `backspaces` DELs, then printable ASCII. An
+    /// autocorrection, a swiped word, a double space made a period.
+    case edit(backspaces: Int, text: [UInt8])
+    /// Anything else: control bytes, escape sequences, several bytes in one call (a paste, a long
     /// dictation), reports, server actions. `newLine` marks the end of the prompt's input: Enter,
     /// Ctrl-C, Ctrl-D, Ctrl-Z, and every server action, whose effect is unknown.
     case boundary(newLine: Bool)
@@ -31,6 +34,19 @@ public enum EchoInputClassifier {
             if b == 0x7f { return .backspace }
         }
         return boundary(bytes)
+    }
+
+    /// The longest write that is taken as an edit; a longer one may be shown as something else
+    /// than its text.
+    static let longestEdit = 64
+
+    /// A send of `bytes` that the keyboard typed: only here do several characters count as typing.
+    /// A paste is the same bytes and never comes here.
+    public static func classify(edit bytes: [UInt8]) -> EchoInputKind {
+        guard bytes.count > 1, bytes.count <= longestEdit else { return classify(bytes) }
+        let text = bytes.drop { $0 == 0x7f }
+        guard text.allSatisfy({ $0 >= 0x20 && $0 <= 0x7e }) else { return boundary(bytes) }
+        return .edit(backspaces: bytes.count - text.count, text: Array(text))
     }
 
     /// `bytes` as a boundary, whatever they hold: a report, keys the fence held or released,

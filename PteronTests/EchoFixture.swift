@@ -1,4 +1,6 @@
 import Foundation
+import GhosttyVt
+import QuartzCore
 import RexKit
 import Synchronization
 import XCTest
@@ -15,6 +17,8 @@ struct EchoFixture: Decodable {
         var out: String?
         var key: UInt8?
         var back: Bool?
+        /// Several characters the keyboard typed in one write, in hex.
+        var edit: String?
         var boundary: Bool?
         var newLine: Bool?
         var seq: Int?
@@ -129,6 +133,9 @@ final class EchoPlayer {
         case reply(Int)
     }
 
+    /// Where the fixture's keys are typed: the field of the agent it was recorded from, or a prompt.
+    lazy var place: EchoPlace = fixture.steps.lazy.compactMap(\.fg).first.flatMap(AgentKind.fromProgram).map { .field($0) } ?? .prompt
+
     func play(_ each: (Moment) -> Void) {
         var derived: [(time: Double, what: Derived)] = []
         var tick = 1
@@ -204,10 +211,12 @@ final class EchoPlayer {
                     kind = .char(key)
                 } else if step.back == true {
                     kind = .backspace
+                } else if let hex = step.edit {
+                    kind = EchoInputClassifier.classify(edit: EchoFixture.bytes(hex: hex))
                 } else {
                     kind = .boundary(newLine: step.newLine ?? false)
                 }
-                core.echoTyped(kind, seq: seq, at: step.t)
+                core.echoTyped(kind, in: place, seq: seq, at: step.t)
                 after(.typed(kind))
             }
         }
@@ -222,4 +231,75 @@ final class EchoPlayer {
     }
 
     var counters: EchoPredictor.Counters { core.echoCounters ?? EchoPredictor.Counters() }
+}
+
+/// What a frame drawn now would show: the rows and the terminal's cursor it latches, held ones
+/// too, with the guesses that go with them.
+struct EchoFrame {
+    var rows: [[(scalar: UInt32, inverse: Bool)]] = []
+    var cursor: EchoOverlay.Point?
+    var overlay: EchoOverlay?
+
+    init?(_ core: GhosttyCore) {
+        guard let state = core.lockFrame(now: CACurrentMediaTime()) else { return nil }
+        defer { core.unlockFrame() }
+        overlay = core.frameEcho
+        var iterator = core.rowIterator, cells = core.rowCells
+        guard ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &iterator) == GHOSTTY_SUCCESS, let iterator else { return nil }
+        var count: UInt16 = 0
+        ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROWS, &count)
+        while rows.count < Int(count), ghostty_render_state_row_iterator_next(iterator) {
+            var view = GhosttyCellsView()
+            guard ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS_RAW, &view) == GHOSTTY_SUCCESS, let raws = view.ptr,
+                  ghostty_render_state_row_get(iterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells) == GHOSTTY_SUCCESS else { return nil }
+            rows.append((0..<view.len).map { x in
+                var scalar: UInt32 = 0, style = GhosttyStyle()
+                ghostty_cell_get(raws[x], GHOSTTY_CELL_DATA_CODEPOINT, &scalar)
+                let read = ghostty_render_state_row_cells_select(cells, UInt16(x)) == GHOSTTY_SUCCESS
+                    && ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style) == GHOSTTY_SUCCESS
+                return (scalar == 0x20 ? 0 : scalar, read && style.flags & 1 << 4 != 0)
+            })
+        }
+        var info = GhosttyRenderStateCursor()
+        info.size = MemoryLayout<GhosttyRenderStateCursor>.size
+        if ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &info) == GHOSTTY_SUCCESS, info.viewport_has_value, info.visible {
+            cursor = .init(col: Int(info.viewport_x), row: Int(info.viewport_y))
+        }
+    }
+
+    /// The characters of a row as the user sees them, with the guesses drawn over it.
+    func seen(_ y: Int) -> [UInt32] {
+        var row = rows[y].map(\.scalar)
+        for cell in overlay?.cells ?? [] where cell.row == y && (cell.hasGlyph || cell.mask != nil) { row[cell.col] = cell.hasGlyph ? cell.scalar : 0 }
+        return row
+    }
+
+    /// The cursors the user sees: the terminal's, the cells painted inverse and not covered, and the
+    /// one drawn for a program that paints its own.
+    var cursors: Int {
+        let painted = rows.indices.reduce(0) { sum, y in
+            sum + rows[y].indices.filter { x in
+                rows[y][x].inverse && !(overlay?.cells.contains { $0.row == y && $0.col == x && $0.mask != nil } ?? false)
+            }.count
+        }
+        return (cursor == nil ? 0 : 1) + painted + (overlay?.painted == nil ? 0 : 1)
+    }
+}
+
+/// Screens of the agents' main fields in 40 columns and 6 rows or more, as the programs write them:
+/// one synchronized update each.
+enum AgentScreens {
+    static func update(_ body: String) -> String { "\u{1b}[?2026h\u{1b}[2J\u{1b}[H" + body + "\u{1b}[?2026l" }
+
+    /// Claude Code: the terminal's cursor hidden, and an inverse blank painted where it stands.
+    static func claude(_ text: String) -> String {
+        let rule = String(repeating: "─", count: 40)
+        return "\u{1b}[?25l" + update("\(rule)\r\n❯\u{A0}\(text)\u{1b}[7m \u{1b}[27m\r\n\(rule)\r\n  ⏵⏵ auto mode on\u{1b}[2;\(3 + text.count)H")
+    }
+
+    /// Codex: the terminal's own cursor.
+    static func codex(_ text: String, above: String = "") -> String {
+        let row = above.isEmpty ? 1 : 2, field = text.isEmpty ? "\u{1b}[2mAsk Codex to do anything\u{1b}[22m" : text
+        return update("\(above.isEmpty ? "" : above + "\r\n")› \(field)\r\n\r\n  gpt-5.6 default · ~/work · hi\r\n\u{1b}[\(row);\(3 + text.count)H")
+    }
 }
