@@ -277,24 +277,65 @@ final class PaneFilesTests: XCTestCase {
         let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
         defer { FileStaging.discard([copy]) }
         slot.draft.files = [try XCTUnwrap(DraftFile(copy))]
-        var current: (@MainActor () -> Void)?
-        files.whenCurrent = { current = $0 }
         for program in ["ssh", "tmux", "docker", "ssh.exe"] {
             rig.server.meta["block:1a"]?.foreground = program
             files.insert(slot.draft.files[0], of: slot)
-            XCTAssertNil(current)
             XCTAssertEqual(slot.draft.files.count, 1)
             XCTAssertEqual(Notice.shared.message, Messages.cantInsert(into: program))
         }
         for program in ["ssh", "codex"] {
             rig.server.meta["block:1a"]?.foreground = "claude"
             files.insert(slot.draft.files[0], of: slot)
-            XCTAssertTrue(slot.draft.files.isEmpty, "it waits for the pane to be current")
+            XCTAssertTrue(slot.draft.files.isEmpty, "on its way")
             rig.server.meta["block:1a"]?.foreground = program
-            current?()
             let back = await eventually { slot.draft.files.count == 1 }
             XCTAssertTrue(back)
             XCTAssertEqual(Notice.shared.message, Messages.otherProgram)
+        }
+        XCTAssertEqual(rig.fake.calls(Self.upload).count, 0)
+    }
+
+    /// It is on disk before its upload starts, and that starts only in the pane as it was at the tap,
+    /// which wasn't closed since, even if it is open again. Else it is one of the draft's files again.
+    func testADraftsFileGoesOnlyWhileThePaneIsAsItWas() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let slots = ComposeSlots(keptIn: folder)
+        defer { withExtendedLifetime(slots) {} }
+        let slot = slots.slot(for: .init(server: rig.server.id, session: "session:1", block: "block:1a"))
+        slot.draft.files = [try XCTUnwrap(DraftFile(FileStaging.stage(data: Data("zz".utf8), as: "zz.txt", in: slot.folder)))]
+        var write: CheckedContinuation<Bool, Never>?
+        slots.secure = { await withCheckedContinuation { write = $0 } }
+        // `after`: how often the pane is found as it was before it is another.
+        var current = false, after = Int.max
+        files.moment = { (current, {
+            after -= 1
+            return after < 0 ? Messages.paneChanged : nil
+        }) }
+        files.insert(slot.draft.files[0], of: slot)
+        XCTAssertEqual(slot.draft.files.count, 1, "a screen that may be behind: nothing starts")
+        XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+        current = true
+        let cases: [(String, Bool, () -> Void)] = [(Messages.messageNotSaved, false, {}), (Messages.paneChanged, true, { after = 0 }),
+                                                   // Once the upload was called for, before it starts.
+                                                   (Messages.paneChanged, true, { after = 1 }),
+                                                   (Messages.paneChanged, true, { files.close() })]
+        for (words, saved, meanwhile) in cases {
+            after = .max
+            Notice.shared.dismiss()
+            files.insert(slot.draft.files[0], of: slot)
+            let asked = await eventually { write != nil }
+            XCTAssertTrue(asked)
+            XCTAssertTrue(slot.draft.files.isEmpty)
+            meanwhile()
+            write?.resume(returning: saved)
+            write = nil
+            let back = await eventually { slot.draft.files.count == 1 }
+            XCTAssertTrue(back)
+            let said = await eventually { Notice.shared.message == words }
+            XCTAssertTrue(said)
         }
         XCTAssertEqual(rig.fake.calls(Self.upload).count, 0)
     }

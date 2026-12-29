@@ -126,6 +126,11 @@ final class CatchUpFence {
 
     /// Counts fences: a wait begun under an older one does nothing.
     private(set) var epoch = 0
+    /// Counts the fences that went up and the pictures laid over one, and not that they came down
+    /// (`InputStamp`).
+    private(set) var raises = 0
+    /// How often the stream said that input was lost or arrived in part (`dropHeld`).
+    private(set) var losses = 0
     /// Counts bytes, messages and changes of the conditions: a quiet wait that sees another
     /// value starts over.
     private var activity = 0
@@ -157,6 +162,7 @@ final class CatchUpFence {
             return
         }
         epoch += 1
+        raises += 1
         isUp = true
         hasArrived = false
         self.exact = exact
@@ -295,6 +301,16 @@ final class CatchUpFence {
         guard isUp else { return }
         if !held.isEmpty { drop() }
         covered = true
+        raises += 1
+    }
+
+    /// What was typed before these keys is lost, or arrived in part: they don't go without it, nor
+    /// does what is typed behind this fence from here on. Whoever lost it tells the user.
+    func dropHeld() {
+        losses += 1
+        guard isUp else { return }
+        dropped = true
+        discardHeld()
     }
 
     /// Runs `body` now if the fence is down, else when it comes down. Never if the stream is
@@ -420,8 +436,10 @@ final class CatchUpFence {
         held.removeAll()
         epoch += 1
         isUp = false
+        let lost = losses
         onChange?(false)
-        if send, !keys.isEmpty { onFlush?(keys) }
+        // What went first as the fence came down may have ended in part: these were typed behind it.
+        if send, !keys.isEmpty { if losses == lost { onFlush?(keys) } else { onDiscarded?() } }
         let waiting = waiters
         waiters.removeAll()
         for body in waiting { body() }

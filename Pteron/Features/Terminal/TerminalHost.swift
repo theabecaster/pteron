@@ -115,6 +115,24 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.installDrop(on: self)
             files?.onSupportChanged = { [weak self] in self?.refreshFiles() }
             files?.insertText = { [weak self] text in self?.insertPath(text) }
+            files?.insertAfterQuestion = { [weak self] decision in
+                let stamp = self?.stampNow()
+                return { [weak self] text in
+                    guard let self, let stamp else { return }
+                    guard !self.stream.isFenced else { return self.stream.noteFenceDrop() }
+                    // The text is in the form of the program that was asked about.
+                    self.write(confirmed: text, since: stamp) { [weak self] in
+                        self?.files?.insertDecision == decision ? nil : Messages.otherProgram
+                    }
+                }
+            }
+            files?.moment = { [weak self] in
+                guard let self else { return (false, { Messages.paneChanged }) }
+                let stamp = self.stampNow()
+                return (stamp.input.connected && !self.stream.isFenced, { [weak self] in
+                    if let self { self.changed(since: stamp) } else { Messages.paneChanged }
+                })
+            }
             files?.whenCurrent = { [weak self] body in
                 guard let self else { return body() }
                 self.stream.whenCurrent(body)
@@ -293,14 +311,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
     /// Writes a message: its bytes, then Return as a write of its own. Asks right before each
-    /// write whether it may still go, and says once that it leaves and once what became of it.
-    /// Tests put their own here.
-    lazy var composeWrite: ([UInt8], [UInt8], _ still: @escaping @MainActor () -> Bool, _ leaving: @escaping @MainActor () -> Void,
+    /// write whether it may still go, and says once what became of it. Tests put their own here.
+    lazy var composeWrite: ([UInt8], [UInt8], _ still: @escaping @MainActor () -> Bool,
                             _ ended: @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
-        [weak self] bytes, then, still, leaving, ended in
+        [weak self] bytes, then, still, ended in
         guard let self else { return ended(.unsent) }
-        self.stream.send(bytes, thenAlone: then, still: still, leaving: leaving, ended: ended)
+        self.stream.send(bytes, thenAlone: then, still: still, ended: ended)
     }
+    /// The stream's moment (`stampNow`). Tests put their own here.
+    lazy var inputStamp: () -> InputStamp = { [stream] in stream.inputStamp }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
     private var userActs = 0 { didSet { used() } }
@@ -1247,7 +1266,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A held key repeats only in the active pane, on screen, while it has the keyboard and
     /// nothing covers it. (`KeyRepeater` adds the app's state, the key's own state and a limit.)
     private var mayRepeatKeys: Bool {
-        isActive && window != nil && term.isFirstResponder && !covered && !locked && !KeyboardFocusPolicy.sheetUp(in: window)
+        isActive && window != nil && term.isFirstResponder && !covered && !locked && !term.saving && !KeyboardFocusPolicy.sheetUp(in: window)
     }
 
     /// Ends every key repeat of this pane: the host's (bound keys) and the engine's.
@@ -1318,7 +1337,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
     /// Returns how many it skipped: names it doesn't know, and server actions. The person acted when
-    /// they ran the action, not now: the answer may be late.
+    /// they ran the action, not now: the answer may be late. What types is refused, with a notice of its
+    /// own, while a message is being saved, which it would overtake.
     @discardableResult
     func performQueued(_ queued: [JSONObject]) -> Int {
         runsQueued = true
@@ -1330,6 +1350,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 continue
             }
             if case .server = a { skipped += 1; continue }
+            if term.saving, a.types {
+                Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
+                continue
+            }
             ActOrigin.$byPerson.withValue(false) { perform(a, press: nil) }
         }
         return skipped
@@ -3173,8 +3197,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A click as an item of its own in the stream's queue: sent now or not at all, once.
     /// Behind the fence, without a connection, or as bytes the server can't take, it never
     /// leaves and `delivered` hears false at once. A fence that went up since the tap drops it
-    /// too: the screen it was made on is gone. Like every such item it holds typing back for
-    /// `TerminalStream.actionHold` at most, which is longer than any `hold`.
+    /// too: the screen it was made on is gone. Typing waits behind it until it is answered.
     func engineSendClick(_ bytes: [UInt8], hold: @escaping @MainActor () -> Double, still: @escaping @MainActor () -> Bool,
                          delivered: @escaping @MainActor (Bool) -> Void) {
         guard let text = String(bytes: bytes, encoding: .utf8) else { return delivered(false) }
@@ -3196,9 +3219,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// paste. When it didn't, every line end is the Return key and a shell runs each line: such a
     /// paste is asked about first (`PasteConfirmation`), with a preview and the line count.
     func paste(_ s: String) {
-        guard term.pasteNeedsConfirmation(s) else { return term.pasteText(s) }
+        // Read once: the program may change it at any time.
+        let bracketed = term.bracketedPaste
+        guard GhosttyInputMirror.pasteNeedsConfirmation(s, bracketed: bracketed) else { return term.pasteText(s, bracketed: bracketed) }
+        let stamp = stampNow()
         let answer: @MainActor (Bool) -> Void = { [weak self] yes in
-            if yes { self?.term.pasteText(s) }
+            if yes { self?.write(confirmed: s, since: stamp) }
         }
         if let confirmPaste {
             confirmPaste(s, answer)
@@ -3206,6 +3232,50 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             TerminalPrompt.ask(over: self, title: PasteConfirmation.title(s), message: PasteConfirmation.message(s),
                                confirm: "Paste", answer: answer)
         }
+    }
+
+    /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only
+    /// while the pane is still the one they were asked about, also when it waits behind other input.
+    /// `refusal`: why else it can't go now; nil while it can.
+    private func write(confirmed s: String, since stamp: PaneStamp, refusal: @escaping @MainActor () -> String? = { nil }) {
+        if let why = changed(since: stamp) ?? refusal() { return Notice.shared.show(why, style: .neutral) }
+        let bytes = term.messageBytes(s, bracketed: term.bracketedPaste)
+        guard !bytes.isEmpty else { return }
+        keyBar.consumedModifiers()
+        let turned = TurnedDown()
+        composeWrite(bytes, [], { [weak self] in
+            turned.why = if let self { self.overtaken(stamp) ?? refusal() } else { Messages.paneChanged }
+            return turned.why == nil
+        }, { delivery in
+            switch delivery {
+            case .unknown: Notice.shared.show(Messages.sentUnknown)
+            case .partial: Notice.shared.show(Messages.sentPartly)
+            // Whoever knows more about why says it after this, in its place.
+            case .unsent, .refused: Notice.shared.show(turned.why ?? Messages.nothingSent, style: .neutral)
+            case .delivered: break
+            }
+        })
+        used()
+    }
+
+    /// What input made now is meant for. Taken before a question or a wait.
+    func stampNow() -> PaneStamp { PaneStamp(input: inputStamp(), program: files?.programShown) }
+
+    /// Why input meant for `stamp` can't be written now, for a notice; nil while it can. A fence that
+    /// was up then and came down since judged nothing about this input, so that counts too. Nothing
+    /// is meant for an early picture.
+    func changed(since stamp: PaneStamp) -> String? {
+        let now = inputStamp()
+        guard now.connected else { return Messages.stillReconnecting }
+        guard now == stamp.input, early.view == nil, !covered, !term.takesNothing else { return Messages.paneChanged }
+        return stamp.program.flatMap { files?.refusal($0, withFiles: false) }
+    }
+
+    /// The same for input the stream has, as its turn to leave comes: it was held by the fence that
+    /// came down.
+    func overtaken(_ stamp: PaneStamp) -> String? {
+        guard inputStamp().isSameBehindFence(as: stamp.input) else { return Messages.paneChanged }
+        return stamp.program.flatMap { files?.refusal($0, withFiles: false) }
     }
 
     func sendKey(_ bytes: [UInt8]) { stream.send(bytes) }
@@ -3232,4 +3302,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The computer may be back, or say for the first time how it takes files.
         if !composeSlot.draft.files.isEmpty { showDraft() }
     }
+}
+
+/// What input that waits for an answer or the disk was meant for: the stream's moment, and the
+/// program the person saw in front.
+struct PaneStamp {
+    var input: InputStamp
+    /// Nil where the pane has no server (a replay).
+    var program: FrontProgram?
 }

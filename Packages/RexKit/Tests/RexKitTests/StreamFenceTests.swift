@@ -1141,6 +1141,59 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, ["held\r"])
     }
 
+    /// "ls" is out as the fence goes up and holds its Return. Nobody knows whether "ls" arrived,
+    /// so the Return doesn't go alone.
+    func testAHeldReturnGoesWithTheWriteWhoseAnswerWasLost() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var dropped = 0
+        s.onInputDropped = { dropped += 1 }
+        link.held = [Self.write]
+        s.send(text: "ls")
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.fail(RexError.local("connection lost"))
+        let told = await eventually { !self.notices.isEmpty }
+        XCTAssertTrue(told)
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced }
+        await settle()
+        XCTAssertEqual(link.written, ["ls"])
+        XCTAssertEqual(notices, [.inputLost], "told once")
+        XCTAssertGreaterThan(dropped, 0)
+        // What is typed at the current screen goes as usual.
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["ls", "y"])
+    }
+
+    /// A message's text arrived behind the fence, and as the fence comes down its Return is no longer
+    /// wanted. The Return the fence held would submit the text all the same: it goes too.
+    func testAHeldReturnGoesWithTheMessageThatEndsAsTheFenceComesDown() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = [], wanted = true, dropped = 0
+        s.onInputDropped = { dropped += 1 }
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted }, ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        await settle()
+        wanted = false
+        socket.push(FakeLink.welcome())
+        let ended = await eventually { ends == [.partial] && !s.isFenced }
+        XCTAssertTrue(ended, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        XCTAssertGreaterThan(dropped, 0)
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
     /// The screen changes with a message half sent: its Return is dropped, it says so itself, and
     /// the fence doesn't say that nothing was sent.
     func testAMessageTheFenceCutSaysThatAPartArrived() async {
@@ -1162,6 +1215,53 @@ final class StreamFenceTests: XCTestCase {
         await settle()
         XCTAssertEqual(link.written, ["message"])
         XCTAssertEqual(told, [])
+    }
+
+    /// The same with the answer after the fence came down, and a Return typed between the two: it
+    /// would submit the part that arrived.
+    func testAReturnTypedBeforeTheAnswerOfACutMessageGoesWithIt() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertEqual(ends, [])
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        let ended = await eventually { ends == [.partial] }
+        XCTAssertTrue(ended, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
+    /// The report that the pane came to the front is nothing typed: when its answer is lost, what the
+    /// fence holds goes over the same screen.
+    func testALostFocusReportTakesNoHeldKeysAlong() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.held = [Self.write]
+        s.send(report: Array("\u{1b}[I".utf8), left: {})
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "x")
+        link.held = []
+        link.fail(RexError.local("connection lost"))
+        await settle()
+        s.send(text: "z")
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced && !s.hasPendingInput }
+        await settle()
+        XCTAssertEqual(link.written, ["\u{1b}[I", "xz"])
+        XCTAssertEqual(notices, [])
     }
 
     // MARK: A key that would leave in its own turn (`StreamLink.start`)

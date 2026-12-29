@@ -153,8 +153,13 @@ final class GhosttyTerminalView: UIView {
     /// The app is locked (`AppLock`): no key, text or paste is taken. Drawing goes on, so the
     /// pane is there at once when the lock's cover goes.
     var locked = false
+    /// A message of Compose is being saved before it goes (`TerminalHost.sendCompose`), for some
+    /// milliseconds: a key taken now would overtake it. The keyboard stays.
+    var saving = false {
+        didSet { if saving { stopKeyRepeat() } }
+    }
     /// Nothing typed or pasted is this pane's.
-    var takesNothing: Bool { covered || locked }
+    var takesNothing: Bool { covered || locked || saving }
 
     /// Drawables per pane's layer. Benchmark builds take `-drawables 2` to compare.
     nonisolated static let drawableCount: Int = {

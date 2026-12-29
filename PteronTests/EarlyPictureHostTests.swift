@@ -254,6 +254,32 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual(p.stream.fence.heldCount, 0, "nor after it went, behind the same fence")
     }
 
+    /// A question that was open when the picture came, and one asked under it, answered at any time.
+    func testNothingConfirmedAcrossItIsWritten() async throws {
+        let p = try await pane(old: true)
+        p.host.inputStamp = { [stream = p.stream] in
+            var stamp = stream.inputStamp
+            stamp.connected = true
+            return stamp
+        }
+        let before = p.host.stampNow()
+        XCTAssertNil(p.host.changed(since: before))
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        p.maker.answer()
+        XCTAssertNotNil(p.host.early.view)
+        XCTAssertNotNil(p.host.changed(since: before))
+        XCTAssertNotNil(p.host.overtaken(before), "nor what waited behind the fence")
+        let under = p.host.stampNow()
+        XCTAssertNotNil(p.host.changed(since: under))
+        await finish(p)
+        XCTAssertNil(p.host.early.view)
+        XCTAssertNotNil(p.host.changed(since: before))
+        XCTAssertNotNil(p.host.changed(since: under))
+        XCTAssertNil(p.host.changed(since: p.host.stampNow()))
+    }
+
     func testAFingerDownOnThePaneMakesNone() async throws {
         let p = try await pane(old: true)
         let finger = UITouch()

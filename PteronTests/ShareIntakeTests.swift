@@ -116,24 +116,30 @@ import Testing
         for (i, disk) in deaths.enumerated() { #expect(await drafts(after: disk) == [["once|file 0"], ["once|file 0"]], "death \(i)") }
     }
 
-    /// Sent the moment it is in the draft, before anything else is written, and the app ends:
-    /// what may have left never comes back.
-    @Test(arguments: [false, true]) func whatWasSentNeverComesBack(fileAlone: Bool) async throws {
+    /// Sent the moment it is in the draft, and the app ends once that is on disk: it is there once,
+    /// and says that it may be in the pane.
+    @Test(arguments: [false, true]) func whatWasSentIsThereOnce(fileAlone: Bool) async throws {
         let item = try share("once", files: ["a.txt"])
         let (intake, compose) = launch { [key] _ in .here(key) }
         #expect(await compose.ready())
         let slot = compose.slots.slot(for: key)
-        var disk: URL?
+        var sent: ComposeDraft?
         slot.shown = {
-            guard disk == nil, slot.draft.joined == [item.id], let file = slot.draft.files.first else { return }
+            guard sent == nil, slot.draft.joined == [item.id], let file = slot.draft.files.first else { return }
             slot.shown = nil
-            if let message = fileAlone ? slot.startSend(file: file.id) : slot.startSend() { slot.sendLeaves(message) }
+            sent = fileAlone ? slot.startSend(file: file.id) : slot.startSend()
             #expect(self.box.ids() == [], "it left the App Group before it could be sent")
-            disk = try? self.death()
         }
         intake.look()
         await done(intake)
-        #expect(await drafts(after: try #require(disk)) == (fileAlone ? [["once"], ["once"]] : [[], []]))
+        #expect(sent != nil)
+        #expect(await slot.secure())
+        let disk = try death()
+        #expect(await drafts(after: disk) == Array(repeating: fileAlone ? ["once", "|file 0"] : ["once|file 0"], count: 2))
+        let (_, next) = launch(on: disk) { [key] _ in .here(key) }
+        #expect(await next.ready())
+        let back = next.slots.slot(for: key)
+        #expect((fileAlone ? back.unsent.first : back.draft)?.maybeTyped == true)
     }
 
     /// What was typed there stays a draft of its own if the app ends before the two are one.
