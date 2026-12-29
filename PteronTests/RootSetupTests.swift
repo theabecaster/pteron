@@ -352,6 +352,14 @@ struct RootSetupTests {
         #expect(RootVersion(major: parts[0], minor: parts[1], patch: parts[2]) >= RootVersion.oldest)
     }
 
+    /// Root never takes the passcode, so no phone may read that it does, also one with no face or finger set up.
+    @Test func thePasscodeIsNeverNamed() {
+        #expect([.faceID, .touchID, .opticID, .none].map(LockMethod.biometryName) == ["Face ID", "Touch ID", "Optic ID", "Face ID"])
+        #expect(LockMethod.biometryName() != "Passcode")
+        let setup = RootSetup(id: UUID(), computer: "Studio", arch: .x86, center: RootWorld().center, isInFront: { true })
+        #expect(setup.methodName == LockMethod.biometryName())
+    }
+
     /// Both programs are published together, and a hash is a whole one.
     @Test func thePublishedHashesAreWholeOrNone() throws {
         #expect(RootProgram.hashes.isEmpty || Set(RootProgram.hashes.keys) == Set(RootArch.allCases))

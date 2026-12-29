@@ -137,7 +137,7 @@ final class RootSetup {
     static let again = Duration.seconds(2)
 
     init(id: UUID, computer: String, arch: RootArch?, hashes: [RootArch: String] = RootProgram.hashes, center: RootCenter,
-         method: @escaping @MainActor () -> String = { LockMethod.read().name }, isOff: @escaping @MainActor () -> Bool = { false },
+         method: @escaping @MainActor () -> String = { LockMethod.biometryName() }, isOff: @escaping @MainActor () -> Bool = { false },
          isInFront: @escaping @MainActor () async -> Bool) {
         self.id = id
         self.computer = computer

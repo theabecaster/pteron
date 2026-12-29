@@ -116,7 +116,7 @@ final class RootLook {
         var approve: @MainActor (RootRequest, _ signature: Data, _ mayLeave: @escaping @MainActor () -> Bool) async -> RootApproval
         var deny: @MainActor (RootRequest) async -> RootDenial
         /// "Face ID", or what this phone has in its place.
-        var method: @MainActor () -> String = { LockMethod.read().name }
+        var method: @MainActor () -> String = { LockMethod.biometryName() }
         var now: @MainActor () -> ContinuousClock.Instant = { .now }
         var sleep: @MainActor (ContinuousClock.Instant) async -> Void = { try? await Task.sleep(until: $0, clock: .continuous) }
     }
@@ -337,7 +337,7 @@ final class RootLook {
 extension RootLook.Parts {
     /// One computer, asked through its Beacon.
     @MainActor
-    static func live(_ center: RootCenter, _ id: UUID, method: @escaping @MainActor () -> String = { LockMethod.read().name },
+    static func live(_ center: RootCenter, _ id: UUID, method: @escaping @MainActor () -> String = { LockMethod.biometryName() },
                      isInFront: @escaping @MainActor () async -> Bool) -> Self {
         // The pairing of the request that was read: one made since has other keys.
         var pairing: RootPairing?
