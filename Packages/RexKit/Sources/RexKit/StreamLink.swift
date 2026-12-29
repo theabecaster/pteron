@@ -142,11 +142,19 @@ public protocol StreamSocket: AnyObject {
     func close()
     /// Returns when the server answers a ping; throws when the socket fails first.
     func ping() async throws
+    /// As `ping()`, but the answer counts only once every message that came before it was
+    /// received and the next `receive` was called: a pane that asks this has used all of them.
+    func pingBehindMessages() async throws
     /// Drops the connection without a status 1000 close, so the server keeps the stream for a RESUME.
     /// A `receive` that is waiting throws.
     func abort()
     /// The server's close status, or 0 if there is none (yet).
     var closeCode: Int { get }
+}
+
+extension StreamSocket {
+    /// For a socket whose pong keeps its place behind the messages, as URLSession's does.
+    public func pingBehindMessages() async throws { try await ping() }
 }
 
 extension RexControl: StreamLink {

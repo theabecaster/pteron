@@ -1890,6 +1890,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The Mac's size can come while the app still runs here: the screen the user saw stays
         // on show at its own grid, never stretched to another (`AwayFrame`).
         if away.left(showing: localGrid, hasScreen: hasScreen, inWindow: window != nil) { term.holdWhileAway() }
+        // Also when an earlier absence's frame is still the one on show.
+        if away.isOn { stream.leftFront() }
     }
 
     @objc private func willForeground() {

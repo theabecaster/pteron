@@ -49,6 +49,11 @@ import Foundation
 /// comes down over an exact screen, dropped with the same notice otherwise (`onStale`). With
 /// keys held as well, both are judged as one: sent in the order they were typed, or both dropped.
 ///
+/// **After a kept frame** (`mustCompare`): the host kept a frame on show while the app was away and
+/// the stream ran on, so an exact fence says nothing about it. Held and queued input then goes
+/// only if the screen is still that frame. Anything that came since the fence went up is judged as
+/// above: it is no matter of the frame, and queued input alone is dropped for it.
+///
 /// **Everything else** (mouse reports, key-bound server actions, forwarded keys, typed paths)
 /// is the caller's to drop while `isUp`; `noteDropped()` tells the user, once per fence.
 ///
@@ -95,6 +100,8 @@ final class CatchUpFence {
     /// Whether the screen as parsed is the one on show when the fence went up, with the same
     /// modes: the sink kept that screen on show, so keys typed meanwhile were typed at it.
     var sameScreen: (@MainActor () -> Bool)?
+    /// Input queued before the fence went up waits for it.
+    var inputWaits: (@MainActor () -> Bool)?
 
     private(set) var isUp = false
     /// A fit claim is on its way: its resize will change the screen.
@@ -106,6 +113,8 @@ final class CatchUpFence {
     /// The fence went up over a screen the user saw: keys are held even after output came, and
     /// go if the screen comes back the same (`sameScreen`).
     private var overScreen = false
+    /// An exact screen is not enough: it has to be the frame that was kept on show (`mustCompare`).
+    private var comparesFrame = false
     /// Our own resize came back in the stream since the fence went up.
     private var echoed = false
     /// That resize changed the pane's size: the program redraws for it.
@@ -154,6 +163,7 @@ final class CatchUpFence {
         hasArrived = false
         self.exact = exact
         overScreen = exact
+        comparesFrame = false
         echoed = false
         resized = false
         redrawing = false
@@ -182,6 +192,13 @@ final class CatchUpFence {
         // Keys held for a screen that changed go only if it comes back the same (`sameScreen`).
         if !held.isEmpty, !overScreen { drop() }
         noteActivity()
+    }
+
+    /// The user is back at a frame that was kept on show while the stream ran on: input goes only
+    /// if the screen is still that one. Lasts until the fence comes down, through any drop.
+    func mustCompare() {
+        guard isUp else { return }
+        comparesFrame = true
     }
 
     /// The pane is gone: held keys can never be sent, and the user is told.
@@ -385,6 +402,11 @@ final class CatchUpFence {
     }
 
     private func lower() {
+        if comparesFrame, exact, !dropped, !held.isEmpty || inputWaits?() == true, sameScreen?() != true {
+            exact = false
+            overScreen = false
+            changedSince = true
+        }
         let keys = held
         // Over a screen that changed, the keys go only if it came back the same: a program that
         // redrew for a new size, or for the size it had, shows what the user typed at.

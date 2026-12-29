@@ -328,4 +328,39 @@ final class StreamSnapshotFaultTests: XCTestCase {
         XCTAssertEqual(sink.snapshots, 2)
         XCTAssertEqual(sink.screens, [])
     }
+
+    // MARK: A screen drawn as text
+
+    /// The text is with the sink and not parsed yet when the pane parks and comes back: what the
+    /// user sees is a blank pane, or the screen before it.
+    func testAKeyTypedBeforeADrawnTextIsParsedStaysHere() async {
+        for hadScreen in [false, true] {
+            let link = FakeLink()
+            let (s, sink) = stream(link)
+            if hadScreen {
+                s.start()
+                await catchUp(s, link)
+            }
+            sink.parsesLate = true
+            s.snapshotRestoreFailed(of: s.snapshotSerial)
+            if !hadScreen { s.start() }
+            let drawn = await eventually { s.isLive && sink.screens == ["text"] }
+            XCTAssertTrue(drawn)
+            s.park()
+            s.unpark()
+            XCTAssertEqual(sink.raisedOver.last, hadScreen)
+            s.send(text: "k")
+            let resumed = await eventually { link.sockets.count == 2 && s.isLive }
+            XCTAssertTrue(resumed)
+            sink.finishParsing()
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(link.written, [], "had a screen: \(hadScreen)")
+            // Parsed: from here on it is the pane's screen.
+            s.park()
+            s.unpark()
+            XCTAssertEqual(sink.raisedOver.last, true)
+        }
+    }
 }

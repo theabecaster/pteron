@@ -252,6 +252,8 @@ final class FakeSocket: StreamSocket {
 
     enum PingPlan {
         case answer, fail, silent
+        /// Each ping waits for the test's `pong()`, or fails with the socket.
+        case held
         /// The ping goes through `awaitPong()` to a task that calls its handler as URLSession
         /// has: with `first`, then, when `twice`, again at once with an error, and once more with
         /// an error when the socket ends.
@@ -262,6 +264,13 @@ final class FakeSocket: StreamSocket {
     private(set) var pings = 0
     private(set) var aborted = false
     private var pongTasks: [TwicePongTask] = []
+    private var heldPings: [CheckedContinuation<Void, Error>] = []
+
+    /// Answers the oldest held ping.
+    func pong() {
+        guard !heldPings.isEmpty else { return XCTFail("no ping is waiting") }
+        heldPings.removeFirst().resume()
+    }
 
     func ping() async throws {
         pings += 1
@@ -274,6 +283,8 @@ final class FakeSocket: StreamSocket {
         case .silent:
             // A half-open connection: no answer, ever.
             try await Task.sleep(for: .seconds(3600))
+        case .held:
+            try await withCheckedThrowingContinuation { heldPings.append($0) }
         case .urlSession(let first, let twice):
             let task = TwicePongTask(first, twice: twice)
             pongTasks.append(task)
@@ -290,6 +301,9 @@ final class FakeSocket: StreamSocket {
     /// The socket ended: URLSession calls each pong handler (again) with an error.
     private func endPongs() {
         for t in pongTasks { t.callAgain(URLError(.cancelled)) }
+        let failed = heldPings
+        heldPings = []
+        for c in failed { c.resume(throwing: URLError(.cancelled)) }
     }
 
     private func deliver(_ r: Result<Data?, Error>) {
