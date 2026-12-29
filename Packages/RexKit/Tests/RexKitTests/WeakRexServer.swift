@@ -33,7 +33,9 @@ final class WeakRexServer {
     var replyBytes: [String: Int] = [:]
     /// The history in a new stream's snapshot.
     var snapshotBytes = 300_000
-    /// The most one message of a stream holds.
+    /// Rex cuts what a stream has to say at once, a snapshot or what a RESUME missed, every so many bytes.
+    static let mostInAMessage = 65_536
+    /// The most one message holds of what a program writes while its pane is connected.
     var messageBytes = 4096
 
     private var clients: [Client] = []
@@ -191,14 +193,14 @@ final class WeakRexServer {
         streams[i].token = number()
         let ms = UInt64(Self.keeps * 1000)
         socket.push(Data([0x81] + streams[i].token + [0, 0, 0] + Self.bytes(ms).prefix(4) + Self.bytes(streams[i].nonce)))
-        say(streams[i].log[from...], on: socket)
+        say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)
     }
 
-    private func say(_ bytes: ArraySlice<UInt8>, on socket: WeakSocket) {
+    private func say(_ bytes: ArraySlice<UInt8>, on socket: WeakSocket, cut: Int) {
         var rest = bytes
         while !rest.isEmpty {
-            socket.push(Data(rest.prefix(messageBytes)))
-            rest = rest.dropFirst(messageBytes)
+            socket.push(Data(rest.prefix(cut)))
+            rest = rest.dropFirst(cut)
         }
     }
 
@@ -207,7 +209,7 @@ final class WeakRexServer {
         for i in streams.indices where streams[i].block == block {
             let out = [UInt8](repeating: 0x2e, count: count)
             streams[i].log += out
-            if let socket = streams[i].socket { say(out[...], on: socket) }
+            if let socket = streams[i].socket { say(out[...], on: socket, cut: messageBytes) }
         }
     }
 }

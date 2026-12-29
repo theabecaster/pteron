@@ -13,10 +13,18 @@ final class WeakControlTests: XCTestCase {
     func testALargeReplyBesideASnapshotKeepsTheConnection() async {
         for c in S.sockets + S.channels {
             for loss in [0, 0.08] {
-                let f = await S.longReply(c.losing(loss), for: 90)
+                // Over SSH the pong is behind both. With the losses 480 KB take the whole minute
+                // that any wait has, so there the history is shorter.
+                let history = c.kind == .channels && loss > 0 ? 250_000 : 300_000
+                let f = await S.longReply(c.losing(loss), history: history, for: 90)
                 XCTAssertEqual(f.drops, [], "\(c), loss \(loss)")
                 XCTAssertEqual(f.attempts, [], "\(c), loss \(loss)")
                 XCTAssertGreaterThan(f.firstPong ?? 0, plainDeadline(c), "\(c), loss \(loss): the pong proves nothing if it was in time")
+                // Its snapshot comes in messages of eight seconds each, and longer beside the reply.
+                XCTAssertEqual(f.panes[0].sockets, 2, "\(c), loss \(loss): the one before the snapshot, and the snapshot's")
+                XCTAssertEqual(f.resumes, 0, "\(c), loss \(loss)")
+                XCTAssertEqual(f.panes[0].snapshotEnds.count, 1, "\(c), loss \(loss)")
+                XCTAssertEqual(f.panes[0].pings.count, 0, "\(c), loss \(loss): nobody asks a pane that is still loading")
             }
         }
     }

@@ -22,6 +22,21 @@ final class WeakReturnTests: XCTestCase {
         }
     }
 
+    /// Between two of its messages a snapshot is silent for far longer than a return's waits.
+    func testAReturnInTheMiddleOfASnapshotKeepsItsSocket() async throws {
+        for c in WeakScenarios.sockets + WeakScenarios.channels {
+            let f = await WeakScenarios.comeBackInASnapshot(c)
+            XCTAssertEqual(f.drops, [], "\(c)")
+            XCTAssertEqual(f.resumes, 0, "\(c)")
+            XCTAssertEqual(f.snapshots, 0, "\(c)")
+            let pane = f.panes[0]
+            XCTAssertEqual(pane.snapshotEnds.count, 1, "\(c)")
+            let pong = try XCTUnwrap(pane.pings.first?.pong, "\(c)")
+            XCTAssertEqual(pane.fence.map(\.up), [false], "\(c)")
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(pane.fence.last).at, pong, "\(c)")
+        }
+    }
+
     /// Nothing more comes on the control socket, nor for the second pane, while the first one is busy.
     /// Its bytes keep the control connection past the deadline; from there on each pane answers for
     /// itself.
