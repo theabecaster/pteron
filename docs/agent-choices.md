@@ -195,10 +195,15 @@ for. The numbers are points: the most the opened notification shows, and what th
 On the 13 mini that leaves less than a line, so the app asks for 844 points there. On its side an iPhone shows the
 worst text whole too.
 
-Not measured: a real phone, its locked Lock Screen, a watch, an iPad, the open Duo, and Display Zoom, which the app sees only as a smaller screen. A text size
-that is set for Pteron alone (Settings → Accessibility → Per-App Settings) is what the app reads, while iOS draws the notification
-in its own. After a change to the limit, or with a new iOS, measure again with the widest characters, the most lines, the
-longest title and subtitle, and a mark at the end.
+Not measured: a real phone, its locked Lock Screen, a watch, an iPad, the open Duo, and Display Zoom, which the app
+sees only as a smaller screen.
+
+One gap remains: a text size that is set for Pteron alone (Settings → Accessibility → Per-App Settings) is what the app
+reads, while iOS draws the notification in the system's own. With a larger system size than Pteron's, Allow Once can be
+offered, and answer, beside a text that was cut.
+
+After a change to the limit, or with a new iOS, measure again with the widest characters, the most lines, the longest
+title and subtitle, and a mark at the end.
 
 On the simulated iPhone 17 the closed notification showed four lines of the text at the standard size,
 about 130 characters, and six short lines at the largest; the rest was cut with an ellipsis. Its buttons show only
