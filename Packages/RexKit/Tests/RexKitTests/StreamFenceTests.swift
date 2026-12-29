@@ -1332,6 +1332,93 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
+    /// With a paste queued behind that report the paste is lost, and the Return the fence holds would
+    /// run the line without it: it goes too, and the loss counts.
+    func testALostFocusReportWithAPasteBehindItTakesTheHeldReturnAlong() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(report: Array("\u{1b}[I".utf8), left: {})
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(Array("paste".utf8), thenAlone: [], ended: { ends.append($0) })
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        let stamp = s.inputStamp, typed = s.control.inputActivity.typed(in: s.blockID)
+        link.held = []
+        link.fail(RexError.local("connection lost"))
+        let ended = await eventually { ends == [.unsent] }
+        XCTAssertTrue(ended, "\(ends)")
+        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+        XCTAssertGreaterThan(s.control.inputActivity.typed(in: s.blockID), typed)
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced }
+        await settle()
+        XCTAssertEqual(link.written, ["\u{1b}[I"])
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["\u{1b}[I", "y"])
+    }
+
+    /// The fence drops the Return of a message whose text arrived, and a paste queued behind it: the
+    /// message says last that a part arrived, and by then the loss is counted.
+    func testAMessageThatHadBegunSaysSoAfterWhatWasDroppedBehindIt() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [String] = [], counted: [Bool] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append("message \($0)") })
+        _ = await eventually { link.waitingCount == 1 }
+        let stamp = s.inputStamp
+        s.send(Array("paste".utf8), thenAlone: [], ended: {
+            ends.append("paste \($0)")
+            counted.append(s.inputStamp.lostInput(since: stamp))
+        })
+        let socket = await dropAndWaitForResume(link, s)
+        link.held = []
+        link.release()
+        await settle()
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let ended = await eventually { ends.count == 2 && !s.isFenced }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(ends, ["paste unsent", "message partial"])
+        XCTAssertEqual(counted, [true])
+        XCTAssertEqual(link.written, ["message"])
+    }
+
+    /// The pane's tab moves with a key queued and a Return held behind it: neither goes through the new
+    /// session, and nor does a Return typed before the new screen is there.
+    func testAMoveThatDropsQueuedKeysTakesTheHeldReturnAlong() async {
+        for fenced in [true, false] {
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            sink.screenItHeld = true
+            notices = []
+            link.held = [Self.write]
+            s.send(text: "a")
+            _ = await eventually { link.waitingCount == 1 }
+            s.send(text: "b")
+            if fenced {
+                _ = await dropAndWaitForResume(link, s)
+                s.send(text: "\r")
+            }
+            let stamp = s.inputStamp, sockets = link.sockets.count
+            s.moved(to: "session:other")
+            XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+            s.send(text: "\r")
+            link.held = []
+            link.release()
+            let opened = await eventually { link.sockets.count > sockets }
+            XCTAssertTrue(opened)
+            await catchUp(s, link)
+            await settle()
+            XCTAssertEqual(link.written, ["a"], "fenced: \(fenced)")
+            XCTAssertEqual(notices, [waiting], "told once")
+            s.send(text: "y")
+            XCTAssertEqual(link.written, ["a", "y"])
+        }
+    }
+
     // MARK: A key that would leave in its own turn (`StreamLink.start`)
 
     /// Behind the fence no request starts, in the key's turn or later; when the fence comes

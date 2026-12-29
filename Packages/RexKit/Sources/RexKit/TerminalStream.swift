@@ -960,6 +960,11 @@ public final class TerminalStream {
         guard session != sessionID else { return }
         sessionID = session
         token = nil
+        // The fence goes up first, so what is typed from here on doesn't go without what is lost.
+        if !stopped, inFlight && textIsOut || inputQueue.contains(where: { !Self.isFocusReport($0) }) {
+            fence.raise(exact: hasScreen)
+            fence.noteDropped()
+        }
         dropInput()
         guard !stopped else { return }
         restart()
@@ -2400,8 +2405,15 @@ public final class TerminalStream {
 
     /// The pane came to the front or left it: the one report that nobody's hand made. It changes
     /// nothing in what a program is being told, unlike a click or a wheel turn.
-    private static func isFocusReport(_ bytes: [UInt8]) -> Bool {
+    public static func isFocusReport(_ bytes: [UInt8]) -> Bool {
         bytes == [0x1b, 0x5b, 0x49] || bytes == [0x1b, 0x5b, 0x4f]
+    }
+
+    private static func isFocusReport(_ item: InputItem) -> Bool {
+        switch item {
+        case .text(let text, _, _): isFocusReport(Array(text.utf8))
+        case .work(let work, _): work.focusReport
+        }
     }
 
     /// What the fence held and lets through: checked as UTF-8 when it was typed. With a message
@@ -2446,7 +2458,7 @@ public final class TerminalStream {
         inFlight = true
         cutFront()
         let item = inputQueue.removeFirst()
-        textIsOut = if case .text = item { true } else { false }
+        textIsOut = if case .text = item { !Self.isFocusReport(item) } else { false }
         messageOut = item.message
         leftThrough = item.through
         flightID += 1
@@ -2587,7 +2599,7 @@ public final class TerminalStream {
             let delivery = Delivery(failure: failure)
             // Nobody knows whether it ran: what was typed behind it goes, as for a key.
             if delivery == .unknown, current, epoch == inputEpoch {
-                if work.focusReport { dropQueue(ended: true, echo: .unknown) } else { dropBehind(.unknown) }
+                dropQueue(ended: true, echo: .unknown, lost: !work.focusReport)
             } else if failure != nil, epoch == inputEpoch {
                 echoCleared(delivery == .unknown ? .unknown : .refused, through: seq(item))
             }
@@ -2704,9 +2716,10 @@ public final class TerminalStream {
 
     private func dropInput() {
         inputEpoch += 1
-        dropQueue(echo: .stopped)
         // Nobody will hear how the write that is out ends.
-        if inFlight, textIsOut { onInputDropped?() }
+        let outIsLost = inFlight && textIsOut
+        dropQueue(echo: .stopped, lost: outIsLost)
+        if outIsLost { onInputDropped?() }
     }
 
     /// What was typed behind input that is lost, or arrived in part, never goes without it: the
@@ -2714,23 +2727,32 @@ public final class TerminalStream {
     ///
     /// Every way a message is given up on ends here while the stream goes on, whole or in part.
     private func dropBehind(_ reason: EchoClearReason) {
-        // Whoever read the pane before this and would type there now sees that it changed.
-        control.inputActivity.noteTyped(in: blockID)
-        dropQueue(ended: true, echo: reason)
-        fence.dropHeld()
+        dropQueue(ended: true, echo: reason, lost: true)
     }
 
-    /// Empties the queue. Input that goes once or not at all is told that it never left. Every
-    /// guess goes with it (`echo` says why).
-    private func dropQueue(ended: Bool = false, echo reason: EchoClearReason = .dropped) {
+    /// Empties the queue: the one place that does. Input that goes once or not at all is told that
+    /// it never left. Every guess goes with it (`echo` says why).
+    ///
+    /// Input dropped here counts as lost, whoever drops it, and what the fence holds behind it goes
+    /// too. So does input that is lost already (`lost`). A focus report alone is no input.
+    private func dropQueue(ended: Bool = false, echo reason: EchoClearReason, lost: Bool = false) {
         let dropped = inputQueue
         inputQueue.removeAll()
+        // Before anyone is told: whoever read the pane before this and would type there now sees
+        // that it changed.
+        if lost || dropped.contains(where: { !Self.isFocusReport($0) }) {
+            control.inputActivity.noteTyped(in: blockID)
+            fence.dropHeld()
+        }
         echoCleared(reason)
+        if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
+        // A message that had begun to leave says so last: its warning stays on screen.
+        var begun: Message?
         for item in dropped {
             switch item {
             case .text(_, _, let message?):
                 // With a piece of it out, that piece's answer says what became of the message.
-                if isOut(message) { message.cut = true } else { message.ends(.unsent) }
+                if isOut(message) { message.cut = true } else if message.arrived { begun = message } else { message.ends(.unsent) }
             case .text: break
             case .work(let work, _):
                 work.once?(.unsent)
@@ -2738,7 +2760,7 @@ public final class TerminalStream {
                 if ended, work.once == nil { work.ended?(false) }
             }
         }
-        if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
+        begun?.ends(.unsent)
     }
 
     /// How input that goes once or not at all (`sendOnce`), or a message (`send(_:thenAlone:)`), ended.
