@@ -740,6 +740,12 @@ public final class TerminalStream {
     private func wireFence() {
         fence.onChange = { [weak self] up in
             guard let self else { return }
+            // A focus report made before it may be for another program by now: the sink says anew where
+            // the pane is, to one that asks.
+            if !up, self.inputQueue.contains(where: Self.isFocusReport) {
+                self.inputQueue.removeAll(where: Self.isFocusReport)
+                self.echoCleared(.dropped)
+            }
             self.sink?.streamFence(up, screen: self.hasScreen)
             // What waited in the queue behind the fence goes now.
             if !up { self.pump() }
@@ -2327,8 +2333,7 @@ public final class TerminalStream {
             _ = noteInput(EchoInputClassifier.boundary(bytes))
             return true
         }
-        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes),
-                            typing: !(report && Self.isFocusReport(bytes)))
+        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes))
         append(text, through: seq)
         return true
     }
@@ -2404,7 +2409,8 @@ public final class TerminalStream {
     @discardableResult
     public func send(report bytes: [UInt8]) -> Bool {
         guard !fence.isUp else { return false }
-        return send(bytes, report: true)
+        // Losing one loses nothing typed, so it never goes as text.
+        return Self.isFocusReport(bytes) ? send(report: bytes, left: {}) : send(bytes, report: true)
     }
 
     /// The pane came to the front or left it: the one report that nobody's hand made. It changes
@@ -2415,8 +2421,7 @@ public final class TerminalStream {
 
     private static func isFocusReport(_ item: InputItem) -> Bool {
         switch item {
-        // Compared in place: a paste may be long.
-        case .text(let text, _, _): text.utf8.elementsEqual("\u{1b}[I".utf8) || text.utf8.elementsEqual("\u{1b}[O".utf8)
+        case .text: false
         case .work(let work, _): work.focusReport
         }
     }
@@ -2463,7 +2468,7 @@ public final class TerminalStream {
         inFlight = true
         cutFront()
         let item = inputQueue.removeFirst()
-        textIsOut = if case .text = item { !Self.isFocusReport(item) } else { false }
+        textIsOut = if case .text = item { true } else { false }
         messageOut = item.message
         leftThrough = item.through
         flightID += 1

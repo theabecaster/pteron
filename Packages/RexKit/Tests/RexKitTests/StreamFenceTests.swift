@@ -18,6 +18,7 @@ final class StreamFenceTests: XCTestCase {
         /// What `streamShowsScreenItHeld` answers: the screen came back the one on show.
         var screenItHeld = false
         private(set) var screenAsked = 0
+        var fenceDown: (() -> Void)?
         func streamShowsScreenItHeld() -> Bool {
             screenAsked += 1
             return screenItHeld
@@ -35,6 +36,7 @@ final class StreamFenceTests: XCTestCase {
         func streamFence(_ up: Bool, screen: Bool) {
             fence.append(up)
             screens.append(screen)
+            if !up { fenceDown?() }
         }
         func streamWhenParsed(_ done: @escaping @MainActor () -> Void) {
             if parsesLate { parsed.append(done) } else { done() }
@@ -1339,22 +1341,67 @@ final class StreamFenceTests: XCTestCase {
     /// The report that the pane came to the front is nothing typed: when its answer is lost, what the
     /// fence holds goes over the same screen.
     func testALostFocusReportTakesNoHeldKeysAlong() async {
+        for report in ["\u{1b}[I", "\u{1b}[O"] {
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            link.held = [Self.write]
+            s.send(report: Array(report.utf8))
+            _ = await eventually { link.waitingCount == 1 }
+            let socket = await dropAndWaitForResume(link, s)
+            s.send(text: "x")
+            link.held = []
+            link.fail(RexError.local("connection lost"))
+            await settle()
+            s.send(text: "z")
+            socket.push(FakeLink.welcome())
+            _ = await eventually { !s.isFenced && !s.hasPendingInput }
+            await settle()
+            XCTAssertEqual(link.written, [report, "xz"])
+            XCTAssertEqual(notices, [])
+        }
+    }
+
+    /// The app leaves with a write out, and the report of it waits. Back, the fence comes down over the
+    /// same screen: the old report never goes, as another program may be in front, and one that asks
+    /// for reports hears once where its pane is now, behind what was typed before.
+    func testAQueuedFocusReportIsSaidAnewAsTheFenceComesDown() async {
+        for asks in [false, true] {
+            for typed in [false, true] {
+                let link = FakeLink()
+                let (s, sink, _) = await current(link)
+                link.held = [Self.write]
+                s.send(text: "a")
+                _ = await eventually { link.waitingCount == 1 }
+                s.send(report: Array("\u{1b}[O".utf8))
+                if typed { s.send(text: "b") }
+                if asks { sink.fenceDown = { [weak s] in s?.send(report: Array("\u{1b}[I".utf8)) } }
+                let socket = await dropAndWaitForResume(link, s)
+                link.held = []
+                link.release()
+                await settle()
+                socket.push(FakeLink.welcome())
+                _ = await eventually { !s.isFenced && !s.hasPendingInput }
+                await settle()
+                XCTAssertEqual(link.written, ["a"] + (typed ? ["b"] : []) + (asks ? ["\u{1b}[I"] : []))
+                XCTAssertEqual(notices, [])
+            }
+        }
+    }
+
+    /// Without a fence a report keeps its place among the keys.
+    func testAFocusReportKeepsItsPlaceAmongTheKeys() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
         link.held = [Self.write]
-        s.send(report: Array("\u{1b}[I".utf8), left: {})
+        s.send(text: "a")
         _ = await eventually { link.waitingCount == 1 }
-        let socket = await dropAndWaitForResume(link, s)
-        s.send(text: "x")
+        s.send(text: "b")
+        s.send(report: Array("\u{1b}[O".utf8))
+        s.send(text: "c")
         link.held = []
-        link.fail(RexError.local("connection lost"))
-        await settle()
-        s.send(text: "z")
-        socket.push(FakeLink.welcome())
-        _ = await eventually { !s.isFenced && !s.hasPendingInput }
-        await settle()
-        XCTAssertEqual(link.written, ["\u{1b}[I", "xz"])
-        XCTAssertEqual(notices, [])
+        link.release()
+        _ = await eventually { !s.hasPendingInput }
+        XCTAssertEqual(link.written.joined(), "ab\u{1b}[Oc")
     }
 
     /// With a paste queued behind that report the paste is lost, and the Return the fence holds would
