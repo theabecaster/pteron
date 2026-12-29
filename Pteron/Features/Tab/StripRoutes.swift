@@ -88,7 +88,7 @@ struct StripRoutes {
             if let ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window)) {
                 dialogs.askCloseTab(target, ask)
             } else {
-                close(target)
+                Task { await close(target) }
             }
         case .closeOthers:
             let others = ids.filter { $0 != tab }
@@ -119,22 +119,20 @@ struct StripRoutes {
         dialogs.closingTab = nil
         return Task {
             guard let t = asked, await t.mayClose() else { return nil }
-            close(t)
+            await close(t)
             return t
         }
     }
 
     /// Closes the tab. When it is the tab on screen, the next one shows as soon as the server
     /// has closed it, as the title bar's Close Tab does (`WindowModel.closedTab`).
-    private func close(_ t: SidebarActions.Target) {
+    private func close(_ t: SidebarActions.Target) async {
         guard let w = t.windowID else { return }
         // The app too: the window doesn't keep it.
         let appWindow = appWindow, app = appWindow.app
         let sel = Selection(serverID: t.server.id, sessionID: t.sessionID, windowID: w)
-        Task {
-            guard await t.server.closeWindow(t.sessionID, w) else { return }
-            withExtendedLifetime(app) { appWindow.closedTab(sel) }
-        }
+        guard await t.server.closeWindow(t.sessionID, w) else { return }
+        withExtendedLifetime(app) { appWindow.closedTab(sel) }
     }
 }
 

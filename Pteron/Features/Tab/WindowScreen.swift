@@ -315,8 +315,8 @@ struct WindowScreen: View {
             guard await server.mayClose(c.question) else { return }
             switch c.question.target {
             case .pane(let b): await server.closeBlock(sid, b)
-            case .tab(let id): closeTab(server, sid, id)
-            case .panes(let ids, _, let tab): closeOthers(ids, server, sid, tab)
+            case .tab(let id): await closeTab(server, sid, id)
+            case .panes(let ids, _, let tab): await closeOthers(ids, server, sid, tab)
             // Asked elsewhere (`SidebarActions`).
             case .session, .tabs: break
             }
@@ -542,20 +542,18 @@ struct WindowScreen: View {
             self.ask(.tab(windowID), .tab(ask))
             return
         }
-        closeTab(server, sessionID, windowID)
+        Task { await closeTab(server, sessionID, windowID) }
     }
 
     /// Closes a tab: this one, or the one a question was asked about. The model then shows the tab
     /// viewed before it, else its neighbour, as it does whenever the tab on screen closes
     /// (`CloseNext`).
-    private func closeTab(_ server: ServerConnection, _ sid: String, _ wid: String) {
+    private func closeTab(_ server: ServerConnection, _ sid: String, _ wid: String) async {
         let appWindow = appWindow
         // The window doesn't keep the app.
         let app = appWindow.app
-        Task {
-            guard await server.closeWindow(sid, wid) else { return }
-            withExtendedLifetime(app) { appWindow.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid)) }
-        }
+        guard await server.closeWindow(sid, wid) else { return }
+        withExtendedLifetime(app) { appWindow.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid)) }
     }
 
     /// A sideways swipe on tiled pane `b` of a tab without a float on screen: the next or previous
@@ -646,7 +644,8 @@ struct WindowScreen: View {
             balance: { balance() },
             closeOthers: {
                 guard let t = arrangeTarget(.closeOthers) else { return }
-                closeOthers(PaneScope.arrangeable(window: t.window).filter { $0 != t.block }, server, sessionID, windowID)
+                let ids = PaneScope.arrangeable(window: t.window).filter { $0 != t.block }
+                Task { await closeOthers(ids, server, sessionID, windowID) }
             },
             moveTab: { moveTab(by: $0) },
             dragTab: { gap in
@@ -771,11 +770,11 @@ struct WindowScreen: View {
             .several(ids.count, agent: ids.contains(where: server.holdsAgent)))
     }
 
-    private func closeOthers(_ ids: [String], _ server: ServerConnection, _ sid: String, _ tab: String) {
+    private func closeOthers(_ ids: [String], _ server: ServerConnection, _ sid: String, _ tab: String) async {
         guard server.capabilities.paneSupport.has(.closeOthers) else { Haptic.bump(); return }
         // One pane is left: phone zoom means nothing there.
         PhoneState.shared.zoomed.remove(tab)
-        Task { await server.closeBlocks(sid, ids) }
+        await server.closeBlocks(sid, ids)
     }
 
     /// A tab a pane left keeps the phone's zoom only while it still has several panes.
@@ -1805,7 +1804,7 @@ struct TabCard: View {
         .confirmationDialog(CloseTabAsk.title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
                             titleVisibility: .visible, presenting: ask) { _ in
             Button("Close Tab", role: .destructive) {
-                if let question { Task { if await server.mayClose(question) { close() } } }
+                if let question { Task { if await server.mayClose(question) { await close() } } }
             }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
@@ -1823,12 +1822,12 @@ struct TabCard: View {
         if let ask {
             question = server.closeQuestion(sessionID, .tab(window.id), says: .tab(ask))
         } else {
-            close()
+            Task { await close() }
         }
     }
 
-    private func close() {
-        Task { await server.closeWindow(sessionID, window.id) }
+    private func close() async {
+        await server.closeWindow(sessionID, window.id)
     }
 
     /// What VoiceOver reads for a card: "build, Waiting for you, 2 panes". Not the preview, which

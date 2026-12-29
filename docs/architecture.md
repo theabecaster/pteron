@@ -227,23 +227,23 @@ Close Session, Close Tab, Close Other Tabs, Close Pane and Close Other Panes ask
 `CloseQuestion` wherever they are asked: the sidebar, the strip and its popover, the palette and the
 keys, the pane menu, a card of All Tabs. It holds the ids it was asked about, the connection
 (`connectionSerial`) and what its words said, and its answer is checked at the tap
-(`ServerConnection.mayClose`). Close Other Tabs closes one tab after another, so the tabs that are
-left are checked again before each, and the first that isn't as it was ends it. The question stays up until it is answered: one that went by itself
-could leave a tap to land on the terminal under it. The answer closes nothing, and a notice says
-why, when:
+(`ServerConnection.mayClose`). A read of the agents, the session's layout or one of those panes that
+is under way then is waited for, 3 s at most: after an event the layout is known again in about
+0.1 s. After that what is known decides, so a read that fails never keeps a close from a computer
+that answers. Close Other Tabs closes one tab after another and waits for nothing in between: it
+ends when the connection dropped, or when the next tab is known to hold a pane the question didn't
+(`mayGoOn`). The question stays up until it is answered: one that went by itself could leave a tap
+to land on the terminal under it. The answer closes nothing, and a notice says why, when:
 
 - **The connection dropped since**, also when it is back: "Couldn't close the session. The
   connection to Desk dropped."
-- **What the computer holds now isn't known**: it hasn't been read on this connection
-  (`agentStatesKnown`), the session's layout changed and hasn't been read since (`layoutKnown`), or
-  the words speak of agents and a pane's statuses couldn't be read: "Desk is still reconnecting. Try
-  again in a moment." While connected the answer first waits for that read, 3 s at most, and asks for
-  it again when it had failed: after an event the layout is known again in about 0.1 s, and the close
-  goes on by itself.
+- **What the computer holds isn't known**: its tabs and agents haven't been read on this connection
+  (`agentStatesKnown`): "Desk is still reconnecting. Try again in a moment."
 - **What it said is no longer true**: the session has another name, the number of panes or tabs it
   gave is another, an agent started or ended where it speaks of agents, or what it asked about, or
-  the tab or pane that was to stay, is gone or on its way to another session. Also when a pane would close that wasn't there: "The
-  session changed. Nothing was closed."
+  the tab or pane that was to stay, is gone or on its way to another session. Also when a pane would
+  close that wasn't there, or a tab is on its way into the session: "The session changed. Nothing was
+  closed." An agent that reports no status, in a pane whose program couldn't be read, isn't seen.
 
 Anything else that changes, such as a tab's title, a tab's place or an agent's state, leaves the
 question as it is. A pane that closed in a session leaves Close Session as it is too.

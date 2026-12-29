@@ -49,7 +49,6 @@ import Testing
         s.phase = .online
         s.synced = true
         s.agentsWereRead()
-        for pane in ["a", "b", "c"] { s.knownMeta[pane] = .statuses }
         func holds(_ q: CloseQuestion) -> Bool { s.closeRefusal(q) == nil }
 
         let session = s.closeQuestion("s", .session, says: .session(name: "work"))
@@ -76,11 +75,11 @@ import Testing
         s.meta["b"] = agent
         #expect(holds(pane))
 
-        // A pane whose statuses couldn't be read may hold an agent, where the words say none.
-        s.knownMeta["c"] = nil
-        #expect(s.closeRefusal(others) == .unread)
-        #expect(holds(session) && holds(pane))
-        s.knownMeta["c"] = .statuses
+        // It ended, and the screen still shows it: the app would ask, and this question is untrue.
+        s.pendingMeta["b"] = BlockMeta()
+        #expect(s.holdsAgent("b") && !holds(pane))
+        s.pendingMeta["b"] = nil
+        #expect(holds(pane))
 
         // The tab that stays left the session and is only kept on screen.
         s.leaving["one"] = LeavingTab(window: try #require(s.views["s"]?.window("one")), session: "s", index: 0)
@@ -88,16 +87,24 @@ import Testing
         s.leaving = [:]
         #expect(holds(others))
 
+        // A tab on its way into the session would close with it; one on its way out isn't there.
+        let one = try #require(s.views["s"]?.window("one"))
+        s.transfers["new"] = TabTransfer(window: one, from: "other", to: "s", index: 0, focus: false, token: 1)
+        #expect(!holds(session) && holds(pane))
+        s.transfers = ["one": TabTransfer(window: one, from: "s", to: "other", index: 0, focus: false, token: 2)]
+        #expect(holds(session) && !holds(pane))
+        s.transfers = [:]
+
         // The first tab closes: it was to stay, or to close.
         show([("two", "logs", ["c"])])
         #expect(holds(session))
         #expect(!holds(tab) && !holds(others) && !holds(panes) && !holds(pane))
 
-        // The layout changed and isn't read yet, or the session couldn't be read at all.
+        // The layout can't be read, or the whole session: what is known decides.
         s.refreshView("s")
-        #expect(s.closeRefusal(session) == .unread)
+        #expect(holds(session))
         s.views["s"] = nil
-        #expect(s.closeRefusal(session) == .unread)
+        #expect(holds(session))
         s.sessions = []
         #expect(s.closeRefusal(session) == .changed)
     }

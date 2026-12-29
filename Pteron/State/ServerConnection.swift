@@ -1769,21 +1769,17 @@ final class ServerConnection: Identifiable {
     }
 
     /// Close Other Tabs, once the answer to its question `q` may close them. Several closes are
-    /// several undos, so only a single one offers it. Each close waits for the one before, so the
-    /// tabs that are left are checked again before it: the first that isn't as it was ends it.
+    /// several undos, so only a single one offers it. Each close waits for the one before, and
+    /// the series ends when it may not go on (`mayGoOn`).
     func closeWindows(_ sid: String, _ ids: [String], asked q: CloseQuestion) async {
         if ids.count == 1 {
             await closeWindow(sid, ids[0])
             return
         }
-        guard case .tabs(_, let kept) = q.target else { return }
-        for (i, wid) in ids.enumerated() {
-            let rest = closeQuestion(sid, .tabs(Array(ids[(i + 1)...]), keeping: kept))
+        for wid in ids {
+            guard mayGoOn(q, to: wid) else { return }
             _ = beginClose(sid, [])
             _ = await sendClose(sid, wid)
-            if i + 1 < ids.count {
-                guard await mayClose(rest, begun: true) else { return }
-            }
         }
     }
 
