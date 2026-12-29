@@ -275,6 +275,8 @@ public final class EchoPredictor {
         /// The field's mark, and how many rows above the line it stands.
         var mark: UInt32
         var markUp: Int
+        /// vim's INSERT mode was on.
+        var inserts: Bool
         /// Updates that had ended when the line's first key was typed.
         var endedBefore: Int
         /// How the row began, from the line's start on, when it held the field's hint: that goes with
@@ -1014,7 +1016,7 @@ extension EchoPredictor {
                       endSerial: grid.marks.lastEnd, keys: ops.map { Key(op: $0, seq: seq, typedAt: now) }, states: states,
                       extent: ops.count,
                       field: FieldLine(program: program, mark: grid.cell(0, field.markRow).scalar, markUp: y - field.markRow,
-                                       endedBefore: grid.updates.ended,
+                                       inserts: field.inserts, endedBefore: grid.updates.ended,
                                        hint: field.hinted ? (x..<min(x + Self.hintLength, grid.cols)).map { grid.cell($0, y).scalar } : nil))
         counters.placed += ops.count
         return true
@@ -1140,6 +1142,9 @@ extension EchoPredictor {
             }
         }
         if line.tentative, !e.tentative {
+            // The first key changed vim's mode, and what shows is the next one. Or the field isn't the main
+            // one now that it has text.
+            guard grid.field(f.program)?.inserts == f.inserts else { return drop() }
             // The screen has caught up with all that was typed before the line.
             owed.removeAll { $0.seq < line.keys[0].seq }
         }

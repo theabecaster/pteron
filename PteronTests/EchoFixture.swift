@@ -319,9 +319,10 @@ enum AgentScreens {
         return "\u{1b}[?25l" + update("\(rule)\r\n❯\u{A0}\(text)\u{1b}[7m \u{1b}[27m\r\n\(rule)\r\n  ⏵⏵ auto mode on\u{1b}[2;\(3 + text.count)H")
     }
 
-    /// Codex: the terminal's own cursor.
+    /// Codex: the terminal's own cursor, and the field over the pane's last three rows.
     static func codex(_ text: String, above: String = "") -> String {
-        let row = above.isEmpty ? 1 : 2, field = text.isEmpty ? "\u{1b}[2mAsk Codex to do anything\u{1b}[22m" : text
-        return update("\(above.isEmpty ? "" : above + "\r\n")› \(field)\r\n\r\n  gpt-5.6 default · ~/work · hi\r\n\u{1b}[\(row);\(3 + text.count)H")
+        let field = text.isEmpty ? "\u{1b}[2mAsk Codex to do anything\u{1b}[22m" : text
+        let end = "\u{1b}[999;1H"
+        return update("\(above)\(end)\u{1b}[3A› \(field)\(end)\u{1b}[1A  gpt-5.6 default · ~/work · hi\(end)\u{1b}[3A\u{1b}[\(2 + text.count)C")
     }
 }

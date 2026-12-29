@@ -631,6 +631,26 @@ final class EchoFieldTests: XCTestCase {
         }
     }
 
+    /// In vim's NORMAL mode a key is a command. Claude Code's screen says only once it changed that `i`
+    /// began INSERT, and the `i` typed next must not prove the first.
+    func testAKeyThatChangesTheModeProvesNothing() {
+        let p = Pane(.claude)
+        p.s.type("iin")
+        XCTAssertEqual(p.c.placed, 3)
+        p.show("") { $0.fieldFound?.inserts = true }
+        p.show("i") { $0.fieldFound?.inserts = true }
+        p.s.answer(1)
+        XCTAssertNil(p.s.overlay, p.line)
+        XCTAssertEqual(p.c.mismatched, 0)
+        // In INSERT all along.
+        let q = Pane(.claude)
+        q.show("") { $0.fieldFound?.inserts = true }
+        q.s.type("in")
+        q.show("i") { $0.fieldFound?.inserts = true }
+        q.s.answer(1)
+        XCTAssertEqual(q.line, "> in")
+    }
+
     // MARK: Several characters in one write
 
     func testACorrectedWordShowsAtOnce() {

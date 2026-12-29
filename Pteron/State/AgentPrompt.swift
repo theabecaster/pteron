@@ -130,17 +130,21 @@ struct AgentPrompt: Equatable, Sendable {
     /// The agent's main field with the cursor at the end of its text, for predicted echo. Nil for any
     /// field that isn't surely the main one, as in `halfTyped`.
     static func mainField(_ screen: ScreenRows, of agent: AgentKind) -> EchoField? {
-        if let field = AgentPrompt(screen, of: agent), field.isEmpty { return EchoField(markRow: screen.row, hinted: !field.rest.isEmpty) }
-        guard screen.rows.indices.contains(screen.row), isBlank(screen.after), let first = mainRow(screen, of: agent) else { return nil }
+        let prompt = AgentPrompt(screen, of: agent), isEmpty = prompt?.isEmpty ?? false
+        guard screen.rows.indices.contains(screen.row), isEmpty || isBlank(screen.after),
+              let first = mainRow(screen, of: agent, anyTime: true) else { return nil }
+        let inserts = screen.rows[screen.row...].contains { $0.hasPrefix("  -- INSERT -- ") }
+        if isEmpty { return EchoField(markRow: first, hinted: prompt?.rest.isEmpty == false, inserts: inserts) }
         let text = (screen.rows[first..<screen.row] + [screen.before]).joined(separator: "\n").dropFirst()
-        return text.first { !$0.isWhitespace }.flatMap { $0.unicodeScalars.first }.map { EchoField(markRow: first, first: $0.value) }
+        return text.first { !$0.isWhitespace }.flatMap { $0.unicodeScalars.first }.map { EchoField(markRow: first, first: $0.value, inserts: inserts) }
     }
 
-    /// The first row of the field that is surely the agent's main one.
-    private static func mainRow(_ screen: ScreenRows, of agent: AgentKind) -> Int? {
+    /// The first row of the field that is surely the agent's main one. `anyTime`: also an empty one, and
+    /// while the agent works.
+    private static func mainRow(_ screen: ScreenRows, of agent: AgentKind, anyTime: Bool = false) -> Int? {
         switch agent {
         case .claude: claudeMain(screen)
-        case .codex: codexMain(screen)
+        case .codex: codexMain(screen, anyTime: anyTime)
         default: nil
         }
     }
@@ -161,8 +165,9 @@ struct AgentPrompt: Equatable, Sendable {
 
     /// The first row of Codex's main field. Below it stand an empty row, the status line and, as the
     /// screen's last row, the hints, where a side conversation says so if it has the room. Where it
-    /// has not, the status line still ends with the name of the agent on screen.
-    private static func codexMain(_ screen: ScreenRows) -> Int? {
+    /// has not, the status line still ends with the name of the agent on screen. The hints name
+    /// keys while the field is empty or Codex works.
+    private static func codexMain(_ screen: ScreenRows, anyTime: Bool) -> Int? {
         let rows = screen.rows, row = screen.row
         guard let first = rows[...row].lastIndex(where: { begins($0, with: "›") }),
               rows[first...row].dropFirst().allSatisfy({ isBlank($0) || isIndented($0) }),
@@ -170,7 +175,8 @@ struct AgentPrompt: Equatable, Sendable {
               // a column of its own, the line between the two stands in every row, so none is blank.
               !rows[first].hasSuffix("↑"), row + 3 < rows.count, isBlank(rows[row + 1]) else { return nil }
         let status = rows[(row + 2)..<(rows.count - 1)].map { $0.trimmingCharacters(in: .whitespaces) }
-        let hints = rows[rows.count - 1].trimmingCharacters(in: .whitespaces)
+        var hints = rows[rows.count - 1].trimmingCharacters(in: .whitespaces)
+        if anyTime { hints.trimPrefix(/(← for agents|tab to queue message)?( · )?(\? for shortcuts|esc to interrupt)?/) }
         guard status.allSatisfy({ !$0.isEmpty && !$0.contains("enter ") && !$0.contains("esc ") }),
               hints.wholeMatch(of: /(\S+ for side)?\s*(⚠ \d+( warnings?)?( · \S+( to view)?)?)?/) != nil else { return nil }
         let line = status.joined(separator: " "), name = line.components(separatedBy: " · ").last ?? ""

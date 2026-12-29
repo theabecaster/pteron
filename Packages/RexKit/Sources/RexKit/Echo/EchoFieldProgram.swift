@@ -20,11 +20,14 @@ public struct EchoField: Equatable, Sendable {
     public var first: UInt32?
     /// It is empty and shows a hint, which the first key takes away.
     public var hinted: Bool
+    /// The screen says that vim's INSERT mode is on.
+    public var inserts: Bool
 
-    public init(markRow: Int, first: UInt32? = nil, hinted: Bool = false) {
+    public init(markRow: Int, first: UInt32? = nil, hinted: Bool = false, inserts: Bool = false) {
         self.markRow = markRow
         self.first = first
         self.hinted = hinted
+        self.inserts = inserts
     }
 }
 

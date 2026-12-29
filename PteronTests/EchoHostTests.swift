@@ -224,7 +224,7 @@ final class EchoHostTests: XCTestCase {
         await type(p, "r")
         XCTAssertEqual(guesses(p), "", "the first key is its own proof")
         p.link.deliver(Array(AgentScreens.codex("r", above: "$").utf8))
-        await wait("the echo") { p.core.sync(); return p.core.rowText(1) == "› r" }
+        await wait("the echo") { p.core.sync(); return p.core.rowText(p.core.rows - 4) == "› r" }
         // A word swiped or corrected arrives as one text.
         p.host.term.insertText("ead")
         XCTAssertEqual(guesses(p), "ead")

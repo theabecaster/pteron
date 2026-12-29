@@ -1316,7 +1316,9 @@ other program on the alternate screen draw no guess, typed ahead or not.
   uses none gets no guesses, and neither does a screen the app showed because an update took over 1 s.
 - **Two proofs.** `AgentPrompt.mainField` finds the program's main field with the cursor at the end
   of its text, by the same rules that allow a reply to clear it: a question, a list, a side
-  conversation or another agent's field is none. Then the line's first key must show with the cursor
+  conversation or another agent's field is none. An empty field too needs a footer that is known: a
+  dialog has another, and Codex names vim's mode there, which gets no guesses. Claude Code names only
+  INSERT, so a first key that turned it on proves nothing. Then the line's first key must show with the cursor
   behind it, also when the line has ended meanwhile. It is never drawn as a guess. While an empty
   field's hint still stands, the screen is from before the key and says nothing. The tty is not
   read. A line that starts with `/`, `!`, `#` or `?` is a command and gets no guesses, and an emptied
