@@ -1221,19 +1221,23 @@ other program on the alternate screen draw no guess, typed ahead or not.
   uses none gets no guesses, and neither does a screen the app showed because an update took over 1 s.
 - **Two proofs.** `AgentPrompt.mainField` finds the program's main field with the cursor at the end
   of its text, by the same rules that allow a reply to clear it: a question, a list, a side
-  conversation or another agent's field is none. Then the line's first key must show at the cursor. It
-  is never drawn as a guess. The tty is not read. A line that starts with `/`, `!`, `#` or `?` is a
+  conversation or another agent's field is none. Then the line's first key must show with the cursor
+  behind it, also when the line has ended meanwhile. It is never drawn as a guess. While an empty
+  field's hint still stands, the screen is from before the key and says nothing. The tty is not read. A line that starts with `/`, `!`, `#` or `?` is a
   command and gets no guesses, and an emptied field needs a new proof.
 - **The cursor** (`EchoFieldProgram`). Codex shows the terminal's cursor. Claude Code hides it and
   paints an inverse cell: that cell is covered and one like it is drawn after the last guess, so one
-  cursor is on screen at any time. If the cursor is neither, nothing is drawn.
+  cursor is on screen at any time. If the cursor is neither, or stands on text or would, nothing is
+  drawn.
 - **Words count too.** What the system keyboard types in one write (a swiped word, a correction: up
   to 64 bytes, Backspaces and then ASCII) is guessed and proven as a whole. `TerminalStream.send` is
   told so (`edit`); a paste stays a boundary whatever it holds.
 - **The field moves.** On each finished screen the line is found again by its text, its field's mark
   and the cursor; a line that ended may be up to 4 rows higher. If two rows match, or none, it goes.
-- **Being wrong.** Contrary text hides the guesses at once, and counts as wrong 100 ms after the
-  key's answer: Codex takes a fast word off the screen for up to 60 ms. A word the program moves to
+- **Being wrong.** Contrary text hides the guesses at once. It counts as wrong only when everything
+  typed on the line is answered, as it may be the work of a key still on its way, and 100 ms after both
+  the last answer and the first such screen: Codex takes a fast word off the screen for up to 60 ms,
+  and a screen may come long after its answer. A word the program moves to
   the next row takes its guesses along, and nothing is locked. The row's last 2 cells stay free.
 
 A tap in a field moves no cursor by arrow keys.

@@ -163,14 +163,17 @@ public final class EchoPredictor {
     /// A drawn guess this old (from its typing) marks the link slow; keys typed this long after
     /// an unconfirmed drawn key's answer are not drawn until it confirms (s).
     public static let overdue = 0.3
-    /// In an agent's field nothing is judged wrong or lost sooner than this after an answer: a
-    /// program may take a fast word off the screen for a moment (s).
+    /// In an agent's field nothing is judged wrong or lost sooner than this after the last answer
+    /// and after the first screen without it: a program may take a fast word off the screen for a
+    /// moment (s).
     public static let patience = 0.1
     /// Rows above the cursor's in which a line that ended is looked for: a field at the bottom of
     /// the screen grows upward.
     static let climb = 4
     /// Cells at a row's end that stay free in an agent's field.
     static let fieldMargin = 2
+    /// Cells of a hint that tell it apart.
+    static let hintLength = 16
     /// The accuracy guard: the last `window` judged keys; at or below `low` correct (after at
     /// least `minimum` of them) epochs stay undrawn until it is back above `high`.
     public static let window = 24
@@ -274,10 +277,13 @@ public final class EchoPredictor {
         var markUp: Int
         /// Updates that had ended when the line's first key was typed.
         var endedBefore: Int
-        /// The line started over the field's hint, which goes with the first key.
-        var hinted: Bool
+        /// How the row began, from the line's start on, when it held the field's hint: that goes with
+        /// the first key.
+        var hint: [UInt32]?
         /// The last finished screen shows the line. Without it nothing is drawn or added.
         var found = true
+        /// When the first finished screen without it came.
+        var lostAt: Double?
         /// When a line that isn't found is given up, while a finished screen is there to judge.
         var givenUpAt: Double?
     }
@@ -845,6 +851,12 @@ public final class EchoPredictor {
             x += 1
         }
         var cursor = target.cursor != realX && target.cursor < grid.cols ? EchoOverlay.Point(col: target.cursor, row: e.row) : nil
+        // The cursor stands on text, so a key that isn't a guess moved it, or text stands where it would go.
+        if e.field != nil, let at = cursor,
+           !grid.cell(realX, grid.cursorY).isBlank || !(grid.cell(at.col, at.row).isBlank || cells.contains { $0.col == at.col }) {
+            overlay = nil
+            return
+        }
         var block: EchoOverlay.Painted?
         if let color = painted, let at = cursor {
             // The program's cell is covered and one like it drawn after the last guess.
@@ -889,7 +901,7 @@ extension EchoPredictor {
         guard var e = epoch, let f = e.field, !e.closed, f.program == program, f.found else { return false }
         // While an update is open the cells are not the program's yet: the next finished screen
         // checks the key.
-        let looks = grid.updates.isFinished && !(e.tentative && f.hinted)
+        let looks = grid.updates.isFinished && !(e.tentative && f.hint != nil)
         var line = e.states[e.states.count - 1], states: [Line] = []
         for (n, op) in ops.enumerated() {
             switch op {
@@ -941,7 +953,8 @@ extension EchoPredictor {
                       endSerial: grid.marks.lastEnd, keys: ops.map { Key(op: $0, seq: seq, typedAt: now) }, states: states,
                       extent: ops.count,
                       field: FieldLine(program: program, mark: grid.cell(0, field.markRow).scalar, markUp: y - field.markRow,
-                                       endedBefore: grid.updates.ended, hinted: field.hinted))
+                                       endedBefore: grid.updates.ended,
+                                       hint: field.hinted ? (x..<min(x + Self.hintLength, grid.cols)).map { grid.cell($0, y).scalar } : nil))
         counters.placed += ops.count
         return true
     }
@@ -988,8 +1001,20 @@ extension EchoPredictor {
         // An open line is in the cursor's row, with the cursor where one of its states has it. The
         // cells alone tell a line that ended.
         let y = grid.cursorY
+        // The hint still stands: this screen is from before the first key, whose answer may be here
+        // long before its echo. It says nothing yet.
+        let waits = e.tentative && grid.cursorX == e.start && isPlace(y, of: e, f, grid)
+            && f.hint?.enumerated().allSatisfy { grid.cell(e.start + $0, y).scalar == $1 } ?? false
+        if waits, !e.closed {
+            f.found = true
+            f.lostAt = nil
+            e.row = y
+            e.field = f
+            epoch = e
+            return
+        }
         var seen: (row: Int, text: [UInt32])?
-        for row in stride(from: y, through: e.closed ? max(0, y - Self.climb) : y, by: -1) where isPlace(row, of: e, f, grid) {
+        for row in stride(from: y, through: e.closed ? max(0, y - Self.climb) : y, by: -1) where !waits && isPlace(row, of: e, f, grid) {
             let have = text(e, row, grid)
             guard e.states.indices.contains(where: { shows(have, e, $0) && (e.closed || e.states[$0].cursor == grid.cursorX) }) else {
                 // The program moved the last word to the next row.
@@ -1010,14 +1035,13 @@ extension EchoPredictor {
                 epoch = nil
                 return
             }
-            // Drawn no longer, and gone once the program had time to show it again.
-            guard let last = lastAnswerAt, e.confirmed == e.keys.count || e.keys[e.confirmed].answeredAt != nil else {
-                e.field = f
-                epoch = e
-                return
-            }
-            if now < last + Self.patience {
-                f.givenUpAt = last + Self.patience
+            // Drawn no longer, and gone once everything typed is answered and the program had time to
+            // show it again: what stands there may be the work of a key still on its way.
+            let lostAt = f.lostAt ?? now
+            f.lostAt = lostAt
+            let due = answered < e.keys.count ? nil : max(lostAt, e.keys.last?.answeredAt ?? lostAt) + Self.patience
+            guard let due, now >= due else {
+                f.givenUpAt = due
                 e.field = f
                 epoch = e
                 return
@@ -1029,6 +1053,7 @@ extension EchoPredictor {
             return
         }
         e.row = seen.row
+        f.lostAt = nil
         e.field = f
 
         let before = e.confirmed
@@ -1037,7 +1062,10 @@ extension EchoPredictor {
         } else if !e.tentative || grid.updates.ended > f.endedBefore {
             // The keys of one call are proven together.
             for j in (e.confirmed + 1)..<(answered + 1) where j == e.keys.count || e.keys[j].seq != e.keys[j - 1].seq {
-                guard shows(seen.text, e, j), e.closed || e.states[j].cursor == grid.cursorX,
+                // A line's proof is the cursor behind its first key too, also when the line has ended: a
+                // typed space looks like an empty row.
+                guard shows(seen.text, e, j),
+                      e.states[j].cursor == grid.cursorX && y == seen.row || e.closed && !e.tentative,
                       !Self.sameView(e.states[e.confirmed], e.states[j], start: e.start) else { continue }
                 e.confirmed = j
                 break

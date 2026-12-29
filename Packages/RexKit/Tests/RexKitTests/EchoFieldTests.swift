@@ -370,6 +370,109 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertEqual(p.c.vanished, 1)
     }
 
+    /// Return ends a line before its first key showed: a blank row is no proof of a typed space.
+    func testALineThatEndedNeedsItsProofToo() {
+        let p = Pane()
+        p.s.type(" x\r")
+        p.show("")
+        p.s.answer(1)
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.confirmed, 0)
+    }
+
+    /// The program's cursor is painted elsewhere only from a blank cell to a blank cell.
+    func testTheCursorIsNeverPaintedOverText() {
+        for agent in [AgentKind.claude, .codex] {
+            let p = Pane(agent)
+            p.proven("a")
+            p.s.type("b")
+            _ = p.s.boundary()
+            // The arrow is done already: the cursor stands on the letter, which no answer confirmed yet.
+            p.show("ab") { g in
+                g.cells[10][4].inverse = false
+                g.cells[10][3].inverse = agent == .claude
+                g.cursorX = 3
+            }
+            XCTAssertNil(p.s.overlay, "\(agent)")
+            p.s.answerAll()
+            XCTAssertEqual(p.c.confirmed, 2, "\(agent)")
+
+            let q = Pane(agent)
+            q.proven("a")
+            q.s.type("b")
+            XCTAssertNotNil(q.s.overlay)
+            q.show("a") { $0.cells[10][4].scalar = 0x7a }
+            XCTAssertNil(q.s.overlay, "\(agent): text where the cursor would go")
+        }
+    }
+
+    /// The answer may be here long before the screen: until then the hint says nothing about the key.
+    func testTheHintStandsUntilTheFirstKeyShows() {
+        func hint(_ g: inout FakeEchoGrid) {
+            for (i, u) in "Ask Codex".unicodeScalars.enumerated() { g.cells[10][2 + i].scalar = u.value }
+            g.fieldFound = EchoField(markRow: 10, hinted: true)
+        }
+        let p = Pane()
+        p.show("", change: hint)
+        p.s.type("r")
+        p.s.answerAll()
+        p.s.advance(0.3)
+        p.s.tick()
+        p.s.type("e")
+        XCTAssertEqual(p.c.placed, 2)
+        p.show("r")
+        XCTAssertEqual(p.line, "> re")
+
+        // A key the program never shows goes with the cap, and one before a Return sooner. Neither locks.
+        for end in ["", "\r"] {
+            let q = Pane()
+            q.show("", change: hint)
+            q.s.type("r" + end)
+            q.s.answerAll()
+            q.s.advance(end.isEmpty ? EchoPredictor.cap : EchoPredictor.patience)
+            q.s.tick()
+            q.s.type("s")
+            XCTAssertEqual(q.c.placed, 2, end)
+            XCTAssertEqual(q.c.mismatched, 0)
+        }
+    }
+
+    /// Text that contradicts a key whose answer is still to come is hidden, and judged after it.
+    func testContraryCellsWaitForTheLastAnswer() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("bc")
+        p.s.answer(2)
+        p.s.advance(0.2)
+        p.show("abx")
+        XCTAssertNil(p.s.overlay)
+        XCTAssertNotEqual(p.s.p.nextDeadline() ?? 0, p.s.now + EchoPredictor.patience, accuracy: 0.001)
+        p.s.advance(0.2)
+        p.s.tick()
+        XCTAssertEqual(p.c.mismatched, 0)
+        p.s.answer(3)
+        XCTAssertEqual(p.c.mismatched, 0)
+        p.s.advance(EchoPredictor.patience + 0.001)
+        p.s.tick()
+        XCTAssertEqual(p.c.mismatchedDrawn, 1)
+    }
+
+    /// The word a program takes back for a moment, on a link whose screens come long after the answers.
+    func testAWordTakenBackLongAfterItsAnswer() {
+        let p = Pane()
+        p.proven("r")
+        p.s.type("ead")
+        p.s.answerAll()
+        p.s.advance(0.3)
+        p.show("r e")
+        XCTAssertNil(p.s.overlay)
+        p.s.advance(0.06)
+        p.s.tick()
+        p.show("rea")
+        XCTAssertEqual(p.line, "> read")
+        XCTAssertEqual(p.c.resets + p.c.mismatched, 0)
+    }
+
     // MARK: Several characters in one write
 
     func testACorrectedWordShowsAtOnce() {
