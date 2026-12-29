@@ -2411,7 +2411,8 @@ public final class TerminalStream {
 
     private static func isFocusReport(_ item: InputItem) -> Bool {
         switch item {
-        case .text(let text, _, _): isFocusReport(Array(text.utf8))
+        // Compared in place: a paste may be long.
+        case .text(let text, _, _): text.utf8.elementsEqual("\u{1b}[I".utf8) || text.utf8.elementsEqual("\u{1b}[O".utf8)
         case .work(let work, _): work.focusReport
         }
     }
