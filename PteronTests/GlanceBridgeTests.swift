@@ -92,11 +92,13 @@ import Testing
         none.link.isSupported = false
         var told = 0
         paired.bridge.watchChanged = { told += 1 }
+        var toldNone = 0
+        none.bridge.watchChanged = { toldNone += 1 }
         for world in [paired, alone, none] {
             #expect(world.bridge.isWatchPaired == nil)
             world.bridge.listen()
         }
-        #expect(paired.bridge.isWatchPaired == nil && alone.bridge.isWatchPaired == nil && none.bridge.isWatchPaired == false)
+        #expect(paired.bridge.isWatchPaired == nil && alone.bridge.isWatchPaired == nil && none.bridge.isWatchPaired == false && toldNone == 1)
         paired.link.open()
         alone.link.openAlone()
         #expect(paired.bridge.isWatchPaired == true && alone.bridge.isWatchPaired == false && told == 1)

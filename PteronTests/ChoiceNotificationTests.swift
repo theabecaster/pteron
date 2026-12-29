@@ -101,7 +101,7 @@ struct ChoiceNotificationTests {
         for late in [false, nil] as [Bool?] {
             let held = Base.HeldLimits(), w = World(held: held)
             w.slow = true
-            w.room = late == nil ? nil : true
+            w.room = true
             let tap = Task { await w.rig.handle(Self.response()) }
             try #require(await eventually { w.held != nil })
             w.room = late
@@ -110,6 +110,37 @@ struct ChoiceNotificationTests {
             await held.release()
             #expect(w.left == 0 && w.rig.seen.removed.isEmpty && w.rig.seen.replaced.map(\.body) == [NotificationCopy.choiceNotSent])
         }
+    }
+
+    /// A tap launched the app, and whether there is a watch is known a moment later. Until then nothing is asked.
+    @Test func allowWaitsUntilItIsKnownWhetherThereIsAWatch() async throws {
+        for (later, leaves) in [(true, true), (false, false)] {
+            let held = Base.HeldLimits(), w = World(held: held)
+            w.room = nil
+            let tap = Task { await w.rig.handle(Self.response()) }
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(w.asked.isEmpty && w.rig.seen.replaced.isEmpty)
+            // Told of something else: still not known.
+            w.rig.actions.roomChanged()
+            try? await Task.sleep(for: .milliseconds(50))
+            #expect(w.asked.isEmpty)
+            w.room = later
+            w.rig.actions.roomChanged()
+            await tap.value
+            await held.release()
+            #expect(w.asked.count == (leaves ? 1 : 0) && w.left == w.asked.count)
+            #expect(w.rig.seen.replaced.map(\.body) == (leaves ? [] : [NotificationCopy.choiceNotSent]))
+        }
+        // It never becomes known: that is no yes. Deny doesn't wait for it.
+        let held = Base.HeldLimits(), never = World(held: held), deny = World()
+        (never.room, deny.room) = (nil, nil)
+        let tap = Task { await never.rig.handle(Self.response()) }
+        try? await Task.sleep(for: .milliseconds(100))
+        await held.release()
+        await tap.value
+        #expect(never.asked.isEmpty && never.left == 0 && never.rig.seen.removed.isEmpty && never.rig.seen.replaced.count == 1)
+        await deny.rig.handle(Self.response(PushAction.deny))
+        #expect(deny.left == 1)
     }
 
     /// The title came through the gateway as it is, and a later Beacon may send more.
@@ -140,6 +171,36 @@ struct ChoiceNotificationTests {
         let some = AppDelegate.notificationCategories(allows: false), all = AppDelegate.notificationCategories(allows: true)
         #expect(some.first { $0.identifier == "AGENT_CHOICE" }?.actions.map(\.identifier) == ["SHOW", "DENY"])
         #expect(some.count == all.count && some.symmetricDifference(all).allSatisfy { $0.identifier == "AGENT_CHOICE" })
+    }
+
+    /// Allow Once isn't registered before it is known that there is no watch, and then at once. A launch in the
+    /// background keeps running until then: iOS would suspend it with the button gone.
+    @Test func allowOnceIsRegisteredAsSoonAsThereIsSurelyNoWatch() throws {
+        try #require(NotificationRoom.now(hasWatch: false).showsWhole == true, "a simulator that shows it whole")
+        for watch in [false, true] {
+            let link = GlanceBridgeTests.FakeLink(), suite = "choice-register-\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let model = AppModel(prefs: Prefs(defaults: defaults), connect: false, bridge: GlanceBridge { link })
+            let delegate = AppDelegate()
+            var offered: [Bool] = []
+            delegate.register = { all in
+                offered.append(all.first { $0.identifier == PushAction.choice }?.actions.contains { $0.identifier == PushAction.allowOnce } == true)
+            }
+            AppDelegate.launching(with: model)
+            delegate.takeLaunchModel()
+            model.bridge.listen()
+            #expect(offered == [false] && delegate.watchTask?.running == true)
+            if watch { link.open() } else { link.openAlone() }
+            #expect(offered == (watch ? [false] : [false, true]) && delegate.watchTask == nil)
+            // One is paired later, and unpaired again.
+            link.isPaired = true
+            link.onEvent?(.watchChanged)
+            #expect(offered.last == false)
+            link.isPaired = false
+            link.onEvent?(.watchChanged)
+            #expect(offered == (watch ? [false, true] : [false, true, false, true]))
+        }
     }
 
     /// Hazard 9. A Double Tap on the watch runs the first action that isn't destructive: that is Show.

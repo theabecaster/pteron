@@ -45,9 +45,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var notifications: NotificationDelegate?
     private var pendingRoute: (route: PushRoute, scene: String?)?
     private let actions = NotificationActions()
-    /// Whether the registered category has Allow Once.
-    private var offersAllow = true
-    private var isRegistered = false
+    /// Whether the registered category has Allow Once. Nil: none is registered yet.
+    private var offersAllow: Bool?
+    /// Keeps a launch in the background running until it is known whether there is a watch: Allow Once
+    /// is registered only then, and stays away until the next launch if iOS suspends the app before.
+    private(set) var watchTask: BackgroundTask?
+    /// Hands the categories to the system. Tests have their own.
+    var register: @MainActor (Set<UNNotificationCategory>) -> Void = { UNUserNotificationCenter.current().setNotificationCategories($0) }
 
     /// The model `PteronApp.init` made, handed over through this one slot. It exists because
     /// SwiftUI builds the `App` value before this delegate exists, so `init` has no delegate
@@ -93,6 +97,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             },
             showsWhole: { [weak model] in NotificationRoom.now(hasWatch: model?.bridge.isWatchPaired).showsWhole }))
         model.bridge.watchChanged = { [weak self] in self?.registerCategories() }
+        if model.bridge.isWatchPaired == nil, watchTask == nil { watchTask = BackgroundTask(name: "watch_known") {} }
         registerCategories()
     }
 
@@ -100,10 +105,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// notifications that are there too.
     @objc private func registerCategories() {
         let hasWatch = (model ?? Self.launchModel)?.bridge.isWatchPaired
-        let allows = NotificationRoom.now(hasWatch: hasWatch).showsWhole ?? offersAllow
-        guard allows != offersAllow || !isRegistered else { return }
-        (offersAllow, isRegistered) = (allows, true)
-        UNUserNotificationCenter.current().setNotificationCategories(Self.notificationCategories(allows: allows))
+        let allows = NotificationRoom.now(hasWatch: hasWatch).showsWhole == true
+        if allows != offersAllow {
+            offersAllow = allows
+            register(Self.notificationCategories(allows: allows))
+        }
+        actions.roomChanged()
+        guard hasWatch != nil else { return }
+        watchTask?.end()
+        watchTask = nil
     }
 
     func application(_ application: UIApplication,

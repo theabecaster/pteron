@@ -116,7 +116,10 @@ final class GlanceBridge {
     private func start() {
         guard !started else { return }
         started = true
-        guard let link = makeLink(), link.isSupported else { return }
+        guard let link = makeLink(), link.isSupported else {
+            watchChanged?()
+            return
+        }
         self.link = link
         link.onEvent = { [weak self] in self?.handle($0) }
         link.onAction = { [weak self] data in

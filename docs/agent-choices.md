@@ -170,12 +170,14 @@ notification says "Not sent. Open Pteron to see the request.", when
   watch too, and tells the app nothing about where one was tapped. How the watch shows the text wasn't measured;
 - the title, the subtitle or the body is over Beacon's limit. The first two came through the push gateway unchecked.
 
-It is asked before Beacon is, and again as the last thing before the answer leaves; what isn't known by then is a
-no. Deny isn't held back. Where the check would refuse, the category is registered without Allow Once
-(`AppDelegate.notificationCategories(allows:)`), at launch and whenever the text size or the watch changes. That is only
-to spare the person a button that does nothing: a suspended app may hear late of a new text size, so the check at the
-tap is what counts. On the simulator the size was right from the first moment of the action, also in an app that was in
-the background when it changed or wasn't running.
+It is asked before Beacon is, and again as the last thing before the answer leaves; what isn't known is a no each
+time. After a launch for the tap the first check waits up to 5 seconds for the word on the watch. Deny isn't held back.
+Where the check would refuse, the category is registered without Allow Once
+(`AppDelegate.notificationCategories(allows:)`), at launch and whenever the text size or the watch changes. So each
+launch registers it without Allow Once first, and with it as soon as the system says that there is no watch; a launch in
+the background keeps running until then. That is only to spare the person a button that does nothing: a suspended app
+may hear late of a new text size, so the check at the tap is what counts. On the simulator the size was right from the
+first moment of the action, also in an app that was in the background when it changed or wasn't running.
 
 **Measured** on simulators with iOS 27.2, with `simctl push`, opened by a swipe and View in Notification Center and by
 a long press on the banner. While a keyboard is up the banner has the least room, so that is what the limit is

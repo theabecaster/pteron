@@ -575,9 +575,9 @@ final class AppModel {
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
     /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
-    /// launch of the person's own keeps on disk. `lock`, `fonts`, `ssh`: a test's own.
+    /// launch of the person's own keeps on disk. `lock`, `fonts`, `ssh`, `bridge`: a test's own.
     init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
-         lock: AppLock? = nil, fonts: TerminalFonts? = nil, ssh: SSHAccess? = nil) {
+         lock: AppLock? = nil, fonts: TerminalFonts? = nil, ssh: SSHAccess? = nil, bridge: GlanceBridge? = nil) {
         self.prefs = prefs
         self.ssh = ssh ?? SSHAccess()
         self.fonts = fonts ?? TerminalFonts(prefs: prefs)
@@ -593,7 +593,7 @@ final class AppModel {
         // The App Group's container is looked up at the writer's first read or write, off the
         // main thread, not here on the launch path.
         // The session with the watch is made at the first written snapshot, not here.
-        let bridge = GlanceBridge { WCSessionLink() }
+        let bridge = bridge ?? GlanceBridge { WCSessionLink() }
         self.bridge = bridge
         var parts = GlanceWriter.Parts(reload: GlanceReload.all, wrote: bridge.wrote)
         #if DEBUG
