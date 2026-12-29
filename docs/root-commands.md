@@ -147,11 +147,12 @@ the phone and sends the push from it alone. So where the app has a computer twic
 
 **Between Tailscale and SSH.** A phone that was paired through Tailscale and then comes over SSH is somebody else to Beacon, and what
 it was allowed doesn't go over. `pteron-sudo` says "No iPhone can be asked right now." until the phone is paired again. The other
-way, from SSH back to Tailscale, Beacon refuses the phone while its registration through SSH is there, and the app says "Pteron Beacon
-on … belongs to another account." That registration has to go first. On the computer, `~/.local/bin/rex-duo-helper forget` lists the
+way, from SSH back to Tailscale, Beacon refuses the phone while its registration through SSH is there. Removing the computer added
+with SSH from the app, while it can be reached, takes that away. Then pair again. Where it could not be reached, the registration has
+to go at the computer: `~/.local/bin/rex-duo-helper forget` lists the
 phones with their ids, and `~/.local/bin/rex-duo-helper forget <device id>` removes this one. Then turn the computer's notifications
-off and on in the app, and pair again. Turning them off alone isn't enough: Beacon keeps the registration, paused. Removing the
-computer from the app isn't either: Beacon gives the registration up only once the push service has refused two of its notifications, a
+off and on in the app, and pair again. Turning them off alone isn't enough: Beacon keeps the registration, paused. Without
+that, Beacon gives the registration up only once the push service has refused two of its notifications, a
 minute or more apart. The phone gets neither of them.
 
 A computer whose notifications are off on this phone is not set up: it would never be asked. Nor is any on a phone without Face ID or

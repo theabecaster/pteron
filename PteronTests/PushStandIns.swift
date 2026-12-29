@@ -192,6 +192,10 @@ final class HelperStandIn: HelperChannel {
         var name: String
         /// It was added with SSH, and what each registration told its helper to call it.
         var isOverSSH = false
+        /// For one that is in the app more than once: who its helper holds the phone for, and those that
+        /// may take it over as Beacon's own user does. Nil: it isn't asked.
+        var holder: UUID?
+        var takesOver: Set<UUID>?
         var knownAs: [String?] = []
         /// Counts connections. Nil while the computer cannot be reached.
         var serial: Int? = 1
@@ -383,6 +387,8 @@ final class HelperStandIn: HelperChannel {
             c.calls.append(action)
             guard let secret = args.str("push_secret"), !secret.isEmpty else { return refuse("bad_request") }
             if c.dropped.contains(secret) { return refuse("secret_dropped") }
+            if let own = c.takesOver, let holder = c.holder, holder != computer, !own.contains(computer) { return refuse("not_your_device") }
+            c.holder = computer
             // Left out, a registration with the secret the helper holds keeps its pause.
             c.paused = args.bool("paused") ?? (c.paused && c.secret == secret)
             c.secret = secret
@@ -419,6 +425,8 @@ final class HelperStandIn: HelperChannel {
             return .success(["private": value, "registered": true])
         case "unregister_push":
             c.calls.append(action)
+            if let own = c.takesOver, c.holder != computer, !own.contains(computer) { return .success(["removed": false]) }
+            c.holder = nil
             // Like Beacon, which takes its hooks out for a phone it has, and has it no more afterwards.
             let left = c.secret == nil ? [:] : c.hooksLeft
             c.secret = nil

@@ -87,6 +87,9 @@ final class PushReconciler {
         /// there ended without the helper's setup proof. It gets nothing until the person
         /// trusts it in Settings.
         case identityChanged
+        /// The helper holds this phone for another computer in the app, which is the same one reached
+        /// another way (SSH and Tailscale): the notifications come through that one.
+        case through(UUID)
         /// A sentence about what went wrong.
         case failed(String)
     }
@@ -204,6 +207,11 @@ final class PushReconciler {
     /// Computers where an install ended without a proof. Their helper waits for "Trust" even
     /// when no key is pinned. Kept while the app runs.
     @ObservationIgnored private var heldBack: Set<UUID> = []
+    /// The computer that each helper, by its key, took the last registration for since the launch.
+    /// A helper holds one for the phone, whichever of the app's computers it came through.
+    @ObservationIgnored private var holders: [String: UUID] = [:]
+    /// Computers whose helper said that the phone is registered to someone else.
+    @ObservationIgnored private var refused: Set<UUID> = []
     /// Stored entries of computers the app does not list (`PushOrphans`), from `computersLoaded`
     /// until each is taken over or retired. Nil before the computers are loaded.
     @ObservationIgnored private var orphans: Set<String>?
@@ -657,9 +665,15 @@ final class PushReconciler {
         return true
     }
 
-    /// The computer left the app.
-    func forget(_ id: UUID) {
+    /// The computer left the app. `leaving` is its connection, for as long as that lasts: its helper lets
+    /// go of the phone there before the secret is deleted. Without a connection the secret alone goes, and
+    /// the helper gives the phone up when the gateway has refused it. The task ends once the connection
+    /// isn't needed any more.
+    @discardableResult
+    func forget(_ id: UUID, leaving: HelperChannel? = nil) -> Task<Void, Never>? {
+        let goodbye = goodbye(id, over: leaving)
         links[id] = nil
+        refused.remove(id)
         helpers[id] = nil
         mending.remove(id)
         retrying.remove(id)
@@ -675,7 +689,53 @@ final class PushReconciler {
         provenKeys[id] = nil
         setupRegistered.remove(id)
         heldBack.remove(id)
-        Task { await self.revoke(id, keepPin: false) }
+        Task {
+            await goodbye?.value
+            // While the entry still says which helper it was.
+            let same = self.sameHelper(as: id)
+            await self.revoke(id, keepPin: false)
+            self.takeOver(from: id, same)
+        }
+        return goodbye
+    }
+
+    /// Asks the helper of a computer that leaves the app to forget this phone. Nil when it can't be asked,
+    /// or when an install there hasn't shown whose helper it is.
+    private func goodbye(_ id: UUID, over leaving: HelperChannel?) -> Task<Void, Never>? {
+        guard let leaving, leaving.connection(id) != nil, setups[id] == nil, !heldBack.contains(id),
+              record?.servers[id.uuidString]?.helperKey != nil else { return nil }
+        let known = knownRelay(id)
+        return Task {
+            var relay = known
+            if relay == nil { relay = await self.provenRelay(id, over: leaving) }
+            // Asked last: another computer may have registered with the same helper meanwhile.
+            guard let relay, self.isHolder(id) else { return }
+            _ = await leaving.perform(id, relay: relay, action: "unregister_push", args: ["device_id": self.phone.deviceID], timeout: 2000)
+        }
+    }
+
+    /// The app's other computers that are the same one: their helper has the key pinned for this one too.
+    private func sameHelper(as id: UUID) -> [UUID] {
+        guard let servers = record?.servers, let key = servers[id.uuidString]?.helperKey else { return [] }
+        return channel.computers.filter { $0 != id && servers[$0.uuidString]?.helperKey == key }
+    }
+
+    /// Whether what the helper holds for this phone is this computer's, as far as the app can know. In
+    /// doubt it is another one's, and stays.
+    private func isHolder(_ id: UUID) -> Bool {
+        let same = sameHelper(as: id)
+        if same.isEmpty { return true }
+        if let key = record?.servers[id.uuidString]?.helperKey, let holder = holders[key] { return holder == id }
+        return same.contains(where: refused.contains)
+    }
+
+    /// A computer left the app: one that is the same registers in its place, unless it has all along.
+    private func takeOver(from id: UUID, _ same: [UUID]) {
+        func isOn(_ other: UUID) -> Bool { if case .on = intent(other) { true } else { false } }
+        guard let next = same.first(where: { isOn($0) && channel.connection($0) != nil }) else { return }
+        guard !same.contains(where: { holders.values.contains($0) }) else { return }
+        links[next]?.held = nil
+        trigger(next, by: .person)
     }
 
     /// Nothing is known of the computer's helper any more (its Beacon was removed).
@@ -686,6 +746,7 @@ final class PushReconciler {
         full.remove(id)
         cannotHide.remove(id)
         heldBack.remove(id)
+        refused.remove(id)
     }
 
     // MARK: An install of the helper
@@ -1082,6 +1143,8 @@ final class PushReconciler {
             link.paused = false
             link.keyed = own
             link.hides = nil
+            holders[helperKey] = id
+            refused.remove(id)
             if setup == .proven(sameKey: true), setups[id] != nil { setupRegistered.insert(id) }
             return holds(id, link, pushEnabled: r.bool("push_enabled") ?? true, version: r.str("helper_version"))
         case .failure(let f):
@@ -1095,6 +1158,19 @@ final class PushReconciler {
             if f.isLegacyRefusal {
                 set(id, .outdated)
                 return .settled
+            }
+            if f.isSomeoneElses {
+                refused.insert(id)
+                if holders[helperKey] == id { holders[helperKey] = nil }
+                // One that was said to come through this one doesn't.
+                for (other, state) in helpers where state == .through(id) { set(other, .failed(f.sentence(helper: channel.name(other)))) }
+                let same = sameHelper(as: id).filter { hasSecret($0) && !refused.contains($0) }
+                if let holder = same.first(where: { holders[helperKey] == $0 }) ?? same.first {
+                    // That one leaves the words out, or doesn't.
+                    if prefs.helpersToHide.contains(id) { prefs.helpersToHide.remove(id) }
+                    set(id, .through(holder))
+                    return .settled
+                }
             }
             set(id, .failed(f.sentence(helper: name)))
             return .failed(retryAfter: nil)
