@@ -55,13 +55,26 @@ def record(name, script, setup=(), cols=80, rows=24, echo_delay=0.0, source=""):
     for line in ("unsetopt zle_bracketed_paste; unset HISTFILE",) + tuple(setup):
         os.write(fd, line.encode() + b"\r")
         drain(fd, 0.4)
-
-    # The client's timeline.
-    T = 0.3
-    keys, extras, seq = [], [], 0
     # Control-L first: the shell clears and draws its prompt, so the client starts from the
     # same screen as the shell.
-    seq += 1; keys.append((0.0, seq, 0x0c))
+    steps, actions, end = timeline(script, first=0x0c, echo_delay=echo_delay)
+    cache = {}
+    play(fd, steps, actions, end, lambda: tty_state(fd, cache), echo_delay=echo_delay)
+    try:
+        os.write(fd, b"\x03\x15exit\r")
+        drain(fd, 0.3)
+        os.close(fd)
+        os.waitpid(pid, os.WNOHANG)
+    except OSError:
+        pass
+    save(name, source, cols, rows, RTT, echo_delay, steps)
+
+def timeline(script, first=None, rtt=RTT, echo_delay=0.0):
+    """The client's timeline of a script: the fixture's steps for its keys and answers, what
+    reaches the program and when, and the end."""
+    T = 0.3
+    keys, extras, seq = [], [], 0
+    if first is not None: seq += 1; keys.append((0.0, seq, first))
     for act in script:
         if act[0] == "pause": T += act[1]
         elif act[0] == "type":
@@ -72,8 +85,8 @@ def record(name, script, setup=(), cols=80, rows=24, echo_delay=0.0, source=""):
         elif act[0] == "mark": extras.append({"t": round(T, 4), "mark": act[1]})
         elif act[0] == "resize":
             extras.append({"t": round(T, 4), "resize": [act[1], act[2]]})
-            extras.append({"server": T + RTT / 2, "winsize": (act[1], act[2])})
-    end = T + 2.2 + echo_delay
+            extras.append({"server": T + rtt / 2, "winsize": (act[1], act[2])})
+    end = T + 2.05 + rtt + echo_delay
 
     steps = []
     for (t, s, b) in keys:
@@ -87,22 +100,25 @@ def record(name, script, setup=(), cols=80, rows=24, echo_delay=0.0, source=""):
         while j < len(keys) and keys[j][0] <= leave:
             b = keys[j][2]; data += bytes([b]) if isinstance(b, int) else b; j += 1
         writes.append((leave, data, keys[j - 1][1]))
-        steps.append({"t": round(leave + RTT, 4), "answered": keys[j - 1][1]})
-        free = leave + RTT
+        steps.append({"t": round(leave + rtt, 4), "answered": keys[j - 1][1]})
+        free = leave + rtt
         i = j
-    actions = sorted([(w[0] + RTT / 2, "write", w[1]) for w in writes] +
+    actions = sorted([(w[0] + rtt / 2, "write", w[1]) for w in writes] +
                      [(e["server"], "winsize", e["winsize"]) for e in extras if "server" in e], key=lambda a: a[0])
     steps += [e for e in extras if "server" not in e]
+    return steps, actions, end
 
-    cache, last = {}, None
+def play(fd, steps, actions, end, state, rtt=RTT, echo_delay=0.0, saw=None):
+    """Writes the actions to the program at their times and adds its output and `state()`, the
+    tty's, to the steps. `saw` gets every piece of output as the program writes it."""
     t0 = time.monotonic()
     def note_state():
         nonlocal last
-        st = tty_state(fd, cache)
+        st = state()
         if st != last:
             last = st
-            steps.append({"t": round(time.monotonic() - t0 + RTT / 2, 4), "mode": [st[0], st[1]], "fg": st[2]})
-    last = tty_state(fd, cache)
+            steps.append({"t": round(time.monotonic() - t0 + rtt / 2, 4), "mode": [st[0], st[1]], "fg": st[2]})
+    last = state()
     steps.append({"t": 0.0, "mode": [last[0], last[1]], "fg": last[2]})
     a = 0
     while True:
@@ -120,20 +136,16 @@ def record(name, script, setup=(), cols=80, rows=24, echo_delay=0.0, source=""):
             except OSError: break
             if not data: break
             # The first prompt arrives on time: a late echo is of something typed.
-            at = time.monotonic() - t0 + RTT / 2
+            at = time.monotonic() - t0 + rtt / 2
             steps.append({"t": round(at + (echo_delay if at >= 0.5 else 0.0), 4), "out": data.hex()})
+            if saw: saw(data)
         note_state()
-    try:
-        os.write(fd, b"\x03\x15exit\r")
-        drain(fd, 0.3)
-        os.close(fd)
-        os.waitpid(pid, os.WNOHANG)
-    except OSError:
-        pass
+
+def save(name, source, cols, rows, rtt, echo_delay, steps):
     order = {"mode": 0, "out": 1, "resize": 2, "answered": 3, "mark": 4, "key": 5, "back": 5, "boundary": 5}
     def rank(s): return next(order[k] for k in order if k in s)
     steps.sort(key=lambda s: (s["t"], rank(s)))
-    fixture = {"name": name, "source": source, "cols": cols, "rows": rows, "rtt": RTT, "echoDelay": echo_delay, "steps": steps}
+    fixture = {"name": name, "source": source, "cols": cols, "rows": rows, "rtt": rtt, "echoDelay": echo_delay, "steps": steps}
     with open(os.path.join(os.environ.get("REC_OUT", "."), name + ".json"), "w") as f:
         json.dump(fixture, f, separators=(",", ":"))
         f.write("\n")
