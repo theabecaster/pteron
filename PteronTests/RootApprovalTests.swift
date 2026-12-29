@@ -376,8 +376,7 @@ import UIKit
         let push = PushRegistrar(prefs: w.prefs, deviceID: "abcd1234", environment: "sandbox", defaults: w.defaults, parts: w.parts,
                                  system: NotificationChoiceTests.Phone().system)
         await push.refresh()
-        await w.eventually { push.rootArch(studio) != nil }
-        #expect(push.rootArch(studio) == .x86)
+        #expect(await eventually { push.rootArch(studio) == .x86 })
         let center = RootCenter(pairings: RootPairings(file: nil), keys: keys) { await push.rootMessage($0, $1, mayLeave: $2) }
         try center.pairings.put(studio, computer.pair(try await keys.make()))
         computer.request = RootFixture.request(["apt-get", "update"])
@@ -389,14 +388,12 @@ import UIKit
         let registered = beacon.count("register_push")
         beacon.secret = nil
         #expect(await center.read(studio) == .unreached)
-        await w.eventually { beacon.count("register_push") > registered }
-        #expect(beacon.secret != nil)
+        #expect(await eventually { beacon.count("register_push") > registered && beacon.secret != nil })
         // A word that isn't one of the two.
         beacon.statusSays = ["root": "x86_64; reboot"]
         beacon.serial = 2
         await push.refresh()
-        await w.quiet()
-        #expect(push.rootArch(studio) == nil)
+        #expect(await eventually { push.rootArch(studio) == nil })
     }
 
     // MARK: The menu
