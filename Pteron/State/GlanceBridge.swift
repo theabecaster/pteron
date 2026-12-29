@@ -49,7 +49,7 @@ enum WatchLinkEvent: Equatable, Sendable {
 final class GlanceBridge {
     struct Parts {
         var now: @MainActor () -> Date = { Date() }
-        var sleep: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64(max($0, 0) * 1_000_000_000)) }
+        var sleep: @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64(max($0, 0) * 1_000_000_000)) }
     }
 
     private let makeLink: @MainActor () -> WatchLink?

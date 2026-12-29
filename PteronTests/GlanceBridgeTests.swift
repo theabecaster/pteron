@@ -73,9 +73,10 @@ import Testing
         }
 
         func pass(_ seconds: TimeInterval) async {
-            for _ in 0..<20 { await Task.yield() }
+            await clock.settled()
             clock.advance(by: seconds)
-            for _ in 0..<20 { await Task.yield() }
+            await clock.settled()
+            // For what must not happen.
             try? await Task.sleep(nanoseconds: 30_000_000)
         }
     }

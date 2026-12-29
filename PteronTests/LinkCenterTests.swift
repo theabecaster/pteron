@@ -20,6 +20,8 @@ import UIKit
         private var ended = false
         var notices: [String] = []
         private var sleepers: [(until: Date, go: CheckedContinuation<Void, Never>)] = []
+        /// Sleepers that were woken and don't run yet.
+        private var waking = 0
         private var calls = 0
 
         init() {
@@ -33,6 +35,7 @@ import UIKit
             links.sleep = { [weak self] s in
                 guard let self, !ended else { throw CancellationError() }
                 await withCheckedContinuation { self.sleepers.append((self.time.addingTimeInterval(s), $0)) }
+                self.waking -= 1
                 try Task.checkCancellation()
             }
         }
@@ -54,12 +57,14 @@ import UIKit
         func pass(_ seconds: TimeInterval) async {
             let end = time.addingTimeInterval(seconds)
             while true {
-                for _ in 0..<20 { await Task.yield() }
+                // Whoever began to wait sleeps by now.
+                await mainTurn()
                 time = min(end, time.addingTimeInterval(1))
                 let due = sleepers.filter { $0.until <= time }
                 sleepers.removeAll { $0.until <= time }
+                waking += due.count
                 for s in due { s.go.resume() }
-                for _ in 0..<20 { await Task.yield() }
+                await eventually { waking == 0 }
                 if time >= end { return }
             }
         }
@@ -68,6 +73,7 @@ import UIKit
         func finish() {
             ended = true
             links.clear()
+            waking += sleepers.count
             for s in sleepers { s.go.resume() }
             sleepers = []
         }

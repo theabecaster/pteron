@@ -1438,6 +1438,7 @@ struct NotificationChoiceTests {
         // One question, and the app is not held by it.
         #expect(s.phone.asked == 1 && s.prefs.pushEnabled)
         s.push.setMaster(on: false)
+        await eventually { s.helpers[server].paused }
         await s.world.quiet()
         #expect(s.helpers[server].paused && s.helpers[server].pauseCalls.last == "set_push_paused true")
     }
@@ -1586,6 +1587,7 @@ struct NotificationChoiceTests {
         s.push.reconciler.trigger(server)
         await eventually { s.helpers[server].paused }
         s.push.reconciler.reconcileAll()
+        await eventually { s.prefs.helpersToTell.isEmpty }
         await s.world.quiet()
         #expect(s.prefs.helpersToTell.isEmpty && s.helpers[server].pauseCalls == ["set_push_paused true"])
         #expect(s.gateway.seen.count == requests && !s.helpers[other].paused)

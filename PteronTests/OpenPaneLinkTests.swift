@@ -222,7 +222,7 @@ import Testing
         load(s, tabs: ["w1": ["b1"]])
         m.releaseLinks()
         m.openLink(link(s, block: "b1").url)
-        await settle()
+        await eventually { m.front.openRequest != nil }
         #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
         // A pane link with a value missing is no pane link: it is `open`, which does nothing.
         m.front.openRequest = nil

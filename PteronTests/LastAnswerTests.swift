@@ -139,6 +139,7 @@ struct LastAnswerTests {
     private func signedUp(_ w: PushWorld, _ id: UUID, _ phone: NotificationChoiceTests.Phone = .init()) async -> PushRegistrar {
         let push = PushRegistrar(prefs: w.prefs, deviceID: "abcd1234", environment: "sandbox", defaults: w.defaults, parts: w.parts, system: phone.system)
         await push.refresh()
+        await eventually { w.helpers.computers.allSatisfy { w.helpers[$0].secret != nil && !push.reconciler.isBusy($0) } }
         await w.quiet()
         return push
     }
@@ -258,6 +259,7 @@ struct LastAnswerTests {
             phone.permission = .denied
             await push.refresh()
         }
+        await eventually { beacon.paused == (which != "iOS") }
         await w.quiet()
         #expect(beacon.paused == (which != "iOS"))
         let computer = ServerConnection(config: ServerConfig(id: studio, name: "Studio", url: "http://127.0.0.1:1"),

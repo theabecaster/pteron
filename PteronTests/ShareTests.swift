@@ -324,7 +324,7 @@ final class ShareTests: XCTestCase {
         // Typing during the read pauses it after the request that is out.
         fake.afterCall = { if fake.requests.count == 2 { fake.busy = true } }
         fake.setBusy(false)
-        _ = await eventually { fake.requests.count == 2 }
+        _ = await eventually { fake.requests.count == 2 && fake.busy }
         await settle()
         XCTAssertEqual(fake.requests.count, 2)
         fake.setBusy(false)
@@ -464,7 +464,7 @@ final class ShareTests: XCTestCase {
             do { try await reader.read(.text, session: "s", block: "b", from: fake) } catch { failure = error as? OutputReadFailure }
             ended = true
         }
-        _ = await eventually { fake.requests.count == 2 }
+        _ = await eventually { fake.requests.count == 2 && fake.busy }
         await settle()
         XCTAssertFalse(ended, "waiting for the typed input")
         let dropped = Date()
@@ -608,8 +608,7 @@ final class ShareTests: XCTestCase {
         var presented = false
         share.present = { _, _ in presented = true }
         share.start()
-        _ = await eventually { fake.requests.count == 2 }
-        await settle()
+        _ = await eventually { fake.requests.count == 2 && share.folder != nil && Notice.shared.actionTitle == "Cancel" }
         XCTAssertNotNil(share.folder)
         XCTAssertEqual(Notice.shared.actionTitle, "Cancel", "a read of more than one chunk shows Cancel")
         Notice.shared.runAction()

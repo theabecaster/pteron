@@ -43,12 +43,24 @@ import Testing
     @MainActor private final class Waits {
         var asked: [Double] = []
         private var waiters: [CheckedContinuation<Void, Never>] = []
+        /// Waits that ended and whose turn doesn't run yet.
+        private var waking = 0
         func wait(_ seconds: Double) async {
             asked.append(seconds)
             await withCheckedContinuation { waiters.append($0) }
+            waking -= 1
         }
         /// The oldest wait ends.
-        func pass() { if !waiters.isEmpty { waiters.removeFirst().resume() } }
+        func pass() {
+            guard !waiters.isEmpty else { return }
+            waking += 1
+            waiters.removeFirst().resume()
+        }
+        /// What a wait that ended lets the model do is done, and a turn it began waits in its turn.
+        func settled() async {
+            await eventually { waking == 0 }
+            await mainTurn()
+        }
     }
 
     /// Three saved computers, the tab viewed last on the second, and every start recorded.
@@ -70,9 +82,6 @@ import Testing
         m.launchPathExpensive = { cellular }
         return (m, waits, { record.names })
     }
-
-    /// A few turns of the main actor, for a check that nothing (more) happened.
-    private func turn() async { for _ in 0..<20 { await Task.yield() } }
 
     /// The computer of the launch's tab starts inside `sceneVisible`, before any wait is asked for.
     @Test func theLaunchsComputerStartsAtOnceWithNoWaitBeforeIt() async throws {
@@ -96,7 +105,7 @@ import Testing
         // The launch's first `.active` phase resumes the servers: those that wait keep waiting.
         m.foregroundResumed()
         await eventually { !waits.asked.isEmpty }
-        await turn()
+        await waits.settled()
         #expect(started() == ["laptop"])
         #expect(waits.asked == [1], "one wait, a second at most")
         waits.pass()
@@ -110,7 +119,7 @@ import Testing
         // Nothing starts twice.
         m.sceneVisible()
         waits.pass()
-        await turn()
+        await waits.settled()
         #expect(started() == ["laptop", "desk", "mini"])
         for s in m.servers { s.stop() }
     }
@@ -126,7 +135,7 @@ import Testing
         // Another computer's news changes nothing, nor does the first one still connecting.
         m.leadReported(desk, synced: true, failed: false, dormant: false)
         m.leadReported(laptop, synced: false, failed: false, dormant: false)
-        await turn()
+        await waits.settled()
         #expect(started() == ["laptop"])
         m.leadReported(laptop, synced: how == "synced", failed: how == "failed", dormant: how == "dormant")
         // The first of the others starts, and the pause before the next one begins.
@@ -141,7 +150,7 @@ import Testing
         // Its news a second time starts nobody again.
         m.leadReported(laptop, synced: true, failed: false, dormant: false)
         waits.pass()
-        await turn()
+        await waits.settled()
         #expect(started() == ["laptop", "desk", "mini"])
         for s in m.servers { s.stop() }
     }
@@ -157,7 +166,7 @@ import Testing
         waits.pass()
         await eventually { started().count == 3 && waits.asked.count == 2 }
         waits.pass()
-        await turn()
+        await waits.settled()
         #expect(started() == ["laptop", "mini", "desk"])
         for s in m.servers { s.stop() }
     }
@@ -165,15 +174,15 @@ import Testing
     @Test func nothingStartsInTheBackgroundAndTheReturnStartsWhoeverWaits() async throws {
         let (m, waits, started) = try model()
         m.sceneVisible()
-        await turn()
+        await waits.settled()
         m.enteredBackground()
         // The first settles and the pauses pass, all in the background.
         m.leadReported(m.servers[1].id, synced: true, failed: false, dormant: false)
-        await turn()
+        await waits.settled()
         waits.pass()
-        await turn()
+        await waits.settled()
         waits.pass()
-        await turn()
+        await waits.settled()
         #expect(started() == ["laptop"], "their turns came in the background: nothing started")
         m.foregroundResumed()
         #expect(Set(started()) == ["laptop", "desk", "mini"])
@@ -185,15 +194,15 @@ import Testing
     @Test func aChangedListEndsTheTurnsAndStartsEveryone() async throws {
         let (m, waits, started) = try model()
         m.sceneVisible()
-        await turn()
+        await waits.settled()
         m.rebuildServers()
         #expect(m.waitingToStart.isEmpty)
         let after = started().count
         #expect(after >= 3, "the rebuilt list is started whole")
         waits.pass()
-        await turn()
+        await waits.settled()
         waits.pass()
-        await turn()
+        await waits.settled()
         #expect(started().count == after, "the old turns start nobody")
     }
 
@@ -207,7 +216,7 @@ import Testing
         m.sceneVisible()
         #expect(started() == ["desk", "laptop", "mini"])
         #expect(m.waitingToStart.isEmpty)
-        await turn()
+        await waits.settled()
         #expect(waits.asked.isEmpty)
     }
 
