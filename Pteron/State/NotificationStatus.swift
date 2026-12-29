@@ -236,6 +236,8 @@ struct ComputerFacts: Equatable, Sendable {
     /// Another helper answers than the one this phone trusted.
     var changed = false
     var tooOld = false
+    /// The computer the notifications come through: the same one, in the app a second time.
+    var through: String?
     var link = Link.connected
     /// The notification service asked this phone to wait before it tries again.
     var limit: RateLimit?
@@ -307,9 +309,14 @@ struct ComputerStatus: Equatable, Sendable {
     /// has as many computers there as the service holds for one phone.
     static let fullLine = "Too many computers for this \(DeviceWord.current)"
 
+    /// The line of a computer that is in the app a second time, reached another way. Nothing is wrong there.
+    static func throughLine(_ other: String, name: String) -> String {
+        "Notifications come through \(other == name ? "the other \(name)" : other)"
+    }
+
     /// The first state that applies decides the row: Removing, Turns off when the computer is
     /// back, Offline, a failed removal, off, Helper changed, an install, Helper too old, Helper
-    /// isn't running, Too many computers, Reconnecting or Couldn't reconnect, Too many tries,
+    /// isn't running, Too many computers, Comes through another, Reconnecting or Couldn't reconnect, Too many tries,
     /// Connecting, the result
     /// of a test, Update available, healthy, which shows the helper's version. No line holds
     /// the computer's name: the row's title is the name.
@@ -401,6 +408,10 @@ struct ComputerStatus: Equatable, Sendable {
         if f.full {
             // The app does not try again by itself: Retry is for once a computer was removed.
             return ComputerStatus(switchOn: true, line: problem(Self.fullLine), fix: .retry, menu: standard)
+        }
+        if let through = f.through {
+            return ComputerStatus(switchOn: true, line: NotificationLine(text: throughLine(through, name: f.name), tint: .secondary),
+                                  menu: [.showDetails] + standard)
         }
         switch f.link {
         case .repairing:

@@ -160,6 +160,7 @@ registration, each computer's secret and each helper's pinned key.
 | Beacon installed but not running | on | "Beacon isn't running" | Repair | Reinstall Beacon, Remove Beacon… |
 | Repairing the connection to the notification service | on | spinner + "Reconnecting…" | none | Reinstall Beacon, Remove Beacon… |
 | Repair did not work | on | "Couldn't reconnect" | Try Again | Reinstall Beacon, Remove Beacon… |
+| The same computer is in the app twice (SSH and Tailscale), and Beacon confirmed this phone's registration for the other entry | on | "Notifications come through <its name>" ("the other <name>" where both have one name) (secondary). While that one is off or not confirmed yet: "Couldn't reconnect" | none | Show Details, Reinstall Beacon, Remove Beacon… |
 | Beacon changed | on | "Beacon has changed" | Trust… (a confirm) | Reinstall Beacon, Remove Beacon… |
 | The notification service holds as many computers for this phone as it takes (`409 too_many_secrets`) | on | "Too many computers for this iPhone" | Try Again; the app does not try again by itself | Reinstall Beacon, Remove Beacon… |
 | Mac needs a click | on | spinner + "Click Allow for Pteron Beacon" | none | Show Details, Stop Install |
@@ -170,7 +171,7 @@ registration, each computer's secret and each helper's pinned key.
 
 When two things are true the first of these decides the row: Removing, Turns off when the
 computer is back, Offline, Remove failed, off, Beacon changed, an install, Updating, Beacon too
-old, Beacon isn't running, Too many computers, Reconnecting or Couldn't reconnect, Too many
+old, Beacon isn't running, Too many computers, Comes through another, Reconnecting or Couldn't reconnect, Too many
 tries, Connecting, the result of a test, Update available, the version.
 
 On a computer the app can't run the installer on (a platform other than `darwin_*`, `linux_*`
@@ -181,7 +182,7 @@ Reinstall Beacon, Remove Beacon…, Repair, Update, and Retry of an install or a
 is not offered as a phone-only "Forget": it takes the phone's secret back first, and only the
 installer then stops Beacon, which would otherwise keep running without it.
 
-No status line holds the computer's name: the row's title is the name, right above the line.
+No status line holds the computer's own name: the row's title is the name, right above the line.
 The name is in the confirms, in the title of Show Details and in the install sheet.
 
 A row that is on always has a line. A healthy row's line is its Beacon's version, from the
@@ -852,8 +853,18 @@ list or given another address. Beacon 0.13.0 puts it into this phone's pushes.
   computer. A **tap** then opens the one computer over SSH whose loaded sessions hold the push's `session_id`
   (`AppModel.source`); with none or several nothing opens. A **button** never looks for its computer like that.
 - Computers on Tailscale get no name, and nothing changes for them.
-- A phone that goes back from SSH to Tailscale is refused (`not_your_device`) until its registration through SSH is
-  removed at the computer: [root-commands.md](root-commands.md), Between Tailscale and SSH.
+- A phone that goes back from SSH to Tailscale is refused (`not_your_device`) while its registration through SSH is
+  there. Removing the computer added with SSH from the app takes it away, or it is removed at the computer: [root-commands.md](root-commands.md), Between Tailscale and SSH.
+- Beacon keeps one registration for a phone, so a computer that is in the app twice, with SSH and with
+  Tailscale, brings one push for each question. On a Mac and on Linux the registration through SSH wins, whichever
+  came first: its pushes open the computer added with SSH, and the other one says in Settings that they come
+  through that one (`Helper.through`). The app knows both by the key their Beacon proved.
+- Removing a computer deletes its secret at once. Beside that, while the connection lasts and within its 5 s,
+  its Beacon is asked whether the registration it has came this way, and then to forget it
+  (`PushReconciler.forget`). After that the app's other entries of that computer register again, whatever came of
+  it. Two entries that come the same way (both with SSH, or both with Tailscale) are one to Beacon: it is asked
+  nothing, and the one that stays takes the registration over. A computer that can't be reached isn't waited
+  for: its Beacon gives the phone up only after the gateway refused two pushes a minute or more apart.
 
 `PteronTests/SSHPushTests.swift` holds this.
 

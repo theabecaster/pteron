@@ -40,5 +40,6 @@
 - A slow connection that still works is no longer dropped and started over.
 - Closing a session, tab or pane after a question closes only what the question was about, and nothing if it has changed since.
 - Your last tab shows as soon as you open the app, and you can read and copy it while your computer is out of reach.
+- A computer you added with both SSH and Tailscale now says which of the two its notifications come through. Remove one and they move to the other.
 - Pteron's browser no longer loses downloads or a page's messages, and a page can ask you to type something.
 - Approve Root Commands: agents on a Linux computer can ask to install packages or restart services, and you allow each command with Face ID. Needs a new Pteron Beacon and a one-time setup on the computer.

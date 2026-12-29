@@ -746,11 +746,11 @@ final class AppModel {
                 continue
             }
             // A server that is gone from the list: its helper's secret must stop working.
-            push.serverRemoved(id)
+            let goodbye = push.serverRemoved(id, leaving: OneShotHelper(id, control: s.control))
             root.serverRemoved(id)
             // Its panes off screen go now; one on screen goes as it leaves it (`TerminalHostPool.keep`).
             pool.evictParked { $0.server == id }
-            stop(s, after: [forward.serverRemoved(s), treeBlocks.serverRemoved(s)].compactMap { $0 })
+            stop(s, after: [goodbye, forward.serverRemoved(s), treeBlocks.serverRemoved(s)].compactMap { $0 })
             if s.config.ssh != nil { forgetUnsavedSSH() }
         }
         servers = configs.map { cfg in

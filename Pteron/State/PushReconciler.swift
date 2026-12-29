@@ -87,6 +87,9 @@ final class PushReconciler {
         /// there ended without the helper's setup proof. It gets nothing until the person
         /// trusts it in Settings.
         case identityChanged
+        /// The helper took this phone for another computer in the app, which is the same one reached
+        /// another way (SSH and Tailscale): the notifications come through that one.
+        case through(UUID)
         /// A sentence about what went wrong.
         case failed(String)
     }
@@ -657,8 +660,12 @@ final class PushReconciler {
         return true
     }
 
-    /// The computer left the app.
-    func forget(_ id: UUID) {
+    /// The computer left the app. `leaving` is its connection, for as long as that lasts: beside the secret's
+    /// end, which waits for nothing, its helper is asked to forget the phone. The task ends once the
+    /// connection isn't needed any more.
+    @discardableResult
+    func forget(_ id: UUID, leaving: HelperChannel? = nil) -> Task<Void, Never>? {
+        let goodbye = goodbye(id, over: leaving)
         links[id] = nil
         helpers[id] = nil
         mending.remove(id)
@@ -676,6 +683,51 @@ final class PushReconciler {
         setupRegistered.remove(id)
         heldBack.remove(id)
         Task { await self.revoke(id, keepPin: false) }
+        return goodbye
+    }
+
+    /// Asks the helper of a computer that leaves the app to forget this phone, and has the app's other
+    /// computers with that helper register again, whatever comes of it. Nil when it isn't asked.
+    private func goodbye(_ id: UUID, over leaving: HelperChannel?) -> Task<Void, Never>? {
+        guard let key = record?.servers[id.uuidString]?.helperKey else { return nil }
+        // Read now: it is about to leave the list.
+        let known = knownRelay(id), overSSH = channel.isOverSSH(id)
+        // Those that come the same way are one person to the helper: it can't tell whose registration it
+        // is asked to forget, and theirs takes its place anyway.
+        let isAlone = !computers(helperKey: key, besides: id).contains { channel.isOverSSH($0) == overSSH }
+        guard isAlone, let leaving, leaving.connection(id) != nil, setups[id] == nil, !heldBack.contains(id) else {
+            registerAgain(helperKey: key, besides: id)
+            return nil
+        }
+        return Task {
+            await self.unregister(id, known, helperKey: key, over: leaving)
+            self.registerAgain(helperKey: key, besides: id)
+        }
+    }
+
+    private func unregister(_ id: UUID, _ known: String?, helperKey: String, over leaving: HelperChannel) async {
+        var relay = known
+        if relay == nil, let found = await leaving.clients(id).flatMap(RelayLookup.relayID(in:)),
+           case .success(let key) = await provenKey(id, found, over: leaving), key == helperKey { relay = found }
+        // Over SSH the helper would also forget a registration that came through Tailscale, so it is asked
+        // first whether the one it has came this way.
+        guard let relay, case .success(let r) = await leaving.perform(id, relay: relay, action: "push_presence", args: ["active": false], timeout: 2000),
+              r.bool("registered") == true else { return }
+        _ = await leaving.perform(id, relay: relay, action: "unregister_push", args: ["device_id": phone.deviceID], timeout: 2000)
+    }
+
+    /// The app's other computers that are the same one: the same helper is pinned for them.
+    private func computers(helperKey: String, besides id: UUID) -> [UUID] {
+        channel.computers.filter { $0 != id && record?.servers[$0.uuidString]?.helperKey == helperKey }
+    }
+
+    /// What the helper holds may have changed under the others. Without its link each starts anew, also when
+    /// a run is under way or it is turned on later.
+    private func registerAgain(helperKey: String, besides id: UUID) {
+        for other in computers(helperKey: helperKey, besides: id) {
+            links[other] = nil
+            trigger(other, by: .person)
+        }
     }
 
     /// Nothing is known of the computer's helper any more (its Beacon was removed).
@@ -1075,7 +1127,10 @@ final class PushReconciler {
         // Every time: left out, a helper keeps what it was told before. One that doesn't know the
         // field ignores it, so only its status confirms it (`helperSays`).
         args["private"] = hides
-        switch await channel.perform(id, relay: relay, action: "register_push", args: args, timeout: 5000) {
+        let answer = await channel.perform(id, relay: relay, action: "register_push", args: args, timeout: 5000)
+        // The computer left the app meanwhile, and this may have taken the place of another one's.
+        if !channel.computers.contains(id) { registerAgain(helperKey: helperKey, besides: id) }
+        switch answer {
         case .success(let r):
             guard link === links[id] else { return .settled }
             link.held = secret
@@ -1094,6 +1149,10 @@ final class PushReconciler {
             }
             if f.isLegacyRefusal {
                 set(id, .outdated)
+                return .settled
+            }
+            if f.code == "not_your_device", let other = computers(helperKey: helperKey, besides: id).first(where: isSettled) {
+                set(id, .through(other))
                 return .settled
             }
             set(id, .failed(f.sentence(helper: name)))

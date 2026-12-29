@@ -305,6 +305,9 @@ final class PushRegistrar {
             link = .connected
         } else if case .failed = helpers[id] {
             link = .failed
+        } else if case .through = helpers[id] {
+            // It counts while `through` has that computer's name.
+            link = .failed
         } else if reconciler.stopped.contains(id) {
             link = .failed
         } else {
@@ -317,6 +320,7 @@ final class PushRegistrar {
                              changed: helpers[id] == .identityChanged && setup?.isRunning(id) != true,
                              // One that refused the registration as too old never says its version.
                              tooOld: helpers[id] == .outdated,
+                             through: through(id),
                              link: link, limit: limited ? RateLimit(retryAt: reconciler.limit?.retryAt, now: now()) : nil,
                              pauseWaits: prefs.helpersToTell.contains(id),
                              full: reconciler.full.contains(id),
@@ -326,6 +330,12 @@ final class PushRegistrar {
                              hasRoot: isRootPaired(id) || rootArch(id).map { RootProgram.hashes[$0] != nil } == true)
             // The app's word on the version, the same release for every computer.
             .judged(against: release?.latest)
+    }
+
+    /// The name of the computer this one's notifications come through, while they do.
+    private func through(_ id: UUID) -> String? {
+        guard case .through(let other) = helpers[id], case .running = helpers[other], !prefs.notificationsOff.contains(other) else { return nil }
+        return server(other)?.config.name
     }
 
     /// The version a computer's helper last gave: its status first, then its answer to the
@@ -1003,9 +1013,10 @@ final class PushRegistrar {
         if was { apply(by: .person) }
     }
 
-    /// The server was removed from the app: its helper's secret stops working and its pin is
-    /// forgotten.
-    func serverRemoved(_ id: UUID) {
+    /// The server was removed from the app: its helper's secret stops working, its pin is forgotten, and
+    /// the helper is asked to forget this phone. The task needs `leaving`, the server's connection, until it ends.
+    @discardableResult
+    func serverRemoved(_ id: UUID, leaving: HelperChannel? = nil) -> Task<Void, Never>? {
         versions[id] = nil
         accessSaid[id] = nil
         registeredVersions[id] = nil
@@ -1018,7 +1029,7 @@ final class PushRegistrar {
         prefs.notificationsOff.remove(id)
         prefs.helperSeen.remove(id)
         readings.forget(id)
-        reconciler.forget(id)
+        return reconciler.forget(id, leaving: leaving)
     }
 
     func isRelay(_ clientID: String, on s: ServerConnection) -> Bool {
@@ -1271,8 +1282,9 @@ final class ServerHelpers: HelperChannel {
     }
 }
 
-/// One short connection to one computer's Beacon, for a button of a notification while the app is not in
-/// front. Its label carries the device id, by which Beacon knows this phone. It attaches to no session,
+/// A computer's own connection while it leaves the app, which has it no longer in its list. Also one short
+/// connection to one computer's Beacon, for a button of a notification while the app is not in front. Its
+/// label carries the device id, by which Beacon knows this phone. It attaches to no session,
 /// asks for no pane and never says that the app is open (`push_presence`), so Beacon goes on sending
 /// notifications. One attempt: a connection that fails is not made again.
 @MainActor

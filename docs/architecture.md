@@ -61,8 +61,8 @@ and `PteronShare/Views` to draw them), and
    A sync whose connection was lost before its reads finished changes no session or view: the last
    screen stays until the next connection's sync, which also takes away sessions that are gone.
 8. Removing a computer (`AppModel.rebuildServers`) stops its connection for good: at once when it
-   is down or has nothing to clean up, else after the tunnel and file blocks this phone made
-   there are closed, within 5 s (`removalLimit`). Its parked panes go too. If the tab on screen
+   is down or has nothing to clean up, else after its Beacon has let go of this phone
+   and the tunnel and file blocks this phone made there are closed, within 5 s (`removalLimit`). Its parked panes go too. If the tab on screen
    was on it, another is picked as at launch.
 
 Phone-only view state (zoomed tabs, when agents started waiting) lives in `PhoneState` and never
