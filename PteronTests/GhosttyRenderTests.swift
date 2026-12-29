@@ -698,6 +698,37 @@ final class GhosttyRenderTests: XCTestCase {
         XCTAssertLessThan(took, 1.5, "the wait grew with every late drawable")
     }
 
+    /// Output that brings new clusters all the time has no whole frame: who waits for one gets the next
+    /// after a while.
+    @MainActor
+    func testTheWaitForAWholeFrameHasALimit() async throws {
+        let window = makeWindow()
+        var view: GhosttyTerminalView? = GhosttyTerminalView(frame: window.bounds, fontSize: 12, cols: 40, rows: 10)
+        view!.apply(theme: ThemeStore.fallback)
+        window.addSubview(view!)
+        view!.layoutIfNeeded()
+        let renderer = view!.renderer
+        let drew = await eventually { renderer.framesDrawn > 0 }
+        XCTAssertTrue(drew)
+        // No glyph that needs the worker arrives.
+        let resume = GhosttyGlyphAtlas.parkHelperForTesting()
+        defer { resume() }
+        view!.feed(text: "e\u{301}\u{302}\r\n")
+        view!.core.sync()
+        let start = CACurrentMediaTime(), frames = renderer.framesDrawn
+        var told: CFTimeInterval?
+        view!.afterNextFrame { told = CACurrentMediaTime() }
+        for i in 0..<250 where told == nil {
+            view!.feed(text: "\r\u{1b}[Kline \(i)")
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertGreaterThan(renderer.framesDrawn, frames + 1)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(told, "never told") - start, GhosttyRenderer.wholeFrameWait)
+        view!.removeFromSuperview()
+        view = nil
+        window.isHidden = true
+    }
+
     /// The page of a shared atlas is wiped: every pane that uses it draws again, also one with
     /// nothing new of its own, because its rows name places that hold other glyphs now.
     @MainActor

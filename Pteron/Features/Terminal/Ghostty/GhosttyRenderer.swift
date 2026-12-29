@@ -149,7 +149,15 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// (`drawableRetryAt`) no longer holds.
     private var drawableChanged = false
     /// Told of the next whole frame (`afterNextFrame`), in the order they asked.
-    private var frameWaiters: [@Sendable () -> Void] = []
+    private var frameWaiters: [FrameWaiter] = []
+    private struct FrameWaiter {
+        let done: @Sendable () -> Void
+        /// When the first frame drawn for it still lacked glyphs. Nil: none has.
+        var lackingSince: CFTimeInterval?
+    }
+    /// How long `afterNextFrame` holds out for a whole frame: under output that brings new clusters
+    /// all the time, every frame lacks some.
+    static let wholeFrameWait: CFTimeInterval = 0.5
 
     // Render thread state.
     private var buffers: [Buffers] = []
@@ -300,8 +308,9 @@ final class GhosttyRenderer: @unchecked Sendable {
     func setIncreaseContrast(_ on: Bool) { configure { pendingContrast = on } }
 
     /// Calls `done` once, on the render thread, when a frame that was begun after this call has
-    /// been handed to the GPU with every glyph in place. A pane that isn't drawn answers once it is.
-    func afterNextFrame(_ done: @escaping @Sendable () -> Void) { configure { frameWaiters.append(done) } }
+    /// been handed to the GPU with every glyph in place, or with some missing once frames have lacked
+    /// glyphs for `wholeFrameWait`. A pane that isn't drawn answers once it is.
+    func afterNextFrame(_ done: @escaping @Sendable () -> Void) { configure { frameWaiters.append(FrameWaiter(done: done)) } }
 
     // MARK: Cursor blink (render thread)
 
@@ -401,18 +410,25 @@ final class GhosttyRenderer: @unchecked Sendable {
         lastPresent = CACurrentMediaTime()
         lastEncodeSeconds = lastPresent - start
         frameCount.add(1, ordering: .relaxed)
-        if waiting > 0, frame.rowsAwaitingGlyphs == 0 { tellFrameWaiters(waiting) }
+        if waiting > 0 { tellFrameWaiters(waiting, whole: frame.rowsAwaitingGlyphs == 0) }
         PerfProbe.active?.ghosttyPass(self, built: built, presented: true)  // PERF: frame handed to the GPU
         EchoProbe.active?.pass(core: core, built: built, presented: true)  // PERF
         return .presented
     }
 
-    private func tellFrameWaiters(_ count: Int) {
+    /// A frame for the first `count` waiters was handed over.
+    private func tellFrameWaiters(_ count: Int, whole: Bool) {
         configLock.lock()
-        let told = frameWaiters.prefix(count)
-        frameWaiters.removeFirst(count)
+        var ready = count
+        if !whole {
+            for i in 0..<count where frameWaiters[i].lackingSince == nil { frameWaiters[i].lackingSince = lastPresent }
+            // In the order they asked, so whoever has waited long enough is in front.
+            ready = frameWaiters.prefix(count).prefix(while: { lastPresent - ($0.lackingSince ?? lastPresent) >= Self.wholeFrameWait }).count
+        }
+        let told = frameWaiters.prefix(ready)
+        frameWaiters.removeFirst(ready)
         configLock.unlock()
-        for done in told { done() }
+        for waiter in told { waiter.done() }
     }
 
     /// Draws the current state into `target` and waits for the GPU. For tests and benchmarks.
