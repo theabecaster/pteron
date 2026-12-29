@@ -333,7 +333,7 @@ final class SavedTabTests: XCTestCase {
     }
 
     func testTheStripOffersNoNewTab() {
-        var i = StripLayout.Input(width: 402)
+        var i = StripLayout.Input(width: 700)
         XCTAssertNotNil(StripLayout(i).frame(.newTab))
         i.hasNewTab = false
         XCTAssertNil(StripLayout(i).frame(.newTab))
