@@ -140,3 +140,13 @@ extension TerminalHost: EchoInputObserver, EchoWriteObserver {
         term.core.echoCleared(reason, through: seq)
     }
 }
+
+extension ServerConnection {
+    /// What `TerminalHost.echoContext` reads: the newest report, which the pane's row may show only
+    /// later. No guess may be made for a program that is known to be gone.
+    func echoContext(_ blockID: String) -> (agent: AgentKind?, inFront: Bool, foreground: String?) {
+        let meta = currentMeta(blockID)
+        return (agent: meta?.agentKind, inFront: TypingAids.agentInFront(foreground: meta?.foreground, statusApp: meta?.topStatus?.app),
+                foreground: meta?.foreground)
+    }
+}

@@ -844,6 +844,26 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertNil(s.agentInFront("block:1a"))
     }
 
+    /// Predicted echo goes by the newest report: Claude Code is gone though the pane's row still
+    /// says it runs.
+    func testAProgramThatEndedGetsNoGuessBeforeItsRowSaysSo() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply("\(Self.terminal).process", ["foreground": ["name": "claude", "pid": 7] as JSONObject])
+        await rig.connect()
+        func place() -> EchoPlace? {
+            let c = s.echoContext("block:1a")
+            return EchoHostConditions(agent: c.agent, agentInFront: c.inFront, foreground: c.foreground).place
+        }
+        XCTAssertEqual(place(), .field(.claude), snapshot(s))
+        s.handleBlockEvent(sessionID: "session:1", ["block_id": "block:1a", "name": "process_changed",
+                                                    "payload": ["foreground": ["name": "zsh", "pid": 3] as JSONObject] as JSONObject])
+        XCTAssertEqual(s.meta["block:1a"]?.foreground, "claude", "the row waits")
+        XCTAssertEqual(s.echoContext("block:1a").foreground, "zsh")
+        XCTAssertNotEqual(place(), .field(.claude))
+    }
+
     private static let claude: JSONObject = ["foreground": ["name": "claude", "pid": 7] as JSONObject]
 
     private func blockEvent(_ rig: Rig, _ block: String, _ name: String, _ payload: JSONObject) {
