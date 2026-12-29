@@ -86,7 +86,7 @@ final class ChoiceAnswers {
     private var entries: [String: Entry]?
     private var running: Set<String> = []
     /// The answers whose last try is `unsent`, for this launch, to tell whether the next is the same one.
-    private var unsent: [String: String] = [:]
+    private(set) var unsent: [String: String] = [:]
 
     /// How often the app has locked (`AppLock.locks`). A lock ends every answer that hasn't left, whether or
     /// not its sheet still shows.
@@ -185,6 +185,7 @@ final class ChoiceAnswers {
             try JSONEncoder().encode(next).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch { return false }
         entries = next
+        unsent = unsent.filter { next[$0.key] != nil }
         return true
     }
 }
