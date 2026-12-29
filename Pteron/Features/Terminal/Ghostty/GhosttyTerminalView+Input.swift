@@ -111,9 +111,10 @@ extension GhosttyTerminalView {
         sendTyped(GhosttyInputKeymap.typed(txt))
     }
 
-    func pasteText(_ s: String) {
+    /// `bracketed`: the mode a check of `s` went by; nil for the program's now.
+    func pasteText(_ s: String, bracketed: Bool? = nil) {
         resetInputDocument()
-        sendInput(core.input.paste(s))
+        sendInput(bracketed.map { GhosttyInputMirror.paste(s, bracketed: $0) } ?? core.input.paste(s))
     }
 
     /// Compose's message as the program takes a paste: bracketed when it asked for bracketed
