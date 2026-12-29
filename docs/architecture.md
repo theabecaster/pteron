@@ -623,7 +623,7 @@ writer.
   with no close frame. A stream keeps its token and raises its fence as on any drop, and resumes
   with the welcome. A close the server answered with leaves them alone.
 - The watch's and a notification's one-shot channel makes one attempt for one user action and
-  never retries. For the watch, with a server that is dormant or while the breaker is open, it opens nothing
+  never retries, also when the connection drops during the action (`RexControl.triesOnce`). For the watch, with a server that is dormant or while the breaker is open, it opens nothing
   and answers as a connection that failed (`UnreachableActionChannel`). A button tapped on a notification
   (Enter, Interrupt, Reply, Deny, Allow Once) gets its one attempt also then: what the app knows is from before the phone
   slept, and the notification came from that computer since. That connection has a governor of its own, so how
@@ -819,8 +819,9 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   in the background. It is one scheduled wait.
 - **Whatever the user asks of a computer, it does not wait its turn** (`AppModel.startNow`,
   `startAllWaiting`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
-  action from the watch or on a notification, opening one of its panes, Try Again, Reconnect and
-  a new session start that computer in the same turn; the link to whoever waits, the palette and
+  action from the watch, opening one of its panes, Try Again, Reconnect and
+  a new session start that computer in the same turn; an action on a notification starts nothing, and uses the app's
+  connection when there is one and its own short one otherwise; the link to whoever waits, the palette and
   a pull to refresh start every computer.
 - **The session on screen is read first**, on every path (`ServerConnection.shownFirst`).
 - **On cellular a sync's reads go four at a time** (`CallGate`, `ServerConnection.syncCalls`,

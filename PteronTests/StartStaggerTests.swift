@@ -264,7 +264,15 @@ import Testing
         let (m, mini, started) = try waiting()
         let target = WatchAction.Target(server: mini.id.uuidString, session: "s", block: "b", record: "r", fp: "f")
         _ = m.actionChannel(to: target)
-        #expect(started() == ["laptop", "mini"], "Enter or Interrupt from the watch, or on a notification")
+        #expect(started() == ["laptop", "mini"], "Enter or Interrupt from the watch")
+    }
+
+    /// Its short connection is the only one: the launch goes on in its order.
+    @Test func anActionOnANotificationStartsNoSecondConnection() throws {
+        let (m, mini, started) = try waiting()
+        let target = WatchAction.Target(server: mini.id.uuidString, session: "s", block: "b", record: "r", fp: "f")
+        #expect(m.actionChannel(to: target, fromNotification: true) is OneShotActionChannel)
+        #expect(started() == ["laptop"] && m.waitingToStart.contains(mini.id))
     }
 
     @Test func openingAPaneOfAComputerStartsItInTheSameTurn() throws {

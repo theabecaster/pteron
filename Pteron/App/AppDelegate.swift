@@ -47,7 +47,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var notifications: NotificationDelegate?
     private var pendingRoute: (route: PushRoute, scene: String?)?
     private var pendingRoots: [(route: RootRoute, scene: String?)] = []
-    private let actions = NotificationActions()
+    let actions = NotificationActions()
     /// Whether the registered category has Allow Once. Nil: none is registered yet.
     private var offersAllow: Bool?
 

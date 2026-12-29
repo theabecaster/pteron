@@ -1286,7 +1286,7 @@ final class ServerHelpers: HelperChannel {
 /// connection to one computer's Beacon, for a button of a notification while the app is not in front. Its
 /// label carries the device id, by which Beacon knows this phone. It attaches to no session,
 /// asks for no pane and never says that the app is open (`push_presence`), so Beacon goes on sending
-/// notifications. One attempt: a connection that fails is not made again.
+/// notifications. One attempt: a connection that fails or drops is not made again.
 @MainActor
 final class OneShotHelper: HelperChannel {
     private let computer: UUID
@@ -1300,6 +1300,7 @@ final class OneShotHelper: HelperChannel {
 
     /// False when it couldn't connect.
     func connect() async -> Bool {
+        control.triesOnce = true
         do {
             try await control.connect()
             return true

@@ -121,6 +121,24 @@ final class ControlTimingTests: XCTestCase {
         XCTAssertEqual(triggers, [.first] + Array(repeating: .backoff, count: 6))
     }
 
+    /// A connection for one short job: neither a first attempt that failed nor a drop is followed by another.
+    func testAControlThatTriesOnceNeverTriesAgain() async {
+        control.triesOnce = true
+        for welcomed in [false, true] {
+            if welcomed { await connect() } else { await beginConnect() }
+            let before = sockets.count
+            sockets.last.failReceive(refused)
+            await pump()
+            XCTAssertTrue(isFailed && control.retryStopped)
+            await clock.advance(by: 1000)
+            for trigger in [AttemptTrigger.network, .foreground, .user] { control.kick(trigger) }
+            await pump()
+            XCTAssertEqual(sockets.count, before)
+            XCTAssertEqual(retries, [])
+            control.disconnect()
+        }
+    }
+
     func testAfterADropTheScheduleIsHalfASecondTenSecondsTwoMinutesThenFiveMinutes() async {
         await connect()
         sockets.last.failReceive(refused)

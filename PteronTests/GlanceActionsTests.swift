@@ -787,11 +787,19 @@ import Testing
         #expect(w.fake.helloCount == 0 && w.writes.isEmpty)
         #expect(await w.actions().take(w.action(), fromNotification: true) == .fresh(.sent))
         #expect(w.fake.helloCount == 1 && w.writes.count == 1)
-        // Deny and Allow Once ask over one connection too. This phone's Beacon isn't there to answer.
+        // As the app's delegate hands it over.
         w.model.actions.enabled = { true }
+        w.model.actions.channel = { [model = w.model] in model.actionChannel(to: $0, fromNotification: $1) }
+        AppDelegate.launching(with: w.model)
+        let delegate = AppDelegate()
+        delegate.takeLaunchModel()
+        await delegate.actions.handle(PushActionResponse(action: "ENTER", request: "zz-dormant", delivered: Date(), info: [
+            "server": w.address, "session_id": Self.target.session, "block_id": Self.target.block, "record": Self.target.record, "fp": Self.target.fp]))
+        #expect(w.fake.helloCount == 2 && givenUp())
+        // Deny and Allow Once ask over one connection too. This phone's Beacon isn't there to answer.
         let ask = PushAction.Ask(id: AgentChoiceTests.id, computer: w.server.id.uuidString, session: "session:1", block: "block:1a")
         #expect(await w.model.answerChoice(ask, .allow, shown: "", mayLeave: { true }) == .unreached)
-        #expect(w.fake.helloCount == 2 && givenUp())
+        #expect(w.fake.helloCount == 3 && givenUp())
 
         // One that fails is not made again, and changes nothing.
         let short = w.model.shortHelper(w.server)

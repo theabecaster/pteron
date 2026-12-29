@@ -280,6 +280,10 @@ public final class RexControl {
 
     // MARK: Connection
 
+    /// For one short job: the first attempt is the only one. When it fails, or the connection drops later,
+    /// nothing tries again, and no change of network moves it.
+    public var triesOnce = false
+
     /// Connects, and keeps the connection while it's wanted: after any failure, the first one
     /// included, it tries again as `ReconnectPolicy` and the `ReconnectGovernor` allow, until
     /// `disconnect()`. Throws if this first attempt fails; `state` and `onReconnected` report the
@@ -647,7 +651,7 @@ public final class RexControl {
             : dialled && pathSatisfied && (failure.peerAnswered || policy.isTLS(failure)) ? .answered : .unknown
         // Trying again would be turned away the same way. Only that stops; an ordinary close,
         // 1008 `event backlog exceeded` included, is tried again.
-        if wantConnected, kind == .final || !dialled { retryStopped = true }
+        if wantConnected, kind == .final || !dialled || triesOnce { retryStopped = true }
         governor.failed(governorID, outcome, now: clock.now.timeIntervalSinceReferenceDate)
         // The breaker holds only what waits to be tried: a host whose retries stopped has no turn
         // to wait for, and must not be given one.
@@ -837,7 +841,7 @@ public final class RexControl {
     /// it; a change of route alone moves it to a new socket, once (`moveAttempt`). The backoff
     /// never starts over here: only a welcome does that.
     public func kick(_ trigger: AttemptTrigger = .user) {
-        guard wantConnected, state != .connected else { return }
+        guard wantConnected, state != .connected, !triesOnce else { return }
         let since = lastAttempt.map { clock.now.timeIntervalSince($0) }
         switch policy.kick(trigger, connecting: state == .connecting || starting, dormant: dormant,
                            stopped: retryStopped, held: isHeld, selected: governor.isSelected(governorID),

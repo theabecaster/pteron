@@ -626,7 +626,7 @@ final class LiveActionChannel: ActionChannel {
 /// to its session), the status read, at most one write, a clean close. It is no server of the
 /// app's: it asks for no session list, no events of the whole server and no data stream, so no
 /// pane is opened, claimed or resized, and its label carries no device id, so no Beacon takes it
-/// for this iPhone having the app open. One attempt: a connection that fails is not made again.
+/// for this iPhone having the app open. One attempt: a connection that fails or drops is not made again.
 @MainActor
 final class OneShotActionChannel: ActionChannel {
     private let control: RexControl
@@ -653,12 +653,13 @@ final class OneShotActionChannel: ActionChannel {
     /// Connects at the first call. False when it couldn't.
     private func connected() async -> Bool {
         if connecting == nil {
+            // `RexControl` would go on retrying, also after a drop: this job gets one attempt.
+            control.triesOnce = true
             connecting = Task { [control] in
                 do {
                     try await control.connect()
                     return true
                 } catch {
-                    // `RexControl` would go on retrying: this job gets one attempt.
                     control.disconnect()
                     return false
                 }

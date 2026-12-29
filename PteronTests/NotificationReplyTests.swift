@@ -773,6 +773,37 @@ import UserNotifications
         #expect(end == .movedOn && typed(other).isEmpty)
     }
 
+    /// The connection drops in the pause before the second look: the job ends there, and none is made again.
+    @Test func aConnectionThatDropsDuringAReplyIsNotMadeAgain() async throws {
+        let (w, target) = try await world(Pane(input: "half typed"))
+        defer { w.fake.stop() }
+        var parts = GlanceActions.Parts()
+        (parts.readLimit, parts.lookLimit, parts.replyLimit) = (60, 60, 600)
+        let pause = parts.clearPause, fake = w.fake
+        // The first wait after a drop would end within a second.
+        parts.sleep = { seconds in
+            guard seconds == pause else {
+                try? await Task.sleep(nanoseconds: UInt64(max(seconds, 0) * 1_000_000_000))
+                return
+            }
+            fake.dropAll()
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+        }
+        let actions = GlanceActions(parts: parts)
+        actions.enabled = { true }
+        actions.channel = { [model = w.model] in model.actionChannel(to: $0, fromNotification: $1) }
+        #expect(await actions.reply("hello", id: "1", to: target, mayWrite: { true }, leaving: {}) == .unreachable)
+        #expect(w.fake.helloCount == 1 && typed(w).isEmpty)
+
+        // The same for the connection that asks a Beacon.
+        let short = w.model.shortHelper(w.server)
+        #expect(await short.connect())
+        fake.dropAll()
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        #expect(w.fake.helloCount == 2 && short.connection(w.server.id) == nil)
+        short.close()
+    }
+
     /// The person opens the app while the short connection waits for the text to show, and types
     /// there: that is the app's own connection, and Return would send theirs too.
     @Test func whatIsTypedOverAnotherConnectionHoldsReturnBack() async throws {

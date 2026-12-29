@@ -1396,8 +1396,9 @@ final class AppModel {
     func actionChannel(to target: WatchAction.Target, fromNotification: Bool = false) -> ActionChannel? {
         guard let server = servers.first(where: { $0.id.uuidString == target.server }) else { return nil }
         // An action for a computer that waits its turn at a launch: it waits no longer. Not in
-        // the background, where nothing starts: the short connection below serves there.
-        if !inBackground { startNow(server.id) }
+        // the background, where nothing starts: the short connection below serves there. Nor for a
+        // notification, whose tap makes one connection and no second beside it.
+        if !inBackground, !fromNotification { startNow(server.id) }
         if mayConnect, !inBackground, server.control.state == .connected { return LiveActionChannel(server) }
         // The sample computer: a short connection of its own, inside the app.
         if server.isSample {
