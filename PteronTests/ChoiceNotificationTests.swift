@@ -62,22 +62,34 @@ struct ChoiceNotificationTests {
         NotificationRoom(text: text, screen: CGSize(width: width, height: height))
     }
 
-    /// iOS cuts an opened notification without a word at the accessibility sizes, and on a screen smaller than
-    /// what was measured.
-    @Test func onlyWhatWasMeasuredCountsAsWhole() {
-        for text in [UIContentSizeCategory.extraSmall, .large, .extraExtraExtraLarge] {
-            #expect(Self.room(text).showsWhole == true && Self.room(text, 390, 844).showsWhole == true, "\(text.rawValue)")
+    /// Up to the standard text size, on a screen that is known to have the room. The app may read the other screen of a Duo
+    /// than the notification was on, so both give the same answer.
+    @Test(arguments: [
+        ("iPhone 17", 402.0, 874.0, true), ("iPhone 17e", 390, 844, true), ("iPhone 16", 393, 852, true), ("iPhone 17 Pro Max", 440, 956, true),
+        ("iPhone SE", 375, 667, true), ("Duo folded", 466, 678, true), ("Duo open", 669, 951, true), ("Duo open, on its side", 951, 669, true),
+        ("iPhone 13 mini", 375, 812, false), ("zoomed", 320, 693, false), ("zoomed SE", 320, 568, false), ("zoomed Duo", 400, 582, false),
+        ("zoomed open Duo", 574, 816, false), ("iPad mini", 744, 1133, false), ("nothing readable", 0, 0, false),
+    ])
+    func onlyAScreenKnownToHaveTheRoomCounts(_ name: String, width: Double, height: Double, whole: Bool) {
+        for text in [UIContentSizeCategory.extraSmall, .medium, .large] { #expect(Self.room(text, width, height).showsWhole == whole, "\(text.rawValue)") }
+        for text in [UIContentSizeCategory.extraLarge, .extraExtraExtraLarge, .accessibilityMedium, .accessibilityExtraExtraExtraLarge, .unspecified] {
+            #expect(!Self.room(text, width, height).showsWhole, "\(text.rawValue)")
         }
-        #expect(Self.room(.large, 375, 667).showsWhole == true && Self.room(.extraLarge, 375, 667).showsWhole == false && Self.room(.extraLarge, 375, 812).showsWhole == false)
-        for text in [UIContentSizeCategory.accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge,
-                     .accessibilityExtraExtraExtraLarge, .unspecified] {
-            #expect(Self.room(text).showsWhole == false, "\(text.rawValue)")
+    }
+
+    /// Relay/fixtures/whole.json: Beacon's tests count the same texts and get the same.
+    @Test func theLinesOfARequestAreCountedAsBeaconDoes() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Relay/fixtures/whole.json")
+        let all = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? JSONObject)
+        #expect(all["rooms"] as? [[Int]] == NotificationRoom.rooms.map { [$0.lines, $0.columns] })
+        #expect(all["title"] as? Int == NotificationRoom.title && all["subtitle"] as? Int == NotificationRoom.subtitle)
+        let texts = all.arr("texts")
+        #expect(texts.count > 20)
+        for one in texts {
+            let text = try #require(one.str("text")), lines = try #require(one["lines"] as? [Any]).map { $0 as? Int }
+            #expect(NotificationRoom.rooms.map { NotificationRoom.lines(text, of: $0.columns) } == lines, "\(text)")
+            #expect(NotificationRoom.holds(title: "", subtitle: "", body: text) == zip(lines, NotificationRoom.rooms).allSatisfy { count, room in count.map { $0 <= room.lines } ?? false }, "\(text)")
         }
-        // Display Zoom on the smallest ones.
-        #expect(Self.room(.large, 320, 693).showsWhole == false && Self.room(.large, 320, 568).showsWhole == false && Self.room(.large, 402, 600).showsWhole == false)
-        // The folded Duo, the Duo open either way, and an iPad mini.
-        #expect(Self.room(.large, 466, 678).showsWhole == true && Self.room(.extraLarge, 466, 678).showsWhole == false)
-        for (width, height) in [(678.0, 951.0), (951, 678), (756, 1158)] { #expect(Self.room(.large, width, height).showsWhole == false) }
     }
 
     /// Nothing is even asked, and a tap opens the sheet. Deny allows nothing, so it goes through.
@@ -116,12 +128,13 @@ struct ChoiceNotificationTests {
             return w.left == 1
         }
         func n(_ count: Int) -> String { String(repeating: "n", count: count) }
-        #expect(await allows(title: n(28), subtitle: n(20), body: n(100)))
-        #expect(await allows(title: "Codex · " + n(17) + "…", subtitle: "漢字", body: "aé\nb\nc\nd\ne\nf"))
+        #expect(await allows(title: n(22), subtitle: n(20), body: "Create a, or mark it as changed now\ntouch a\nIn ~/app"))
+        #expect(await allows(title: "Codex · " + n(11) + "…", subtitle: "漢字", body: "aé\nb\nc\nd"))
+        // The last ones an older Beacon still sent: its limit was 100 columns and 6 lines.
         let over: [(String, String, String)] = [
-            (n(29), "", "ls"), (String(repeating: "W", count: 15), "", "ls"), ("a\nb", "", "ls"), ("a😀", "", "ls"), ("﷽", "", "ls"),
-            ("", n(21), "ls"), ("", "a\nb", "ls"), ("", "", n(101)), ("", "", n(92) + "\nn"), ("", "", String(repeating: "W", count: 51)), ("", "", "ls e\u{301}"),
-            ("", "", "a\nb\nc\nd\ne\nf\n"),
+            (n(23), "", "ls"), (String(repeating: "W", count: 12), "", "ls"), ("a\nb", "", "ls"), ("a😀", "", "ls"), ("﷽", "", "ls"),
+            ("", n(21), "ls"), ("", "a\nb", "ls"), ("", "", "ls e\u{301}"), ("", "", "ls \u{202e}x"),
+            ("", "", n(27)), ("", "", String(repeating: "W", count: 14)), ("", "", "a\nb\nc\nd\n"), ("", "", "a\nb\nc\nd\ne"),
         ]
         for (title, subtitle, body) in over {
             #expect(await !allows(title: title, subtitle: subtitle, body: body), "\(title) \(subtitle) \(body)")

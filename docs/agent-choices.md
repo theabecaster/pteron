@@ -154,47 +154,57 @@ iOS cuts an opened notification at a fixed height. It shows no ellipsis and does
 reach. So a request goes whole into a notification only within a limit that was measured, and the app
 looks again when Allow Once is tapped.
 
-**Beacon's limit** (`columns` and the constants beside it in `Relay/src/push.rs`; Relay/README.md, step 13): 100
-columns and 6 lines for the body, all of it counted, 28 columns for the title and 20 for the subtitle. Wide
-characters count 2 and a line break 8, so the limit is one of height: ten lines at the largest ordinary text size.
-Characters of unknown size aren't let through: in the body they rule the notification out, and in the title and the
-subtitle `…` stands for them, as it does where one of the two was cut. No word has more than 20 columns, because iOS
-breaks a longer one at the end of the line and adds a hyphen that isn't in the command. What is over the limit is
-`AGENT_PICK`, or for Qwen Code its own dialog.
+**The limit** is the same in Beacon (`ROOMS` in `Relay/src/push.rs`; Relay/README.md, step 13) and in the app
+(`NotificationRoom.rooms`). The title has 22 columns and the subtitle 20, so each is one line. The body has to fit both
+
+- 6 lines of 26 columns, for a phone held upright, where a line is narrow, and
+- 4 lines of 46 columns, for an iPhone on its side with the keyboard up, where a line is wide and there are few.
+
+Nothing tells which of the two it will be, so the worse one counts. A column is as wide as the widest digit with Bold Text
+on, and capitals, m, w, `@`, `%`, `&` and all that isn't ASCII count 2. Lines are counted the way iOS breaks them, and never
+too low: at a blank, after `/` and `-`, and each line break begins one. Characters of unknown size (an emoji, a mark over a
+letter, a tab, one that is hidden or turns the direction) aren't let through: in the body they rule the notification out,
+and in the title and the subtitle `…` stands for them, as it does where one of the two was cut. No word has more than 20
+columns, because iOS breaks a longer one at the end of the line and adds a hyphen that isn't in the command. What is
+over the limit is `AGENT_PICK`, or for Qwen Code its own dialog. `Relay/fixtures/whole.json` holds the two counts
+together: the tests of both read it.
 
 **The app's check** (`NotificationRoom`, asked in `NotificationActions.choose`). Allow Once sends nothing, and the
 notification says "Not sent. Open Pteron to see the request.", when
 
-- the text size is an accessibility size, or isn't known;
-- the screen is lower than 844 points and the text is larger than the standard size, or the screen is smaller than
-  375 × 667 points, as with Display Zoom;
-- the screen is wider than 500 points: an iPad and the open Duo weren't measured;
-- the title, the subtitle or the body is over Beacon's limit. The first two came through the push gateway unchecked.
+- the text size is larger than the standard one (Large), or isn't known;
+- the screen isn't one that is known to have the room. Known are iPhones from 390 × 844 points on, up to 500 wide, iPhone SE
+  (375 × 667) and both screens of iPhone Duo. That refuses iPhone 13 mini, a zoomed display that is smaller, an iPad, and
+  whatever can't be read. `UIScreen.main` was the Duo's folded screen in every posture on the simulator, so the app can't
+  tell which of the two the notification was on, and the limit is what both show;
+- the title, the subtitle or the body is over the limit. An older Beacon sent up to 100 columns and 6 lines, and the
+  title and the subtitle came through the push gateway unchecked.
 
 It is asked before Beacon is, and again as the last thing before the answer leaves. Deny isn't held back. Where the
 check would refuse, the category is registered without Allow Once (`AppDelegate.notificationCategories(allows:)`), at
-launch and whenever the text size changes. That is only to spare the person a button that does nothing: a suspended app
-may hear late of a new text size, so the check at the tap is what counts. On the simulator the size was right from the
-first moment of the action, also in an app that was in the background when it changed or wasn't running.
+launch, whenever the text size changes, and as the app comes to the front or leaves it. That is only to spare the
+person a button that does nothing: a suspended app may hear late of a new text size, so the check at the tap is what
+counts. On the simulator the size was right from the first moment of the action, also in an app that was in the
+background when it changed or wasn't running.
 
-**Measured** on simulators with iOS 27.2, with `simctl push`, opened by a swipe and View in Notification Center and by
-a long press on the banner. While a keyboard is up the banner has the least room, so that is what the limit is
-for. The numbers are points: the most the opened notification shows, and what the worst text within the limit takes.
+**Measured** on simulators with iOS 27.2 at the standard text size, with `simctl push`, opened by a long press on the
+banner. While a keyboard is up the banner has the least room. Lines are those of the body that were whole below one of
+title and one of subtitle:
 
-| Screen | Text size | Most, no keyboard | Most, keyboard up | Worst text |
-|---|---|---|---|---|
-| iPhone SE, 375 × 667 | standard | 477 | 293 | 196 |
-| iPhone 13 mini, 375 × 812 | standard | 522 | 321 | 196 |
-| iPhone 13 mini, 375 × 812 | largest ordinary | 522 | 321 | 305 |
-| iPhone 17e, 390 × 844 | largest ordinary | 548 | 354 | 305, with Bold Text 305 |
-| iPhone 17, 402 × 874 | largest ordinary | 560 | 365 | 306 |
-| iPhone Duo folded, 466 × 678 | standard | 459 | more than 205 | 205 |
+| On its side, keyboard up | Lines | Allow Once |
+|---|---|---|
+| iPhone SE, 375 × 667 | 6 | yes |
+| iPhone 13 mini, 375 × 812 | 3, the fourth cut in half | no |
+| iPhone 17e, 390 × 844 | 4 | yes |
+| iPhone 17, 402 × 874 | 4 | yes |
 
-On the 13 mini that leaves less than a line, so the app asks for 844 points there. On its side an iPhone shows the
-worst text whole too.
+A line there is 475 points wide. The opened notification was 90, 107 and 116 points high on the last three, so it grows with
+the screen, and the 17e is the bound for the iPhones that weren't measured. iPhone Duo on its side showed at
+least 7 lines, folded and open; its lines are 271 points wide, the narrowest of all. Upright there was room for more than
+6 lines on each of them.
 
-Not measured: a real phone, its locked Lock Screen, an iPad, the open Duo, and Display Zoom, which the app sees only
-as a smaller screen.
+Not measured: a real phone, its locked Lock Screen, an iPad, Notification Center on the open Duo, Display Zoom, and Bold
+Text at these limits, whose letters were measured in the system font alone.
 
 **On a paired Apple Watch** iOS shows the notification with the same buttons, and tells the app nothing about where one
 was tapped. So the check above holds for a tap there too, though it looks only at the iPhone.

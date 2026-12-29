@@ -96,8 +96,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             showsWhole: { NotificationRoom.now().showsWhole }))
     }
 
-    /// Again when the text size changes: what is registered then holds for the
-    /// notifications that are there too.
+    /// Again when the text size changes, and when the app comes to the front or leaves it, for a screen that
+    /// changed meanwhile: what is registered then holds for the notifications that are there too.
     @objc private func registerCategories() {
         let allows = NotificationRoom.now().showsWhole
         guard allows != offersAllow else { return }
@@ -121,7 +121,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let center = UNUserNotificationCenter.current()
         center.delegate = n
         registerCategories()
-        NotificationCenter.default.addObserver(self, selector: #selector(registerCategories), name: UIContentSizeCategory.didChangeNotification, object: nil)
+        for change in [UIContentSizeCategory.didChangeNotification, UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(registerCategories), name: change, object: nil)
+        }
         takeLaunchModel()
         return true
     }

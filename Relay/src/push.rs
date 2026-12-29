@@ -41,30 +41,59 @@ pub const FINISH_REPLIES: u64 = 3;
 /// The category of an agent's open request that the notification shows whole: the app gives it
 /// Allow Once and Deny.
 pub const CHOICE: &str = "AGENT_CHOICE";
-/// The most of a request, in columns (`columns`) and lines, that goes into a `CHOICE`, and the most
-/// columns of its title and its subtitle. iOS cuts an opened notification at a fixed height and says
-/// nothing of it, with Allow Once still in reach: these were measured to be whole
-/// (docs/agent-choices.md, What a notification shows whole). The app looks again (`NotificationRoom`).
-pub const WHOLE_COLUMNS: usize = 100;
-pub const WHOLE_LINES: usize = 6;
-const TITLE_COLUMNS: usize = 28;
+/// The room that a `CHOICE` has for a request, below one line each for its title and its subtitle: the most
+/// lines (`lines`), each with so many columns (`columns`). iOS cuts an opened notification at a fixed height and
+/// says nothing of it, with Allow Once still in reach. These are the narrowest and the lowest that were measured,
+/// both with a keyboard up (docs/agent-choices.md, What a notification shows whole), and a request has to fit
+/// both, since nobody knows how the phone is held. The app looks again (`NotificationRoom`).
+const ROOMS: [(usize, usize); 2] = [(6, 26), (4, 46)];
+const TITLE_COLUMNS: usize = 22;
 const SUBTITLE_COLUMNS: usize = 20;
 /// The most columns without a place to break the line. iOS breaks a longer word where the line ends and
 /// puts a hyphen there that the command doesn't have.
 pub const WHOLE_WORD: usize = 20;
 
-/// How much room a character takes, for those limits: 1 is as wide as a digit at most, 2 as a W. A line
-/// break leaves the rest of its line empty. None: it could be any size, as a mark over a letter, an emoji or
-/// a ligature is.
+/// How much room a character takes, for those limits: 1 is as wide as a digit at most, 2 as a W. None: it
+/// could be any size, as a mark over a letter, an emoji or a ligature is.
 pub fn columns(c: char) -> Option<usize> {
     match c {
-        '\n' => Some(8),
         'A'..='Z' | 'm' | 'w' | '@' | '%' | '&' | '…' => Some(2),
         ' '..='~' | '·' => Some(1),
         '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{17f}' | '\u{370}'..='\u{482}' | '\u{48a}'..='\u{52f}' => Some(2),
         '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fc}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => Some(2),
         _ => None,
     }
+}
+
+/// Whether all of `text`, a request, is surely shown.
+pub fn is_shown_whole(text: &str) -> bool {
+    ROOMS.iter().all(|(most, wide)| lines(text, *wide).is_some_and(|n| n <= *most))
+}
+
+/// The most lines that `text` takes where one has room for `wide` columns. iOS breaks a line after a blank, `/`
+/// and `-`, but not before a character that ends something, nor always before a digit. None: a character has no
+/// known size, or a piece has no room on a line. The app counts the same way: fixtures/whole.json holds the two
+/// together.
+fn lines(text: &str, wide: usize) -> Option<usize> {
+    let of = |line: &str| {
+        let (mut lines, mut used, mut piece, mut last) = (1, 0, 0, ' ');
+        for c in line.chars() {
+            let held = "!/;:,.?)]}|…".contains(c) || (last != ' ' && c.is_ascii_digit());
+            if c != ' ' && matches!(last, ' ' | '/' | '-') && !held {
+                (used, piece) = (used + piece, 0);
+            }
+            piece += columns(c)?;
+            if c != ' ' && used + piece > wide {
+                if used == 0 || piece > wide {
+                    return None;
+                }
+                (lines, used) = (lines + 1, 0);
+            }
+            last = c;
+        }
+        Some(lines)
+    };
+    text.split('\n').map(of).sum()
 }
 
 /// `text` without line breaks, `most` columns wide at most. A mark stands where it was cut and where
@@ -565,6 +594,18 @@ mod tests {
         assert_eq!(of(with(room + 1, None)), pair("AGENT_PICK", "Usual"));
     }
 
+    /// The app counts the same texts and gets the same (ChoiceNotificationTests).
+    #[test]
+    fn the_lines_of_a_request_are_counted_as_the_app_does() {
+        let all: Value = serde_json::from_str(include_str!("../fixtures/whole.json")).unwrap();
+        assert_eq!((&all["rooms"], &all["title"], &all["subtitle"]), (&json!(ROOMS), &json!(TITLE_COLUMNS), &json!(SUBTITLE_COLUMNS)));
+        for text in all["texts"].as_array().unwrap() {
+            let (body, counts) = (text["text"].as_str().unwrap(), &text["lines"]);
+            assert_eq!(json!(ROOMS.map(|(_, wide)| lines(body, wide))), *counts, "{text}");
+            assert_eq!(is_shown_whole(body), ROOMS.iter().zip(counts.as_array().unwrap()).all(|((most, _), n)| n.as_u64().is_some_and(|n| n <= *most as u64)), "{text}");
+        }
+    }
+
     /// A long title takes the room of the request below it.
     #[test]
     fn a_request_has_a_short_title() {
@@ -576,17 +617,17 @@ mod tests {
             (a["title"].as_str().unwrap().to_string(), a["subtitle"].as_str().unwrap().to_string())
         };
         let own = |c: &str, title: usize, subtitle: usize, end: &str| (c.repeat(title) + end, c.repeat(subtitle) + end);
-        assert_eq!(alert(&"n".repeat(28), &"n".repeat(20), Some("ls")), own("n", 28, 20, ""));
-        assert_eq!(alert(&"n".repeat(29), &"n".repeat(21), Some("ls")), own("n", 26, 18, "…"));
+        assert_eq!(alert(&"n".repeat(22), &"n".repeat(20), Some("ls")), own("n", 22, 20, ""));
+        assert_eq!(alert(&"n".repeat(23), &"n".repeat(21), Some("ls")), own("n", 20, 18, "…"));
         for wide in ["W", "漢", "é"] {
-            assert_eq!(alert(&wide.repeat(14), &wide.repeat(10), Some("ls")), own(wide, 14, 10, ""));
-            assert_eq!(alert(&wide.repeat(15), &wide.repeat(11), Some("ls")), own(wide, 13, 9, "…"));
+            assert_eq!(alert(&wide.repeat(11), &wide.repeat(10), Some("ls")), own(wide, 11, 10, ""));
+            assert_eq!(alert(&wide.repeat(12), &wide.repeat(11), Some("ls")), own(wide, 10, 9, "…"));
         }
         assert_eq!(alert("Claude · a\nb e\u{301}😀﷽", "", Some("ls")).0, "Claude · a b e…");
         assert_eq!(alert("deploy 🔴", "🟢👩‍💻 work", Some("ls")), ("deploy …".into(), "… work".into()));
-        // The mark takes its room: 27 and a mark are over 28, and one mark stands where both would.
-        assert_eq!(alert(&("n".repeat(27) + "🔴"), &("n".repeat(18) + "🔴"), Some("ls")), own("n", 26, 18, "…"));
-        assert_eq!(alert(&("n".repeat(24) + "🔴nnn"), "", Some("ls")).0, "n".repeat(24) + "…");
+        // The mark takes its room: 21 and a mark are over 22, and one mark stands where both would.
+        assert_eq!(alert(&("n".repeat(21) + "🔴"), &("n".repeat(18) + "🔴"), Some("ls")), own("n", 20, 18, "…"));
+        assert_eq!(alert(&("n".repeat(18) + "🔴nnn"), "", Some("ls")).0, "n".repeat(18) + "…");
         // One that is answered in the app keeps its own.
         assert_eq!(alert(&"W".repeat(100), "work", None).0, "W".repeat(100));
     }

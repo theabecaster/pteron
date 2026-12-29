@@ -13,7 +13,7 @@
 use super::explain::{self, Summary};
 use crate::desk::mono;
 use crate::policy::StatusReport;
-use crate::push::{columns, WHOLE_COLUMNS, WHOLE_LINES, WHOLE_WORD};
+use crate::push::{columns, is_shown_whole, WHOLE_WORD};
 use crate::util::Json;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -251,8 +251,8 @@ impl Choice {
         lines.append(&mut last);
         let text = lines.join("\n");
         let wide = |t: &str| t.chars().map(columns).sum::<Option<usize>>();
-        let fits = wide(&text)? <= WHOLE_COLUMNS && text.split([' ', '\n', '/', '-']).all(|word| wide(word).is_some_and(|w| w <= WHOLE_WORD));
-        (fits && text.split('\n').count() <= WHOLE_LINES).then_some(text)
+        let fits = is_shown_whole(&text) && text.split([' ', '\n', '/', '-']).all(|word| wide(word).is_some_and(|w| w <= WHOLE_WORD));
+        fits.then_some(text)
     }
 
     /// What `answer`, the JSON a phone signed, chooses here. None: it doesn't fit this request.
@@ -745,27 +745,21 @@ mod tests {
         let c = Choice { summary: Some(line(false)), ..permission("ls") };
         let of = |details: &[(&'static str, &str)]| Choice { details: details.iter().map(|(n, t)| (*n, t.to_string())).collect(), ..c.clone() }.notice("/h");
         assert_eq!(of(&[("command", "ls"), ("input", "timeout: 5"), ("folder", "/h/app"), ("reason", "Look")]).as_deref(), Some("Run a command\nls\nIn ~/app\ntimeout: 5"));
-        let words = |all: usize| "aaaa ".chars().cycle().take(all).collect::<String>();
         // iOS would put a hyphen into a longer word.
         for (long, fits) in [("a".repeat(WHOLE_WORD), true), ("a".repeat(WHOLE_WORD + 1), false), (format!("{0}/{0}-{0}", "a".repeat(WHOLE_WORD)), true), (format!("{0}.{0}", "a".repeat(WHOLE_WORD)), false)] {
             assert_eq!(of(&[("command", &long)]).is_some(), fits, "{long}");
         }
-        // "Run a command", with three wide letters, and the line break.
-        let room = WHOLE_COLUMNS - 16 - 8;
-        assert!(of(&[("command", &words(room))]).is_some() && of(&[("command", &words(room + 1))]).is_none());
-        // Wide ones count twice, and nothing goes whose size isn't known.
-        for wide in ["漢", "W", "é", "ж"] {
-            assert!(of(&[("command", &format!("{wide} ").repeat(room / 3))]).is_some() && of(&[("command", &format!("{wide} ").repeat(room / 3 + 1))]).is_none(), "{wide}");
-        }
+        // The line, the command and the folder together: nine words take a line where it is long, five where it is short.
+        let words = |all: usize| vec!["aaaa"; all].join(" ");
+        assert!(of(&[("command", &words(25))]).is_some() && of(&[("command", &words(28))]).is_none());
+        assert!(of(&[("command", &words(18)), ("folder", "/")]).is_some() && of(&[("command", &words(19)), ("folder", "/")]).is_none());
+        // Nothing goes whose size isn't known.
         for unknown in ["ls e\u{301}", "ls 😀", "ls ﷽", "ls ௵"] {
             assert_eq!(of(&[("command", unknown)]), None, "{unknown}");
         }
-        // Each part counts, and a line break as eight.
-        let with_folder = room - 8 - "In /".len() - 1;
-        assert!(of(&[("command", &words(with_folder)), ("folder", "/")]).is_some() && of(&[("command", &words(with_folder + 1)), ("folder", "/")]).is_none());
         // Only a change has several lines.
         let change = |lines: usize| of(&[("change", &vec!["+ x"; lines].join("\n"))]);
-        assert!(change(WHOLE_LINES - 1).is_some() && change(WHOLE_LINES).is_none());
+        assert!(change(3).is_some() && change(4).is_none());
         for hidden in ["ls\nIn ~/safe", "ls\tx", "ls        x"] {
             assert_eq!((of(&[("command", hidden)]), of(&[("command", "ls"), ("input", hidden)])), (None, None), "{hidden}");
         }
