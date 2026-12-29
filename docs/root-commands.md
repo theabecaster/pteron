@@ -151,7 +151,8 @@ way, from SSH back to Tailscale, Beacon refuses the phone while its registration
 on … belongs to another account." That registration has to go first. On the computer, `~/.local/bin/rex-duo-helper forget` lists the
 phones with their ids, and `~/.local/bin/rex-duo-helper forget <device id>` removes this one. Then turn the computer's notifications
 off and on in the app, and pair again. Turning them off alone isn't enough: Beacon keeps the registration, paused. Removing the
-computer from the app isn't either, until Beacon next tries to send this phone something and the push service says that it is gone.
+computer from the app isn't either: Beacon gives the registration up only once the push service has refused two of its notifications, a
+minute or more apart. The phone gets neither of them.
 
 A computer whose notifications are off on this phone is not set up: it would never be asked. Nor is any on a phone without Face ID or
 Touch ID, or with it off for the app, since nothing else can approve. The first page says so in the place of Continue, before anything

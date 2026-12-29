@@ -854,6 +854,10 @@ list or given another address. Beacon 0.13.0 puts it into this phone's pushes.
 - Computers on Tailscale get no name, and nothing changes for them.
 - A phone that goes back from SSH to Tailscale is refused (`not_your_device`) until its registration through SSH is
   removed at the computer: [root-commands.md](root-commands.md), Between Tailscale and SSH.
+- Beacon keeps one registration for a phone, so a computer that is in the app twice, with SSH and with
+  Tailscale, brings one push for each question. On a Mac and on Linux the registration through SSH wins, whichever
+  came first: its pushes open the computer added with SSH, and the other one says that Beacon belongs to
+  another account.
 
 `PteronTests/SSHPushTests.swift` holds this.
 
