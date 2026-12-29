@@ -619,11 +619,26 @@ writer.
     the same attempt, with the old socket dropped, a full deadline for the new one and the floor
     counted from it. A launch opens one socket per server (`ControlKickTests`).
   - *Liveness:* a ping when nothing came in for 30 s, and at once when a request got nothing
-    back for 5 s (10 s on cellular); no pong in 10 s (20 s) is a dead connection. Over SSH
-    every socket shares one connection, so a pong can be behind a pane's flood: while bytes
-    come (`RexTransport.heard`) its wait is renewed, up to 60 s in all. The connect
-    deadline is 10 s (15 s), the wake pong 2.5 s (5 s), and the hold on a drop after a return
-    (`ForegroundWake.grace`) 5 s (8 s). One watchdog per connection, not a deadline per call
+    back for 5 s (10 s on cellular); no pong and 10 s (20 s) of silence is a dead connection.
+    What the computer sends meanwhile renews the pong's wait (`PongWait`):
+    - *Over HTTPS* each socket has a connection of its own, and all take the same path. So a
+      message or pong on a data or tunnel socket (`RexTransport.heardElsewhere`) or a whole
+      message on the control socket says that the path lives and TCP is repairing a loss. The
+      ping looks every 2.5 s and gives up after 30 s in all. What other sockets hear
+      doesn't move `lastInbound`, so pings go out as often as without it. At the plain deadline
+      every stream is told once that the wait goes on (`TerminalStream.controlLate`). The price: a
+      control socket that is stuck beside a busy pane is found up to 35 s (40 s) after a call, not 15 s (30 s).
+    - *Over SSH* every socket shares one connection, so a pong can be behind a pane's flood:
+      while bytes come (`RexTransport.heard`) its wait is renewed, up to 60 s in all.
+    - *At a return* the wake pong has 2.5 s (5 s) of silence. Over HTTPS it is renewed up to 10 s
+      in all, but not by messages in the first second: a dead socket can still hold them from
+      before the suspension. A pong within 5 s of its ping counts from the start. An attempt
+      after that verdict goes at once, as after 2.5 s.
+
+    The connect deadline is 10 s (15 s). Over SSH it and a data socket's handshake start again
+    while bytes come (`ProgressWait`), up to 30 s and 60 s in all. A computer that is off sends
+    none, so an attempt to it ends as early as ever. The hold on a drop after a return
+    (`ForegroundWake.grace`) is 5 s (8 s). One watchdog per connection, not a deadline per call
     (Slow calls and the watchdog, below). It neither waits nor fires in the background, and a
     wait set before a drop does nothing to the next connection (`ControlWatchdogTests`). A data
     socket's handshake has the connect deadline too ([terminal.md](terminal.md), Reconnect).
@@ -642,8 +657,10 @@ writer.
   before the socket, so the Ports list's reads and a folder listing open nothing either.
 - **A dead control socket takes the host's other sockets with it** (`RexControl.hostDied`): when
   it gets no answer, every data socket and tunnel connection to that host is dropped at once,
-  with no close frame. A stream keeps its token and raises its fence as on any drop, and resumes
-  with the welcome. A close the server answered with leaves them alone.
+  with no close frame. A stream keeps its token and raises its fence as on any drop. Over SSH,
+  and after a lost connection, the server keeps the client for 60 s and the stream resumes with
+  the welcome. Over HTTPS the app's cancel of a silent control socket sends a close frame. If that
+  arrives, it ends the client, and the pane starts again with a full snapshot. A close the server answered with leaves them alone.
 - The watch's and a notification's one-shot channel makes one attempt for one user action and
   never retries; for a server that is dormant, or while the breaker is open, it opens nothing and
   answers as a connection that failed (`UnreachableActionChannel`). `DownHostSocketCountTests`
@@ -691,7 +708,7 @@ writer.
   `ServerConnection.waking` puts a small breathing Glide beside the tab's title if it lasts over
   a second (`WakingMark`, Core Animation, still with Reduce Motion; the sidebar's dot turns grey
   and still). On the return `RexControl.wake()` pings the connection: a failed ping, no pong in
-  2.5 s, or a drop in those seconds reconnects at once, not after the backoff. A reconnect inside
+  2.5 s (up to 10 s while other sockets' bytes come), or a drop in those seconds reconnects at once, not after the backoff. A reconnect inside
   the grace shows nothing more. No network, a decisive kind or a server that refused ends the
   hold at once, and a hold that runs out shows the offline screen. A server already offline when
   the app left keeps its screen.
@@ -711,8 +728,8 @@ writer.
 
 No control call has a deadline in the app, and the watchdog is not one. When a call is 5 s old
 (10 s on cellular) and nothing at all has come in since, the app sends one WebSocket ping. Only a
-ping with no pong in 10 s (20 s) drops the host. While any call waits (typed input is one), the
-silence is counted from the later of the last frame in and the oldest waiting call, with one wait
+ping with no pong and 10 s (20 s) of silence drops the host (Liveness, above; more beside a large
+reply, below). While any call waits (typed input is one), the silence is counted from the later of the last frame in and the oldest waiting call, with one wait
 set for what is left of it; frames that keep arriving keep it quiet however long a call takes. A
 pong ends the watchdog until the next request goes out, so a slow call on a host that is there
 costs one ping, and its answer is taken whenever it comes. After that the 30 s keepalive is the
@@ -726,14 +743,24 @@ has not been measured on a server: if a server held its pong for 10 s (20 s), th
 dropped 15 s (30 s) into that call and connected again, and the call would fail as sent with no
 answer.
 
+A reply that is still arriving looks like silence over HTTPS: URLSession shows a message when it
+is whole. A new connection would only ask for it again. So while a call that can answer at length
+is out (`BlockCall.answersAtLength`: the sync's reads, `format`, `blob_read`, `list_dir`,
+`client.keymap` and a Beacon's `git_changes`, `git_diff` and `last_answer`), an ordinary ping
+allows 30 s of silence and 60 s in all. The ping of a return doesn't. A computer that dies during
+such a call is found up to 32.5 s after its last byte. A reply that takes over 60 s still
+drops the connection.
+
 Calls that can be slow, from the work they do (none is measured), all get the same treatment: one
 ping at 5 s if nothing else comes in.
 
 - `format` (a screen, All Output) grows with the scrollback; its reply is at most 64 KiB.
 - `blob_read` (the rest of a screen or of All Output) returns one chunk of 64 to 256 KiB, sized
   from the last one's rate (`BlobChunks`, `ChunkSizer`). A reply counts as heard only when it is
-  in whole, and a pong waits behind it, so a chunk must arrive inside 15 s (30 s): 64 KiB takes
-  8 s at 64 kbit/s, the slowest link the policy assumes (`ReconnectPolicy.slowestRate`).
+  in whole, and a pong waits behind it, so over HTTPS a chunk must arrive inside
+  35 s (40 s), the watchdog's wait and the silence allowed beside a large reply. 64 KiB takes 8 s
+  at 64 kbit/s, the slowest link the policy assumes (`ReconnectPolicy.slowestRate`); 256 KiB
+  takes 32 s, and is only asked for on a fast one.
 - `ports`, `process`, `program_status`, `title`, `size` (the host reads its processes);
   `list_dir` (a large or remote folder); `session.new_block` for a dial tunnel (the host connects
   first); `session.create`, `new_window`, `new_split` (a shell starts); `session.bootstrap`,
@@ -1158,6 +1185,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   back, so the error of a send the channel had says nothing of what left. It ends with
   `SendFateUnknown`, and `RexControl` doesn't call the request unsent. A socket that ends tells
   its senders at once: the channel may keep a message for as long as the computer reads nothing.
+- **How long a step may take.** The computer has 8 s to open a channel, and 8 s to answer a command. While any byte comes
+  over the link the answer may be behind it, so the wait starts again, up to 60 s in all
+  (`HeardLimit`). A computer that is off sends none, so there it stays 8 s.
+- **A pong and the messages before it.** A pong passes messages that lie unread in the socket's inbox, so a
+  ping measures the connection and not its reader. `StreamSocket.pingBehindMessages()` is for a reader that
+  must have used them: its pong waits until they were taken and the next one was asked for.
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
   another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
   computer waits.

@@ -59,7 +59,8 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   real slow link. It delays without limiting: a burst stays a burst. Events, file transfers and
   tunnels are not delayed. Typed input is checked against the screen and the connection before the
   delay, not after it, so a Return can still leave after a change within that half. Without the
-  argument a write leaves in the turn it is checked. Also in the benchmark's `BENCH` build.
+  argument a write leaves in the turn it is checked. Over SSH a pane's check at a return can pass
+  output that still waits in the delay (`pingBehindMessages`). Also in the benchmark's `BENCH` build.
 - No argument: a Debug build logs one `CONTROL_API negotiated=<n> server=<n>` line per control
   connection (the API revision it got and the newest the server speaks), one
   `CONTROL_SYNC creators=read|kept` line per full sync (whether it read `block_creator.list`), and

@@ -222,6 +222,9 @@ public final class TunnelSession: Sendable {
     private let dialer: any TunnelDialer
     private let gate: @MainActor @Sendable () -> Bool
     private let handshakeDeadline: @MainActor @Sendable () -> Double
+    /// The host's wait for a WELCOME, in place of `handshakeDeadline`: over a connection that
+    /// sockets share, bytes renew it (`RexControl.makeTunnelSession`).
+    @MainActor var handshakeWait: (@MainActor () -> ProgressWait?)?
 
     /// `gate`: the host's gate, asked before every connection (`RexControl.makeTunnelSession` gives
     /// the host's own). `handshakeDeadline`: how long a connection may wait for its WELCOME, in
@@ -234,9 +237,10 @@ public final class TunnelSession: Sendable {
     }
 
     /// `base` is the server's `wss://` origin (`RexControl.webSocketBase`).
-    convenience init(base: URL, handshakeDeadline: @escaping @MainActor @Sendable () -> Double = { ReconnectPolicy.standard.connectDeadline },
+    convenience init(base: URL, arrivals: ArrivalCount = ArrivalCount(),
+                     handshakeDeadline: @escaping @MainActor @Sendable () -> Double = { ReconnectPolicy.standard.connectDeadline },
                      gate: @escaping @MainActor @Sendable () -> Bool) {
-        self.init(dialer: URLSessionTunnelDialer(base: base), handshakeDeadline: handshakeDeadline, gate: gate)
+        self.init(dialer: URLSessionTunnelDialer(base: base, arrivals: arrivals), handshakeDeadline: handshakeDeadline, gate: gate)
     }
 
     /// A data connection that has had its handshake: HELLO with the ticket, then the WELCOME.
@@ -248,9 +252,9 @@ public final class TunnelSession: Sendable {
         let socket = dialer.dial()
         // No WELCOME by the deadline: the connection is dropped, which ends the wait below. A
         // browser's request that comes later dials again, through the gate.
-        let limit = await handshakeDeadline()
+        let limit = await welcomeWait()
         let deadline = Task {
-            try? await Task.sleep(for: .milliseconds(Int64((limit * 1000).rounded())))
+            await limit.run { try? await Task.sleep(for: .milliseconds(Int64(($0 * 1000).rounded()))) }
             if !Task.isCancelled { socket.abort() }
         }
         defer { deadline.cancel() }
@@ -265,6 +269,9 @@ public final class TunnelSession: Sendable {
         return socket
     }
 
+    @MainActor
+    private func welcomeWait() -> ProgressWait { handshakeWait?() ?? ProgressWait(seconds: handshakeDeadline()) }
+
     /// Cancels every connection and frees what they ran on.
     public func invalidate() { dialer.invalidate() }
 
@@ -278,9 +285,11 @@ public final class TunnelSession: Sendable {
 private struct URLSessionTunnelDialer: TunnelDialer {
     private let session: URLSession
     private let base: URL
+    private let arrivals: ArrivalCount
 
-    init(base: URL) {
+    init(base: URL, arrivals: ArrivalCount) {
         self.base = base
+        self.arrivals = arrivals
         let cfg = URLSessionConfiguration.ephemeral
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = 20
@@ -295,7 +304,7 @@ private struct URLSessionTunnelDialer: TunnelDialer {
         let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [BytesStream.subprotocol])
         task.maximumMessageSize = 1 << 20
         task.resume()
-        return URLSessionTunnelSocket(task)
+        return URLSessionTunnelSocket(task, arrivals: arrivals)
     }
 
     func abortAll() {
@@ -309,19 +318,29 @@ private struct URLSessionTunnelDialer: TunnelDialer {
 
 final class URLSessionTunnelSocket: TunnelSocket, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
+    private let arrivals: ArrivalCount
 
-    init(_ task: URLSessionWebSocketTask) { self.task = task }
+    init(_ task: URLSessionWebSocketTask, arrivals: ArrivalCount) {
+        self.task = task
+        self.arrivals = arrivals
+    }
 
     func send(_ data: Data) async throws { try await task.send(.data(data)) }
 
     func receive() async throws -> Data? {
-        switch try await task.receive() {
+        let message = try await task.receive()
+        arrivals.message()
+        switch message {
         case .data(let d): return d
         default: return nil
         }
     }
 
-    func ping() async throws { try await task.awaitPong() }
+    func ping() async throws {
+        let left = ContinuousClock.now
+        try await task.awaitPong()
+        arrivals.pong(after: .now - left)
+    }
 
     func close() { task.cancel(with: .normalClosure, reason: nil) }
 

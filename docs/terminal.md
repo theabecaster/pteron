@@ -114,8 +114,9 @@ that is read again, three reads at most (`TerminalStream.screenReads`), then dra
 read is owed across a drop or a park: one that was cut runs again after the RESUME, and one runs
 for a restore that failed meanwhile. The fence waits for it. A failure names its snapshot
 (`snapshotSerial`), so one from before a restart is ignored. Until a cold pane's snapshot is
-decoded the stream counts the pane as having no screen. A pane that parks and returns while one is
-being decoded treats it as something that arrived: keys go only if the screen comes back the same.
+decoded, or its text parsed, the stream counts the pane as having no screen. A pane that parks and
+returns while either is still being worked on treats it as something that arrived: keys go only if
+the screen comes back the same.
 
 ## Output
 
@@ -165,9 +166,10 @@ socket to a host whose control connection has no welcome; it waits on
   that won't open) is retried after 3, 6, 12, 24 and 30 s, then every 30 s, one ticket each. The
   next WELCOME resets that.
 - **A handshake does not wait for ever.** A HELLO or RESUME has one deadline, the connect deadline
-  of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeDeadline`,
-  `HandshakeClock`). One scheduled wait, ended by the first answer, inert for a stream that has
-  moved on.
+  of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeWait`,
+  `HandshakeClock`). Over SSH it starts again while the connection's bytes come, up to
+  60 s in all (`ProgressWait`). One scheduled wait, ended by the first answer, inert for a stream
+  that has moved on.
   - A RESUME with no answer is dropped without a status 1000 close, so the server keeps the
     stream and the token stays good; the fence is already up. The stream asks the control
     connection whether the host is there (`RexControl.checkLiveness`, a ping with the pong
@@ -202,9 +204,24 @@ socket to a host whose control connection has no welcome; it waits on
   the data socket is dropped with it; if it does, the data socket has 0.5 s more. Transient chips
   ("Reconnecting…") wait out the wake's grace (`ForegroundWake.grace`). The fence is up from the
   wake until the socket has answered and the stream is quiet.
+  - **Its own bytes keep it.** The pong comes behind all output already on the way, which on a slow
+    link takes far longer than those waits. A socket that delivered since the last look has 2.5 s
+    more, 60 s in all (`TerminalStream.judge`); then it is dropped, and the RESUME goes on.
+  - While reading is paused no pong can come: the wait starts over when reading goes on.
+  - Each return has a check of its own: an older one's pong or wait says nothing about it, and a
+    pong that comes while the app is away again lowers no fence.
+  - A control connection that is replaced before its verdict settles the check too: the 0.5 s start.
+  - If the server started a new client, the old one's data socket is dropped at the welcome, behind
+    the fence, even one that has answered: its stream is over.
+  - The pong is asked for behind the messages (`StreamSocket.pingBehindMessages`): it counts once
+    everything before it was read and used.
+- When a ping of the control connection is late and waits on only because other sockets deliver,
+  each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
-  host is dropped at once, without a status 1000 close: the token stays good, the fence goes up,
-  and the welcome brings each stream back with only the bytes it missed.
+  host is dropped at once, without a status 1000 close: the fence goes up and
+  the token is kept. If the server still has the client at the welcome (over SSH, or after a lost
+  connection), each stream comes back with only the bytes it missed. Over HTTPS the app's cancel
+  of the control socket ends the client when it arrives, and the panes start fresh.
 - URLSession can call a pong handler twice (the second time with an error, when the socket drops
   while the ping waits), so the ping and the socket's receive resume through `ResumeOnce`
   (`URLSessionStreamSocket.ping`): only the first call counts. A second resume of a checked
@@ -220,9 +237,10 @@ from a program state the user has not seen.
   the park and fresh restart. Raising it while up keeps the same fence.
 - **Down**, only when all hold:
   1. the stream has arrived: a RESUME's WELCOME with no snapshot and no screen read outstanding,
-     the end of a fresh snapshot (or the screen read that stands in for it), or a wake's pong. A
-     snapshot still coming in has not arrived, whatever else answers: after a drop in the middle
-     of one, the RESUME brings the rest, and its end is the arrival;
+     the end of a fresh snapshot (or the screen read that stands in for it), or a wake's pong,
+     whichever of those still out comes last (`TerminalStream.arriveIfCurrent`). A snapshot
+     still coming in has not arrived, whatever else answers: after a drop in the middle of one,
+     the RESUME brings the rest, and its end is the arrival;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
@@ -342,6 +360,11 @@ return has caught up (`AwayFrame`, `GhosttyTerminalView.holdWhileAway`).
   leaves is given up at once.
 - Back after the grace, the one claim and its resize go out, and the fence waits for the redraw
   (Our resize's redraw, above).
+- **Input after it.** The stream ran on under the kept frame, and may have lowered its fence, so a
+  quiet return proves nothing about what the user sees. The host says when it keeps a frame
+  (`TerminalStream.leftFront`), and at the return keys held, and input still queued, go only if the
+  screen is still that frame (`CatchUpFence.mustCompare`, `GhosttyCore.showsHeldScreen`). It is
+  asked only when input waits.
 - A pane that parks, warms, stops or leaves the screen drops it.
 
 ## A tab that moves

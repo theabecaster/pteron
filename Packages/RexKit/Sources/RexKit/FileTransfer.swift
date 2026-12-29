@@ -346,7 +346,7 @@ public final class FileUploader {
     private func handshake(_ socket: any StreamSocket, hello: [UInt8]) async throws {
         let answer: Data?
         do {
-            answer = try await socket.handshake(Data(hello), within: link.dataHandshakeDeadline, sleep: handshakeSleep)
+            answer = try await socket.handshake(Data(hello), within: link.dataHandshakeWait, sleep: handshakeSleep)
         } catch is HandshakeTimeout {
             throw Failure.lost("the server didn't answer")
         }
@@ -502,7 +502,7 @@ public final class FileDownloader {
         do {
             let answer: Data?
             do {
-                answer = try await socket.handshake(Data(hello), within: link.dataHandshakeDeadline, sleep: handshakeSleep)
+                answer = try await socket.handshake(Data(hello), within: link.dataHandshakeWait, sleep: handshakeSleep)
             } catch is HandshakeTimeout {
                 throw Failure.lost("the server didn't answer")
             }
