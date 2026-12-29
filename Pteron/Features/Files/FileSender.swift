@@ -17,6 +17,9 @@ final class FileSender {
     var target: () -> String = { "this computer" }
     /// The pane's computer by name, for what Rex there can't do.
     var computer: () -> String = { "this computer" }
+    /// The tab's saved text lies over the pane (`TerminalHost.underSaved`). Asked as an upload starts,
+    /// and before the computer is told that the last file is whole, which makes it type the paths.
+    var underSaved: () -> Bool = { false }
     private let notice: Notice
     private var uploader: FileUploader?
     /// The tree send under way (its block may still be being made).
@@ -149,11 +152,16 @@ final class FileSender {
             owner?.ended(.unsent)
             return
         }
-        if let owner, let why = owner.starts() ?? owner.refusal() {
+        if let owner {
+            if let why = owner.starts() ?? refusal(owner) {
+                claimed = false
+                FileStaging.discard(files)
+                owner.ended(.unsent)
+                return notice.show(why, style: .neutral)
+            }
+        } else if underSaved() {
             claimed = false
-            FileStaging.discard(files)
-            owner.ended(.unsent)
-            return notice.show(why, style: .neutral)
+            return notSent(files, over: view)
         }
         let names = files.map(\.name)
         let to = target()
@@ -185,7 +193,7 @@ final class FileSender {
             }
             do {
                 try await up.send(items, retries: owner == nil ? FileUploader.retryLimit : 0, mayFinish: {
-                    turned.why = owner?.refusal()
+                    turned.why = self.refusal(owner)
                     return turned.why == nil
                 }, progress: { sent, total in
                     self.progress(names, to: to, sent: sent, total: total, cancel: cancel)
@@ -198,6 +206,8 @@ final class FileSender {
                 owner?.ended(.delivered)
                 self.notice.show(SendTarget.done(names, to: to), style: .neutral)
                 UIAccessibility.announce(SendTarget.done(names, to: to))
+            } catch FileUploader.Failure.cancelled where owner == nil && turned.why != nil {
+                self.notSent(files, over: view)
             } catch let f as FileUploader.Failure {
                 self.failed(f, files: files, to: to, over: view, for: owner, turnedDown: turned.why != nil)
                 if f == .cancelled, let why = turned.why { self.notice.show(why, style: .neutral) }
@@ -205,6 +215,20 @@ final class FileSender {
                 self.failed(.lost(error.localizedDescription), files: files, to: to, over: view, for: owner)
             }
         }
+    }
+
+    /// Why nothing may be typed into the pane now, for a notice; nil while it may.
+    private func refusal(_ owner: Owner?) -> String? {
+        underSaved() ? Messages.stillReconnecting : owner?.refusal()
+    }
+
+    /// The pane's saved text shows: the files stay for Try Again.
+    private func notSent(_ files: [StagedFile], over view: UIView?) {
+        notice.show(PaneFiles.notSentText(files.map(\.name)), style: .neutral, action: tryAgain(files, over: view))
+    }
+
+    private func tryAgain(_ files: [StagedFile], over view: UIView?) -> Notice.Action {
+        Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view) }
     }
 
     private func progress(_ names: [String], to: String, sent: Int64, total: Int64, cancel: @escaping @MainActor () -> Void) {
@@ -218,7 +242,7 @@ final class FileSender {
     private func failed(_ f: FileUploader.Failure, files: [StagedFile], to: String, over view: UIView?,
                         for owner: Owner?, turnedDown: Bool = false) {
         let what = SendTarget.what(files.map(\.name))
-        var retry: Notice.Action? = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view) }
+        var retry: Notice.Action? = tryAgain(files, over: view)
         var f = f
         if let owner {
             // Stopped after the last byte: the computer may have typed the path all the same. Not

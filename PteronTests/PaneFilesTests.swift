@@ -255,9 +255,16 @@ final class PaneFilesTests: XCTestCase {
         files.send([stagedFile()])
         XCTAssertNil(Notice.shared.message)
         current?()
-        XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["notes.txt"]))
+        let said = await eventually { Notice.shared.message == PaneFiles.notSentText(["notes.txt"]) }
+        XCTAssertTrue(said)
         XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
         XCTAssertEqual(rig.fake.count(Self.upload), 0)
+        // The same files go once the saved text has gone.
+        files.underSaved = { false }
+        Notice.shared.runAction()
+        let went = await eventually { rig.fake.count(Self.upload) == 1 }
+        XCTAssertTrue(went)
+        files.cancel()
     }
 
     /// The pane's tab moved to another session after its files were made: a send goes through the

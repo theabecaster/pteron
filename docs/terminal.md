@@ -420,10 +420,12 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
   modes it has then.
 - No mouse, wheel or tap report leaves (`engineSendReport`). A drag or flick that was scrolling the
   program ends as the text comes, and doesn't go on when it goes.
-- A paste, Insert Path and files whose turn comes are refused with a notice; files keep Try Again.
-- A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the grid
-  they asked for, as under find's hold, so a program on the alternate screen isn't resized twice for nothing. The hold
-  ends with a new width or font, or 0.4 s after the text went.
+- A paste, Insert Path and files are refused with a notice; files keep Try Again. A send of
+  files is asked as its upload starts, after every wait and question, and once more before the computer
+  is told that the last file is whole (`FileSender.underSaved`): only that makes it type.
+- A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
+  grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
+  for nothing. The hold ends with a new width or font, or 0.4 s after the text went.
 
 ## Fit and mirror
 

@@ -95,7 +95,7 @@ final class PaneFiles {
     /// Runs its argument once the pane's stream has caught up: at once when it is current.
     var whenCurrent: ((@escaping @MainActor () -> Void) -> Void)?
     /// The tab's saved text lies over the pane (`TerminalHost.underSaved`): nothing is sent to it.
-    var underSaved: () -> Bool = { false }
+    var underSaved: () -> Bool = { false } { didSet { sender.underSaved = underSaved } }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -593,7 +593,6 @@ final class PaneFiles {
         waiting = (id, files)
         whenCurrent { [weak self] in
             guard let self, self.waiting?.id == id else { return }
-            guard !self.underSaved() else { return self.notSent() }
             self.waiting = nil
             self.sender.send(files, over: self.view)
         }
