@@ -282,6 +282,8 @@ public final class EchoPredictor {
         var hint: [UInt32]?
         /// The last finished screen shows the line. Without it nothing is drawn or added.
         var found = true
+        /// The last finished screen shows guesses. The frame that is kept during an update has them too.
+        var onScreen = false
         /// When the first finished screen without it came.
         var lostAt: Double?
         /// When a line that isn't found is given up, while a finished screen is there to judge.
@@ -671,7 +673,7 @@ public final class EchoPredictor {
             counters.capped += 1
             // A vanish is something taken off the screen: keys that cancel out (`a⌫`) show
             // nothing by now.
-            if overlay != nil || e.field != nil, pending.contains(where: { $0.drawnAt != nil }) { counters.vanished += 1 }
+            if e.field?.onScreen ?? (overlay != nil), pending.contains(where: { $0.drawnAt != nil }) { counters.vanished += 1 }
             epoch = nil
             return
         }
@@ -801,7 +803,9 @@ public final class EchoPredictor {
         let d = shown(e, grid: grid)
         var painted: EchoColor?
         if let f = e.field {
-            guard d > e.confirmed, grid.updates.isFinished, f.found, grid.cursorX >= e.start,
+            guard grid.updates.isFinished else { overlay = nil; return }
+            e.field?.onScreen = false
+            guard d > e.confirmed, f.found, grid.cursorX >= e.start,
                   let cursor = EchoFieldProgram.cursor(f.program, grid) else { overlay = nil; return }
             if case .painted(let color) = cursor { painted = color }
         } else {
@@ -874,6 +878,7 @@ public final class EchoPredictor {
             e.keys[i].drawnAt = now
             counters.drawn += 1
         }
+        e.field?.onScreen = true
         overlay = EchoOverlay(cells: cells, cursor: cursor, painted: block, unsettled: true,
                               place: e.field.map { .field($0.program) } ?? .prompt)
     }

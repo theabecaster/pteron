@@ -370,6 +370,25 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertEqual(p.c.vanished, 1)
     }
 
+    /// A letter typed and taken back shows nothing: at the cap nothing goes from the screen. One that
+    /// is on the frame kept during an update does.
+    func testACapCountsOnlyWhatWasOnScreen() {
+        for update in [false, true] {
+            for (keys, vanished) in [("bc\u{7f}", 0), ("bc", 1)] {
+                let p = Pane()
+                p.proven("a")
+                p.s.type(keys)
+                p.show("ab")
+                p.s.answerAll()
+                if update { p.s.output { $0.updates.begin() } }
+                p.s.advance(EchoPredictor.cap)
+                p.s.tick()
+                XCTAssertEqual(p.c.capped, 1, "\(keys.count) update=\(update)")
+                XCTAssertEqual(p.c.vanished, vanished, "\(keys.count) update=\(update)")
+            }
+        }
+    }
+
     /// Return ends a line before its first key showed: a blank row is no proof of a typed space.
     func testALineThatEndedNeedsItsProofToo() {
         let p = Pane()
