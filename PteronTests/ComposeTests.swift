@@ -455,7 +455,9 @@ struct ComposeTests {
             answer = nil
             ask()
             writes.stamp.raises += 1
-            try #require(answer)(true)
+            // Not in one expression: that crashes the compiler.
+            let confirm = try #require(answer)
+            confirm(true)
             #expect(writes.all.isEmpty && Notice.shared.message == Messages.paneChanged)
 
             ask()

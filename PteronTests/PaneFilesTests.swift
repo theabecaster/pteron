@@ -351,22 +351,24 @@ final class PaneFilesTests: XCTestCase {
         slot.draft.files = [try XCTUnwrap(DraftFile(FileStaging.stage(data: Data("zz".utf8), as: "zz.txt", in: slot.folder)))]
         var write: CheckedContinuation<Bool, Never>?
         slots.secure = { await withCheckedContinuation { write = $0 } }
-        // `after`: how often the pane is found as it was before it is another.
-        var current = false, after = Int.max
-        files.moment = { (current, {
-            after -= 1
-            return after < 0 ? Messages.paneChanged : nil
+        /// How often the pane is found as it was before it is another.
+        @MainActor final class Same { var times = Int.max }
+        let same = Same()
+        var current = false
+        files.moment = { (current, { @MainActor in
+            same.times -= 1
+            return same.times < 0 ? Messages.paneChanged : nil
         }) }
         files.insert(slot.draft.files[0], of: slot)
         XCTAssertEqual(slot.draft.files.count, 1, "a screen that may be behind: nothing starts")
         XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
         current = true
-        let cases: [(String, Bool, () -> Void)] = [(Messages.messageNotSaved, false, {}), (Messages.paneChanged, true, { after = 0 }),
+        let cases: [(String, Bool, () -> Void)] = [(Messages.messageNotSaved, false, {}), (Messages.paneChanged, true, { same.times = 0 }),
                                                    // Once the upload was called for, before it starts.
-                                                   (Messages.paneChanged, true, { after = 1 }),
+                                                   (Messages.paneChanged, true, { same.times = 1 }),
                                                    (Messages.paneChanged, true, { files.close() })]
         for (words, saved, meanwhile) in cases {
-            after = .max
+            same.times = .max
             Notice.shared.dismiss()
             files.insert(slot.draft.files[0], of: slot)
             let asked = await eventually { write != nil }
