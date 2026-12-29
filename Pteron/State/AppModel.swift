@@ -540,6 +540,7 @@ final class AppModel {
     @ObservationIgnored let choiceAnswers = ChoiceAnswers()
     /// The computers this phone approves root commands for.
     @ObservationIgnored let root: RootCenter
+    @ObservationIgnored var rootsWaiting = RootsWaiting()
     /// Sends a reply from a finished agent's notification.
     @ObservationIgnored private(set) lazy var replies = ReplySender(compose: compose, actions: actions, holding: { [weak self] server, block in
         self?.server(server)?.session(holding: block)

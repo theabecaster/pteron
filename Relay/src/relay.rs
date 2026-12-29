@@ -1725,7 +1725,7 @@ impl Relay {
                 let own = self.own_device(requester, identity);
                 if let Some(d) = own.as_ref().filter(|_| s.is_here()) {
                     status["agents"] = self.agents_status(s, d).await;
-                    if self.root.is_open() && !requester.tagged && self.root_push(d).is_some() {
+                    if self.root.is_open() && !requester.tagged && self.root_push(d, s).is_some() {
                         status["root"] = json!(std::env::consts::ARCH);
                     }
                 }
@@ -2800,7 +2800,7 @@ impl Relay {
             let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
             let choices = &self.agents.choices;
             let answers = if m.root.is_some() {
-                self.takes_root_push(now, m)
+                self.takes_root(now, m)
             } else {
                 m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some())
             };
@@ -7472,6 +7472,16 @@ mod tests {
         }
     }
 
+    /// The pane, the session and the words of a push.
+    fn went(block: &str, session: &str, words: &str) -> [String; 3] {
+        [block, session, words].map(String::from)
+    }
+
+    /// Those of every push, in the order they went.
+    fn pushes(seen: &SeenLog) -> Vec<[String; 3]> {
+        bodies(seen).iter().map(|b| [&b["payload"]["block_id"], &b["payload"]["session_id"], &b["payload"]["aps"]["alert"]["body"]].map(|v| v.as_str().unwrap().to_string())).collect()
+    }
+
     #[tokio::test]
     async fn a_closed_session_takes_its_questions_but_not_those_of_a_pane_that_left_it() {
         let dir = temp("session-gone");
@@ -7481,6 +7491,8 @@ mod tests {
         for n in 1..=3 {
             rex.report(&format!("block:{n}"), "blocked", "Which database?");
             assert!(until(|| held(&r) == n).await);
+            // However long the test takes, only a push that gets through ends their wait.
+            r.holds.lock().unwrap().failed("a1b2c3d4", Moment::now(), Some(600.0), false, 0.0);
         }
         // One pane has moved, one is on its way, and one is in the session as it closes for
         // Undo, which no `block_closed` tells.
@@ -7497,8 +7509,16 @@ mod tests {
         // Brought back: its panes count again.
         rex.event(json!({"type": "session_created", "payload": {"session": {"session_id": "session:1", "label": "work"}}}));
         rex.report("block:1", "blocked", "Which table?");
-        assert_eq!(requests(&seen, 4).await, 4);
-        assert_eq!(bodies(&seen)[3]["payload"]["block_id"], "block:1");
+        // It gets through, so the phone can be reached again, and the two that were kept follow it from their new
+        // session. The first question of the closed session never does.
+        assert_eq!(requests(&seen, 6).await, 6);
+        assert!(until(|| held(&r) == 0).await);
+        a_moment().await;
+        let first = |n: u8| went(&format!("block:{n}"), "session:1", "Which database?");
+        let mut all = pushes(&seen);
+        all[4..].sort();
+        assert_eq!(all[..4], [first(1), first(2), first(3), went("block:1", "session:1", "Which table?")]);
+        assert_eq!(all[4..], ["block:2", "block:3"].map(|b| went(b, "session:2", "Which database?")));
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -7654,10 +7674,13 @@ mod tests {
         }
         assert!(until(|| held(&r) == 1).await);
         assert_eq!(r.holds.lock().unwrap().parked()[0].intent.block.block_id, "block:1");
-        let asked = sent(&seen);
-        // The next agent there asks in the same words: that is news.
+        // The next agent there asks in the same words: that is news. It gets through, and the one kept follows it.
         rex.report("block:2", "blocked", "Which database?");
-        assert_eq!(requests(&seen, asked + 1).await, asked + 1);
+        assert_eq!(requests(&seen, 4).await, 4);
+        assert!(until(|| held(&r) == 0).await);
+        a_moment().await;
+        let asked = [("block:1", "session:1"), ("block:2", "session:1"), ("block:2", "session:2"), ("block:1", "session:2")];
+        assert_eq!(pushes(&seen), asked.map(|(b, s)| went(b, s, "Which database?")));
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
     }

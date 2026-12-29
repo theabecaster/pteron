@@ -310,6 +310,44 @@ import UIKit
         #expect(await eventually { desk.presented == nil })
     }
 
+    /// The person tapped one computer's notification at the lock, and then another computer asks.
+    @Test func aRequestThatComesAtTheLockDoesNotTakeATapsPlace() async throws {
+        let desk = try await Desk(locked: true)
+        defer { desk.window.isHidden = true }
+        let attic = ServerConnection(config: ServerConfig(name: "Attic", url: "https://attic.tail1234.ts.net"), prefs: desk.model.prefs,
+                                     notifier: desk.model.notifier, deviceID: "a1b2c3d4")
+        desk.model.servers.append(attic)
+        try desk.model.root.pairings.put(attic.id, RootStandIn().pair(try await desk.keys.make()))
+        desk.ask("apt-get", "update")
+        await desk.model.open(try #require(route(true)))
+        await desk.model.open(try #require(route(false, ["server": attic.config.url])))
+        // Nor does the same computer's next one, whose sheet asks what waits now.
+        await desk.model.open(try #require(route(false)))
+        #expect(desk.model.front.root.shown == nil)
+        await desk.lock.pass(desk.model.lock)
+        let look = try await Hosted.eventually { desk.model.front.root.shown }
+        #expect(await eventually { look.request?.line == "apt-get update" })
+        #expect(desk.model.front.root.waiting?.server === attic, "told of once the first has ended")
+        desk.model.front.root.locked()
+    }
+
+    @Test func eachComputerHasOnePlaceAtTheLock() {
+        let a = UUID(), b = UUID(), c = UUID(), now = ContinuousClock.now
+        func shown(_ came: [(UUID, Bool)]) -> [RootsWaiting.Place] {
+            var waiting = RootsWaiting()
+            for (id, tapped) in came { waiting.add(.init(computer: id, isTapped: tapped, scene: nil, came: now)) }
+            let all = waiting.take()
+            #expect(waiting.take().isEmpty)
+            return all
+        }
+        func place(_ id: UUID, _ tapped: Bool) -> RootsWaiting.Place { .init(computer: id, isTapped: tapped, scene: nil, came: now) }
+        #expect(shown([(a, true), (b, false)]) == [place(a, true), place(b, false)])
+        #expect(shown([(b, false), (a, true), (a, false)]) == [place(a, true), place(b, false)])
+        #expect(shown([(a, false), (a, true)]) == [place(a, true)])
+        #expect(shown([(a, false), (b, false), (a, false)]) == [place(b, false), place(a, false)])
+        #expect(shown([(a, true), (b, true), (c, false)]) == [place(b, true), place(a, false), place(c, false)])
+    }
+
     /// Hazard 20. The command is on the sheet and nowhere else: not in a file, the log, a notice, or iOS's
     /// picture for the app switcher.
     @Test func nothingLeaves() async throws {

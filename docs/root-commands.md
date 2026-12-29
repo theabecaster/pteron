@@ -60,6 +60,8 @@ finds under the name …".
   (`AppLock.locks`).
 - It opens only after a tap: on the notification, or on **Show** in the notice that takes the notification's
   place while the app is in front. The notice also shows only for a computer this phone is paired with.
+- While the app is locked every computer that asks keeps a place of its own (`RootsWaiting`). Once it opens, the last tap
+  gets the sheet and the others a notice. A request that comes by itself never takes a tap's place.
 - The request on it is never replaced. One that comes meanwhile is told of in a notice, once the first has ended.
 - The buttons come after the whole command and take a touch only once the sheet has stood still for half a second.
 - It names the computer as it named itself when it was paired. If two paired computers gave the same name, the app's own name for
@@ -140,8 +142,16 @@ the push has to name the computer so that the app finds it: by the app's own nam
 for root", since the app's name for it is a random id. Where Beacon has neither, its status has no `root`, so the item isn't there,
 and `pteron-sudo` hears at once that no phone can be asked.
 
-A phone that was paired through Tailscale and then comes over SSH, or the other way, is somebody else to Beacon, and what it was
-allowed doesn't go over. `pteron-sudo` says that no phone can be asked until the phone is paired again.
+A pairing belongs to one computer in the app, and so to the Rex server that the app reaches there. Beacon keeps that server with
+the phone and sends the push from it alone. So where the app has a computer twice, the notification opens the one that was paired.
+
+**Between Tailscale and SSH.** A phone that was paired through Tailscale and then comes over SSH is somebody else to Beacon, and what
+it was allowed doesn't go over. `pteron-sudo` says "No iPhone can be asked right now." until the phone is paired again. The other
+way, from SSH back to Tailscale, Beacon refuses the phone while its registration through SSH is there, and the app says "Pteron Beacon
+on … belongs to another account." That registration has to go first. On the computer, `~/.local/bin/rex-duo-helper forget` lists the
+phones with their ids, and `~/.local/bin/rex-duo-helper forget <device id>` removes this one. Then turn the computer's notifications
+off and on in the app, and pair again. Turning them off alone isn't enough: Beacon keeps the registration, paused. Removing the
+computer from the app isn't either, until Beacon next tries to send this phone something and the push service says that it is gone.
 
 A computer whose notifications are off on this phone is not set up: it would never be asked. Nor is any on a phone without Face ID or
 Touch ID, or with it off for the app, since nothing else can approve. The first page says so in the place of Continue, before anything

@@ -46,7 +46,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private weak var model: AppModel?
     private var notifications: NotificationDelegate?
     private var pendingRoute: (route: PushRoute, scene: String?)?
-    private var pendingRoot: (route: RootRoute, scene: String?)?
+    private var pendingRoots: [(route: RootRoute, scene: String?)] = []
     private let actions = NotificationActions()
     /// Whether the registered category has Allow Once. Nil: none is registered yet.
     private var offersAllow: Bool?
@@ -177,10 +177,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             pendingRoute = nil
             open(r.route, scene: r.scene)
         }
-        if let r = pendingRoot {
-            pendingRoot = nil
-            open(r.route, scene: r.scene)
-        }
+        let roots = pendingRoots
+        pendingRoots = []
+        for r in roots { open(r.route, scene: r.scene) }
         model.releaseLinks()
     }
 
@@ -191,7 +190,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     private func open(_ route: RootRoute, scene: String?) {
-        guard let model else { return pendingRoot = (route, scene) }
+        guard let model else { return pendingRoots.append((route, scene)) }
         Task { await model.open(route, scene: scene) }
     }
 

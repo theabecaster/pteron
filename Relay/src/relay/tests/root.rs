@@ -60,10 +60,14 @@ impl Room {
     }
 
     async fn pairs(&self, who: &Requester) {
+        self.pairs_through(0, who).await;
+    }
+
+    async fn pairs_through(&self, server: usize, who: &Requester) {
         let mut computer = self.pairing().await;
         for (asks, says) in [("phone_pair", "commitment"), ("phone_reply", "offer"), ("phone_confirm", ""), ("phone_is_paired", "sealed_paired")] {
             let says = if says.is_empty() { vec![] } else { made(says) };
-            assert_eq!(self.carried(&mut computer, "root_pair", asks, who, &says).await, Ok(says.clone()), "{asks}");
+            assert_eq!(self.carried_by(server, &mut computer, "root_pair", asks, who, &says).await, Ok(says.clone()), "{asks}");
         }
         drop(computer);
         self.is_free().await;
@@ -103,12 +107,16 @@ impl Room {
 
     /// The phone says a message of the fixtures, and `io` answers it with `answer`.
     async fn carried(&self, io: &mut LocalStream, action: &str, message: &str, who: &Requester, answer: &[u8]) -> Result<Vec<u8>, String> {
+        self.carried_by(0, io, action, message, who, answer).await
+    }
+
+    async fn carried_by(&self, server: usize, io: &mut LocalStream, action: &str, message: &str, who: &Requester, answer: &[u8]) -> Result<Vec<u8>, String> {
         let message = made(message);
         let computer = async {
             assert_eq!(hears(io).await, Some((3, message.clone())));
             tells(io, 3, answer).await;
         };
-        tokio::join!(self.says(action, &message, who), computer).0
+        tokio::join!(self.says_to(server, action, json!({"message": base64url(&message)}), who), computer).0
     }
 
     /// What the first messages of a pairing bring, until the phone has the offer.
@@ -358,7 +366,7 @@ async fn a_pairing_is_made_with_one_phone_which_takes_the_place_of_the_last() {
     let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(room.file()).unwrap().permissions());
     assert_eq!(mode & 0o777, 0o600);
     let kept: Value = serde_json::from_slice(&std::fs::read(room.file()).unwrap()).unwrap();
-    assert_eq!(kept, json!([{"device_id": "b1b2c3d4", "owner": ALEX}]));
+    assert_eq!(kept, json!([{"device_id": "b1b2c3d4", "owner": ALEX, "at": room.r.servers[0].at()}]));
     assert_eq!(room.after_a_restart(), ["b1b2c3d4"]);
     room.end().await;
 }
@@ -463,7 +471,7 @@ async fn there_are_never_more_than_two_phones_and_a_late_word_counts() {
     room.is_free().await;
     assert_eq!((room.kept(), room.r.root.phone_ids()), (vec!["c1b2c3d4".into()], vec!["c1b2c3d4".into()]));
     // A file with more than two is none of Beacon's.
-    std::fs::write(room.file(), json!(["a", "b", "c"].map(|id| json!({"device_id": id, "owner": ALEX}))).to_string()).unwrap();
+    std::fs::write(room.file(), json!(["a", "b", "c"].map(|id| json!({"device_id": id, "owner": ALEX, "at": ""}))).to_string()).unwrap();
     assert!(room.after_a_restart().is_empty());
     room.end().await;
 }
@@ -704,7 +712,7 @@ async fn a_push_names_the_computer_as_the_phone_does() {
     const NAME: &str = "pteron-computer:6B29FC40-CA47-1067-B31D-00DD010662DA";
     const SOCKET: &str = "unix:/home/alex/.local/state/rex/run/server.sock";
     let room = Room::paired("v", vec![canned(200, SENT)]).await;
-    let (first, second) = (&room.r.servers[0], &room.r.servers[1]);
+    let first = &room.r.servers[0];
     let calls = |s: &Arc<Server>, name: Option<&str>| {
         let mut d = devices(&room.r).into_iter().find(|d| d.device_id == "a1b2c3d4").unwrap();
         d.known_as = name.map(|n| (s.at(), n.to_string())).into_iter().collect();
@@ -722,22 +730,43 @@ async fn a_push_names_the_computer_as_the_phone_does() {
     assert_eq!(gateway_problem(&body, now() as i64), None);
 
     // The name was taken back after the push was made: the path of the socket never leaves.
-    let push = room.r.root_push(&named).unwrap();
+    let push = room.r.root_push(&named, first).unwrap();
     calls(first, None);
     assert!(matches!(room.r.hand_over(&push, &named).await, SendResult::Failed(_)));
     assert_eq!((there().await, room.seen.lock().unwrap().len()), (None, 1));
     // The name of a server on another computer is none for this one.
-    calls(second, Some(NAME));
+    calls(&room.r.servers[1], Some(NAME));
     assert_eq!(there().await, None);
+    room.end().await;
+}
 
-    // Of two servers of this computer it is the one the phone has a name for.
-    second.st.lock().unwrap().name = SOCKET.into();
+/// The app has this computer twice, by two of its Rex servers. It has the keys of the pairing for the one it was
+/// paired through, so a push from the other would open a computer that can't answer.
+#[tokio::test]
+async fn a_push_comes_from_the_server_the_phone_was_paired_through() {
+    let room = Room::new("x", vec![canned(200, SENT)]).await;
+    let (first, second) = (&room.r.servers[0], &room.r.servers[1]);
     second.st.lock().unwrap().endpoint = Endpoint::parse(&format!("unix:{}", room.dir.join("other").display()));
-    first.st.lock().unwrap().name = DESK_SERVER.into();
-    let d = calls(second, Some(NAME));
-    assert_eq!(room.r.root_push(&d).unwrap().at, second.at());
-    let d = calls(second, None);
-    assert_eq!(room.r.root_push(&d).unwrap().server, DESK_SERVER);
+    let mut d = devices(&room.r).into_iter().find(|d| d.device_id == "a1b2c3d4").unwrap();
+    d.known_as = [(first.at(), "pteron-computer:1".to_string()), (second.at(), "pteron-computer:2".to_string())].into();
+    room.r.store.lock().unwrap().register(d).unwrap();
+    let ask = json!({"message": base64url(&made("phone_ask"))});
+    for (server, name) in [(1, "pteron-computer:2"), (0, "pteron-computer:1")] {
+        room.pairs_through(server, &alex()).await;
+        assert_eq!(room.kept(), ["a1b2c3d4"], "the same phone, and one pairing");
+        drop(room.asks().await);
+        room.is_free().await;
+        let told: Vec<Value> = bodies(&room.seen).iter().map(|b| b["payload"]["server"].clone()).collect();
+        assert_eq!(told.last().unwrap(), name);
+        assert_eq!(told.len(), 2 - server, "one push for a command");
+        assert_eq!(room.says_to(server, "root_ask", ask.clone(), &alex()).await, Err("nothing_waits".into()));
+        assert_eq!(room.says_to(1 - server, "root_ask", ask.clone(), &alex()).await, Err("not_allowed".into()));
+    }
+    // Without that server there is none to ask, though the other is there.
+    first.st.lock().unwrap().ready = false;
+    let mut sudo = room.sudo(1, &[0, 0, 0, 1]).await;
+    assert_eq!(hears(&mut sudo).await, Some((2, vec![])));
+    assert_eq!(room.seen.lock().unwrap().len(), 2);
     room.end().await;
 }
 

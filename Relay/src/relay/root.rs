@@ -59,17 +59,19 @@ impl Wants {
     }
 }
 
-/// A phone as its registration names it. This outlives the registration, which is made anew
+/// A phone as its registration names it, and the Rex server it was paired through (`Server::at`): the app
+/// pairs each of its computers for itself, and may have this one twice. This outlives the registration, which is made anew
 /// whenever the phone has a new secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Phone {
     device_id: String,
     owner: String,
+    at: String,
 }
 
 impl Phone {
-    fn of(device: &Device) -> Phone {
-        Phone { device_id: device.device_id.clone(), owner: device.owner.clone() }
+    fn of(device: &Device, at: &str) -> Phone {
+        Phone { device_id: device.device_id.clone(), owner: device.owner.clone(), at: at.into() }
     }
 }
 
@@ -281,7 +283,7 @@ impl Relay {
 
     async fn root_carry(&self, s: &Server, action: &str, args: &Value, requester: &Requester, identity: &str) -> Result<Vec<u8>, Value> {
         let (device, _) = self.asks_about_agents(s, action, requester, identity)?;
-        let phone = Phone::of(&device);
+        let phone = Phone::of(&device, &s.at());
         let Some((bytes, number)) = message(action, args) else { return Err(error("bad_request", "An argument is missing or wrong.")) };
         let not_allowed = || error("not_allowed", "This iPhone isn't paired for root commands with this computer.");
         let nothing_waits = || error("nothing_waits", "Nothing waits on this computer any more.");
@@ -415,47 +417,48 @@ impl Relay {
         }
     }
 
-    /// The push that tells the phone `d` of a command, from a Rex server of this computer that the phone can
-    /// find: one it has a name for, or else one with a Tailscale address.
-    pub(super) fn root_push(&self, d: &Device) -> Option<PushMessage> {
-        let pushes = self.servers.iter().filter(|s| s.is_here() && s.conn.is_connected()).filter_map(|s| {
-            let st = s.st.lock().unwrap();
-            Some(PushMessage::root(&st.name, &st.at())).filter(|m| st.ready && finds(d, m))
-        });
-        // `max_by_key` takes the last of equals.
-        pushes.rev().max_by_key(|m| d.known_as.contains_key(&m.at))
+    /// The push that tells the phone `d` of a command, from the Rex server `s` of this computer. None: there is
+    /// none to send now, or the phone could not tell which computer asks.
+    pub(super) fn root_push(&self, d: &Device, s: &Server) -> Option<PushMessage> {
+        if !s.is_here() {
+            return None;
+        }
+        let st = s.st.lock().unwrap();
+        let push = PushMessage::root(&st.name, &st.at());
+        (s.conn.is_connected() && st.ready && finds(d, &push)).then_some(push)
     }
 
-    /// Whether a push of a root command may go to this phone, as it is registered now.
-    pub(super) fn takes_root(&self, d: &Device) -> bool {
-        !d.paused && d.push_version >= ROOTS && self.root.knows(&Phone::of(d))
-    }
-
-    /// The same for this very push, whose server the phone must still be able to find.
-    pub(super) fn takes_root_push(&self, d: &Device, m: &PushMessage) -> bool {
-        self.takes_root(d) && finds(d, m)
+    /// Whether this push of a root command may go to this phone, as both are now: the phone is paired through
+    /// the push's server, and can still find that one.
+    pub(super) fn takes_root(&self, d: &Device, m: &PushMessage) -> bool {
+        !d.paused && d.push_version >= ROOTS && self.root.knows(&Phone::of(d, &m.at)) && finds(d, m)
     }
 
     /// Tells the paired phone that a command waits, now or not at all, whether or not somebody is
     /// at the computer or has the app open. The push says nothing of the command, which Beacon
-    /// doesn't know either. While two phones may be the paired one, both are told.
+    /// doesn't know either. It comes from the server the phone was paired through, and from no other: the
+    /// app has the pairing's keys for that one alone. While two may be the paired one, both are told.
     async fn tell_of_root(&self) -> bool {
-        let devices: Vec<Device> = self.store().devices.iter().filter(|d| self.takes_root(d)).cloned().collect();
-        if devices.is_empty() {
-            info!("no push of a root command: no phone can be asked");
+        let phones = self.root.phones.lock().unwrap().list.clone();
+        let pushes: Vec<(Device, PushMessage)> = phones
+            .iter()
+            .filter_map(|p| {
+                let d = self.store().get(&p.device_id).cloned()?;
+                let m = self.servers.iter().filter(|s| s.at() == p.at).find_map(|s| self.root_push(&d, s))?;
+                self.takes_root(&d, &m).then_some((d, m))
+            })
+            .collect();
+        if pushes.is_empty() {
+            info!("no push of a root command: no phone can be asked through the Rex server it was paired through");
             return false;
         }
-        let tell = async |d: Option<&Device>| {
-            let Some(d) = d else { return false };
-            let Some(push) = self.root_push(d) else {
-                info!("no push of a root command to {}: Rex is not connected, or the phone could not tell which computer asks", d.who());
-                return false;
-            };
-            let sent = self.send_now(d, &push).await;
+        let tell = async |push: Option<&(Device, PushMessage)>| {
+            let Some((d, push)) = push else { return false };
+            let sent = self.send_now(d, push).await;
             info!("push of a root command to {}: {}", d.who(), if sent { "sent" } else { "not sent" });
             sent
         };
-        let (one, other) = tokio::join!(tell(devices.first()), tell(devices.get(1)));
+        let (one, other) = tokio::join!(tell(pushes.first()), tell(pushes.get(1)));
         one || other
     }
 }

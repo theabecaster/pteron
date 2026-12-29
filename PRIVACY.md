@@ -139,8 +139,9 @@ in Control Center can keep the name of its action until you tap it.
 ## Root commands
 
 If you set up a Linux computer to ask your phone before it runs a command as root, the command is
-encrypted on that computer for your phone alone. Beacon and the push service pass it on and cannot read
-it. The notification says at most which computer asks. The app keeps the command in memory while it is on
+encrypted on that computer for your phone alone. The push service never gets it, encrypted or not: it gets only
+that a command waits, and which computer asks. The notification says no more than that. When you open it, the
+app asks that computer for the command, and Rex and Beacon there pass it on and cannot read it. The app keeps the command in memory while it is on
 screen, and never saves or logs it. The keys for this are made in your phone's Secure Enclave and never
 leave it. **Forget** in the app deletes them, and so does removing the computer. iOS checks your face or
 fingerprint for each approval and never gives it to the app. The app gets the result, and stores a code

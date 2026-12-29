@@ -1264,7 +1264,7 @@ phone, through a Rex server of this computer.
 
 `root` (from 0.14.0) is there on a computer that can have the root program (step 14): the processor it has to be built
 for, `x86_64` or `aarch64`. It says nothing of whether the program is installed. Only a phone registered
-here sees it, only through a Rex server of this computer, and only while one of those has a Tailscale
+here sees it, only through a Rex server of this computer, and only while that one has a Tailscale
 address or a name from this phone (`known_as`): the push names the computer by it.
 
 `private` (from 0.12.0) is whether the caller's phone gets notifications without names and words
@@ -2296,7 +2296,7 @@ for that answer before it passes on another message, because answers have no num
 an approval at once: what takes it long, reading APT's list of packages, it does before it asks.
 
 **The paired phone.** `root_phone.json` (mode 0600) in the state folder is a list with the id and account of the
-paired phone. It is there to tell the right phone. It gives no right to anything: that is the keys which the
+paired phone, and the address of the Rex server of this computer that it was paired through (`at`). It is there to tell the right phone. It gives no right to anything: that is the keys which the
 root program keeps. Without the file no phone is told until the next pairing.
 
 Between the phone's confirmation (message 6) and the root program's word that the pairing is made (the first
@@ -2315,9 +2315,11 @@ later, or sent again, and it needs `push_version` 5. It counts toward the phone'
 payload is `{"aps": {"category": "ROOT_REQUEST"}, "server"}`, and it ends after 90 seconds; the gateway writes the
 words, which say nothing of the command (Gateway/README.md). With `private` (step 5) they leave out the
 computer's name. Whether the phone may get it (its account, `push_version`, not paused) is looked at again
-right before the request goes out. It names a Rex server of this computer that is connected and set up: the first that the
-phone has a name for (`known_as`, read right before the request as for every push), or else the first with a Tailscale
-address. Without either nothing is sent, since the path of a socket says nothing to a phone. If it can't be sent to any phone, paused phones and an older gateway included, `pteron-sudo` hears
+right before the request goes out. It comes from the Rex server that the phone was paired through, and from no other of this
+computer: the app may have the computer twice, and has the keys for that one alone. `root_ask` and `root_answer` are taken
+through it alone, too. It names the server as the phone does (`known_as`, read right before the request as for
+every push), or by its Tailscale address. Without either, or while that server isn't connected and set up, nothing is
+sent, since the path of a socket says nothing to a phone. If it can't be sent to any phone, paused phones and an older gateway included, `pteron-sudo` hears
 at once that no phone can be asked. A pairing sends none.
 
 The log has the action, the phone's name, the outcome and the size of the answer, nothing of what was said.

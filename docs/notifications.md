@@ -852,6 +852,8 @@ list or given another address. Beacon 0.13.0 puts it into this phone's pushes.
   computer. A **tap** then opens the one computer over SSH whose loaded sessions hold the push's `session_id`
   (`AppModel.source`); with none or several nothing opens. A **button** never looks for its computer like that.
 - Computers on Tailscale get no name, and nothing changes for them.
+- A phone that goes back from SSH to Tailscale is refused (`not_your_device`) until its registration through SSH is
+  removed at the computer: [root-commands.md](root-commands.md), Between Tailscale and SSH.
 
 `PteronTests/SSHPushTests.swift` holds this.
 
