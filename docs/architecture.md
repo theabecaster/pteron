@@ -1067,6 +1067,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   back, so the error of a send the channel had says nothing of what left. It ends with
   `SendFateUnknown`, and `RexControl` doesn't call the request unsent. A socket that ends tells
   its senders at once: the channel may keep a message for as long as the computer reads nothing.
+- **How long a step may take.** The computer has 8 s to open a channel, and 8 s to answer a command. While any byte comes
+  over the link the answer may be behind it, so the wait starts again, up to 60 s in all
+  (`HeardLimit`). A computer that is off sends none, so there it stays 8 s.
+- **A pong and the messages before it.** A pong passes messages that lie unread in the socket's inbox, so a
+  ping measures the connection and not its reader. `StreamSocket.pingBehindMessages()` is for a reader that
+  must have used them: its pong waits until they were taken and the next one was asked for.
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
   another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
   computer waits.

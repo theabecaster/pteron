@@ -73,6 +73,41 @@ final class SSHLinkTests: XCTestCase {
         link.close()
     }
 
+    /// While the computer's bytes come on another channel, its answer may be behind them: a
+    /// channel and a command wait on, up to the whole time. With nothing coming they end after
+    /// one step.
+    func testBytesFromTheComputerRenewAStepsTime() async throws {
+        let rig = try await Rig(), data = try FakeDataServer()
+        defer { rig.server.stop(); data.stop() }
+        rig.server.answer(with: .port(await data.start()))
+        let link = rig.link(limit: .init(step: .milliseconds(500), whole: .seconds(3)))
+        let other = rig.socket(on: link)
+        try await within(10) { try await other.ping() }
+        rig.server.answer(with: .script { _ in nil })
+        rig.server.holdsChannels = true
+        rig.server.home = FileManager.default.temporaryDirectory
+        rig.server.holdsCommands = true
+        let channel: @Sendable () async throws -> Void = {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                link.loop.execute { link.channel { _ in c.resume() } failed: { c.resume(throwing: $0) } }
+            }
+        }
+        let command: @Sendable () async throws -> Void = { _ = try await link.run(SSHCommand(["say 1"])).get() }
+        for (what, step) in [("channel", channel), ("command", command)] {
+            for busy in [true, false] {
+                let bytes = Task { while busy, !Task.isCancelled { try await other.ping(); try await Task.sleep(for: .milliseconds(50)) } }
+                let start = ContinuousClock.now
+                let error = await failure(within: 10, step)
+                let took = ContinuousClock.now - start
+                bytes.cancel()
+                _ = await bytes.result
+                XCTAssertEqual((error as? URLError)?.code, .timedOut, what)
+                if busy { XCTAssertGreaterThanOrEqual(took, .seconds(3), what) } else { XCTAssertLessThan(took, .seconds(2), what) }
+            }
+        }
+        link.close()
+    }
+
     func testAPasswordSignsIn() async throws {
         let server = TestSSHServer(secret: "correct horse")
         defer { server.stop() }

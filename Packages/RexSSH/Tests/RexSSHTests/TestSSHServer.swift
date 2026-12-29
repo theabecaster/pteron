@@ -418,8 +418,23 @@ final class Glue: ChannelDuplexHandler {
 /// A TCP relay on 127.0.0.1 that lets at most `rate` bytes a second through to the client, and
 /// holds little itself: a slow link.
 final class SlowLink: @unchecked Sendable {
-    // `@unchecked`: `listener` is written once, before anything reads it.
+    // `@unchecked`: `listener` is written once, before anything reads it; `isHeld` and `held` are
+    // read and written under `lock`.
     private var listener: (any Channel)?
+    private let lock = NSLock()
+    private var isHeld = false
+    private var held: [any Channel] = []
+
+    /// From now on nothing gets through, either way, and nobody is told: the other end is gone.
+    func hold() { lock.withLock { isHeld = true } }
+
+    private func readOn(_ channel: any Channel) {
+        let goesOn = lock.withLock {
+            if isHeld { held.append(channel) }
+            return !isHeld
+        }
+        if goesOn { channel.read() }
+    }
 
     func start(to port: Int, bytesPerSecond rate: Int) async throws -> Int {
         let l = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -433,8 +448,8 @@ final class SlowLink: @unchecked Sendable {
                     .channelOption(.recvAllocator, value: FixedSizeRecvByteBufferAllocator(capacity: 4096))
                     .connect(host: "127.0.0.1", port: port)
                     .flatMapThrowing { server in
-                        try client.pipeline.syncOperations.addHandler(Slow(to: server, rate: nil))
-                        try server.pipeline.syncOperations.addHandler(Slow(to: client, rate: rate))
+                        try client.pipeline.syncOperations.addHandler(Slow(self, to: server, rate: nil))
+                        try server.pipeline.syncOperations.addHandler(Slow(self, to: client, rate: rate))
                         server.read()
                     }
             }
@@ -443,14 +458,22 @@ final class SlowLink: @unchecked Sendable {
         return l.localAddress!.port!
     }
 
-    func stop() { listener?.close(promise: nil) }
+    func stop() {
+        listener?.close(promise: nil)
+        let all = lock.withLock {
+            defer { held = [] }
+            return held
+        }
+        for c in all { c.close(promise: nil) }
+    }
 
     private final class Slow: ChannelInboundHandler {
         typealias InboundIn = ByteBuffer
+        private let link: SlowLink
         private let to: any Channel
         private let rate: Int?
         private var got = 0
-        init(to: any Channel, rate: Int?) { self.to = to; self.rate = rate }
+        init(_ link: SlowLink, to: any Channel, rate: Int?) { self.link = link; self.to = to; self.rate = rate }
 
         func channelActive(context: ChannelHandlerContext) { context.read() }
 
@@ -464,8 +487,8 @@ final class SlowLink: @unchecked Sendable {
             to.flush()
             let wait = rate.map { TimeAmount.microseconds(Int64(got) * 1_000_000 / Int64($0)) } ?? .zero
             got = 0
-            let channel = context.channel
-            context.eventLoop.scheduleTask(in: wait) { channel.read() }
+            let channel = context.channel, link = link
+            context.eventLoop.scheduleTask(in: wait) { link.readOn(channel) }
         }
 
         func channelInactive(context: ChannelHandlerContext) { to.close(promise: nil) }

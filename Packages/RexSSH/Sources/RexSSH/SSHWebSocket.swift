@@ -66,7 +66,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     private var inbox = CircularBuffer<Message>()
     private var inboxBytes = 0
     private var receivers = CircularBuffer<@Sendable (Result<Message, any Error>) -> Void>()
-    private var pings = CircularBuffer<(number: UInt64, done: @Sendable ((any Error)?) -> Void)>()
+    private var pings = CircularBuffer<(number: UInt64, behindMessages: Bool, done: @Sendable ((any Error)?) -> Void)>()
+    /// Pongs that are here before their turn: each waits until `unread` messages were taken and
+    /// another one was asked for.
+    private var heldPongs: [(unread: Int, done: @Sendable ((any Error)?) -> Void)] = []
     private var lastPing: UInt64 = 0
     /// A ping of the server's whose pong waits for room on the channel. The newest one only: its
     /// pong answers those before it.
@@ -126,8 +129,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
 
     func receive(completionHandler: @escaping @Sendable (Result<Message, any Error>) -> Void) {
         loop.execute {
+            self.passHeldPongs()
             // What arrived before the end is still read, as from URLSession.
             if let message = self.inbox.popFirst() {
+                for i in self.heldPongs.indices { self.heldPongs[i].unread -= 1 }
                 self.inboxBytes -= Self.size(message)
                 completionHandler(.success(message))
                 if self.holdsReads, self.inboxBytes < Self.readAhead {
@@ -145,6 +150,13 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     }
 
     func sendPing(pongReceiveHandler: @escaping @Sendable ((any Error)?) -> Void) {
+        sendPing(behindMessages: false, pongReceiveHandler: pongReceiveHandler)
+    }
+
+    /// `behindMessages`: the pong is told only when every message that came before it was taken
+    /// and the next one was asked for, so whoever reads has used them. Otherwise at once, past
+    /// what waits in the inbox.
+    func sendPing(behindMessages: Bool, pongReceiveHandler: @escaping @Sendable ((any Error)?) -> Void) {
         loop.execute {
             switch self.phase {
             case .closing: return pongReceiveHandler(SSHFailure.closed)
@@ -152,7 +164,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             case .idle, .opening, .open: break
             }
             self.lastPing += 1
-            self.pings.append((self.lastPing, pongReceiveHandler))
+            self.pings.append((self.lastPing, behindMessages, pongReceiveHandler))
             let bytes = ByteBuffer(integer: self.lastPing)
             if case .open(let c) = self.phase { self.write(.ping, bytes, on: c, nil) } else { self.unsent.append((.ping, bytes, nil)) }
         }
@@ -301,7 +313,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             // Only the answer to one of ours counts. It answers the ones before it too.
             guard data.readableBytes == 8, let number = data.readInteger(as: UInt64.self),
                   pings.contains(where: { $0.number == number }) else { return }
-            while let ping = pings.first, ping.number <= number { pings.removeFirst().done(nil) }
+            while let ping = pings.first, ping.number <= number {
+                pings.removeFirst()
+                // With a `receive` waiting, all messages were taken.
+                if ping.behindMessages, receivers.isEmpty { heldPongs.append((inbox.count, ping.done)) } else { ping.done(nil) }
+            }
         case .connectionClose:
             closedByServer(frame.data, answering: !closing)
         case .text, .binary, .ping, .pong:
@@ -309,6 +325,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         default:
             end(SSHFailure.protocolBroken("opcode"))
         }
+    }
+
+    /// A message is asked for: the pongs with no message before them any more are told.
+    private func passHeldPongs() {
+        while let pong = heldPongs.first, pong.unread == 0 { heldPongs.removeFirst().done(nil) }
     }
 
     private func deliver(_ message: Message) {
@@ -379,13 +400,14 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     }
 
     private func failWaiting(_ why: any Error) {
-        let (sends, reads, pongs) = (unsent, receivers, pings)
+        let (sends, reads, pongs) = (unsent, receivers, heldPongs.map(\.done) + pings.map(\.done))
         unsent = []
         receivers.removeAll()
         pings.removeAll()
+        heldPongs.removeAll()
         for (_, _, done) in sends { done?(why) }
         for r in reads { r(.failure(why)) }
-        for p in pongs { p.done(why) }
+        for p in pongs { p(why) }
     }
 
     // MARK: Handlers

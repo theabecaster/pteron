@@ -115,6 +115,11 @@ final class DelayedStreamSocket: StreamSocket {
         try await inner.ping()
     }
 
+    func pingBehindMessages() async throws {
+        await sleep(delay.roundTrip)
+        try await inner.pingBehindMessages()
+    }
+
     func abort() { inner.abort() }
 
     var closeCode: Int { inner.closeCode }
