@@ -629,7 +629,11 @@ final class PushWorld {
         let r = PushReconciler(gateway: parts.gateway, store: store, channel: helpers, prefs: prefs,
                                phone: PushReconciler.Phone(deviceID: deviceID, environment: "sandbox", deviceName: { "Test iPhone" }),
                                now: parts.now, sleep: parts.sleep, random: parts.random)
-        r.intent = { [unowned self] in self.intents[$0] ?? .on(token: self.token) }
+        // A try that waits can outlive the test that made this world.
+        r.intent = { [weak self] id in
+            guard let self else { return .leaveAlone }
+            return self.intents[id] ?? .on(token: self.token)
+        }
         return r
     }
 
