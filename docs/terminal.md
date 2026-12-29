@@ -136,9 +136,10 @@ socket to a host whose control connection has no welcome; it waits on
   that won't open) is retried after 3, 6, 12, 24 and 30 s, then every 30 s, one ticket each. The
   next WELCOME resets that.
 - **A handshake does not wait for ever.** A HELLO or RESUME has one deadline, the connect deadline
-  of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeDeadline`,
-  `HandshakeClock`). One scheduled wait, ended by the first answer, inert for a stream that has
-  moved on.
+  of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeWait`,
+  `HandshakeClock`). Over SSH it starts again while the connection's bytes come, up to
+  60 s in all (`ProgressWait`). One scheduled wait, ended by the first answer, inert for a stream
+  that has moved on.
   - A RESUME with no answer is dropped without a status 1000 close, so the server keeps the
     stream and the token stays good; the fence is already up. The stream asks the control
     connection whether the host is there (`RexControl.checkLiveness`, a ping with the pong

@@ -454,7 +454,7 @@ final class ControlTimingTests: XCTestCase {
         let s = sockets.last
         var socketDied = 0
         control.onSocketDead = { socketDied += 1 }
-        let call = Task { @MainActor [control] in _ = try? await control!.call("session.list") }
+        let call = Task { @MainActor [control] in _ = try? await control!.call("session.focus_window") }
         await pump()
         await clock.advance(by: 4.9)
         XCTAssertEqual(s.pings, 0)

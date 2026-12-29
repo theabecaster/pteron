@@ -125,8 +125,9 @@ public final class RexControl {
     let transport: (any RexTransport)?
     /// Calls waiting for their answer, by request id.
     private var pending: [String: (Result<DecodedJSON, Error>) -> Void] = [:]
-    /// When each of those calls was sent, by request id: the watchdog waits on the oldest.
-    private var sentAt: [String: Date] = [:]
+    /// When each of those calls was sent, by request id: the watchdog waits on the oldest. And
+    /// whether it can answer at length (`BlockCall.answersAtLength`): a ping then waits longer.
+    private var sentAt: [String: (at: Date, long: Bool)] = [:]
     private var nextID = 0
     private var reconnectToken: String?
     private var welcomeWaiter: CheckedContinuation<Void, Error>?
@@ -401,11 +402,13 @@ public final class RexControl {
             guard let err else { return }
             Task { @MainActor in self.handleDrop(gen: gen, failure: self.failure(err, t)) }
         }
-        // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it.
-        let deadline = policy.connectDeadline(expensive: pathExpensive)
+        // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it. A
+        // computer that sends no byte gets the plain deadline.
+        let deadline = ProgressWait(seconds: policy.connectDeadline(expensive: pathExpensive),
+                                    cap: policy.connectDeadlineHeard) { [weak transport] in transport?.heard ?? 0 }
         welcomeDeadline?.cancel()
         welcomeDeadline = Task { @MainActor in
-            await self.clock.sleep(seconds: deadline)
+            await deadline.run { await self.clock.sleep(seconds: $0) }
             guard !Task.isCancelled else { return }
             if self.welcomeWaiter != nil, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
         }
@@ -477,15 +480,17 @@ public final class RexControl {
         }
     }
 
-    /// Sends a ping and takes the connection for dead when it fails or no pong comes within
-    /// `deadline`, or longer while other bytes come on the connection it shares
-    /// (`ReconnectPolicy.pongDeadlineHeard`). One ping waits at a time; `replacing` lets a new one
-    /// take the place of one that waits (the return to the foreground, with its shorter deadline).
-    private func ping(deadline: Double, replacing: Bool = false, onPong: (@MainActor () -> Void)? = nil) {
-        guard let t = task, state == .connected, replacing || pingOut == nil else { return }
+    /// Sends a ping and takes the connection for dead when it fails, or when no pong came and the
+    /// computer was silent for `deadline` on every socket, up to a limit in all (`PongWait`). One
+    /// ping waits at a time; `atReturn`, the return to the foreground with its shorter deadline,
+    /// takes the place of one that waits.
+    private func ping(deadline: Double, atReturn: Bool = false, onPong: (@MainActor () -> Void)? = nil) {
+        guard let t = task, state == .connected, atReturn || pingOut == nil else { return }
         guard !suspended || policy.worksInBackground else { return }
         let gen = generation
-        let heard = transport?.heard ?? 0
+        // The welcome came over it, so a shared connection has counted something by now.
+        let shared = transport?.heard ?? 0 > 0
+        let heard = arrived(shared: shared)
         pingSerial += 1
         let id = pingSerial
         pingOut = id
@@ -503,20 +508,46 @@ public final class RexControl {
             }
         }
         Task { @MainActor [weak self, clock, policy] in
-            var heard = heard, waited = 0.0
-            while true {
-                await clock.sleep(seconds: deadline)
+            var heard = heard, toldStreams = false
+            var wait = PongWait(shared ? .shared : atReturn ? .atReturn : .ordinary, deadline: deadline, policy: policy)
+            while let step = wait.next(longCall: self?.sentAt.values.contains { $0.long } ?? false) {
+                if wait.isLate, !toldStreams {
+                    toldStreams = true
+                    self?.controlLate()
+                }
+                await clock.sleep(seconds: step)
                 guard let self, self.pingOut == id else { return }
-                waited += deadline
-                // The computer is there while its bytes come: the pong is behind them.
-                let now = self.transport?.heard ?? 0
-                if now == heard || waited >= policy.pongDeadlineHeard { break }
+                let now = self.arrived(shared: shared)
+                // The attempt after a verdict that came later still goes at once.
+                if wait.looked(after: step, heard: now != heard, pong: now.pongs != heard.pongs), wait.kind == .atReturn {
+                    self.retryAtOnceUntil = clock.now.addingTimeInterval(deadline + 0.5)
+                }
                 heard = now
             }
             guard let self else { return }
             self.pingOut = nil
             self.handleDrop(gen: gen, failure: .timedOut())
         }
+    }
+
+    /// A ping has no pong by its deadline and waits on. One busy socket may be all that keeps it
+    /// waiting, so every pane is asked to check its own.
+    private func controlLate() {
+        for s in streams.values { s.stream?.controlLate() }
+    }
+
+    /// What came from the computer so far, to compare with later. Over a shared connection every
+    /// byte counts. Else the messages and pongs of all its sockets do. `lastInbound` stays the
+    /// control socket's own, so the keepalive and the watchdog ask as often whatever the panes do.
+    private func arrived(shared: Bool) -> Arrived {
+        shared ? Arrived(count: transport?.heard ?? 0)
+            : Arrived(count: transport?.heardElsewhere ?? 0, pongs: transport?.pongsElsewhere ?? 0, control: lastInbound)
+    }
+
+    private struct Arrived: Equatable {
+        var count: UInt64
+        var pongs: UInt64 = 0
+        var control = Date.distantPast
     }
 
     /// The connection's one liveness watchdog. While a call waits for its answer (typed input
@@ -552,7 +583,7 @@ public final class RexControl {
     /// How long nothing has come in while a call waited: since the last frame, or since the
     /// oldest waiting call went out if that was later.
     private var quiet: Double {
-        let since = max(lastInbound, sentAt.values.min() ?? clock.now)
+        let since = max(lastInbound, sentAt.values.map(\.at).min() ?? clock.now)
         return clock.now.timeIntervalSince(since)
     }
 
@@ -571,8 +602,13 @@ public final class RexControl {
     }
 
     /// How long a data socket to this host may wait for the answer to its handshake: the
-    /// connect deadline of the path the phone is on.
-    var dataHandshakeDeadline: Double { policy.connectDeadline(expensive: pathExpensive) }
+    /// connect deadline of the path the phone is on, and longer while bytes come on a connection
+    /// it shares with other sockets.
+    var dataHandshakeWait: ProgressWait {
+        ProgressWait(seconds: policy.connectDeadline(expensive: pathExpensive), cap: policy.pongDeadlineHeard) { [weak transport] in
+            transport?.heard ?? 0
+        }
+    }
 
     private func receiveLoop(_ t: any ControlSocket, gen: Int) {
         t.receive { [weak self] result in
@@ -920,12 +956,13 @@ public final class RexControl {
     /// when the control socket dies. Nil when the address is invalid, and on the sample computer.
     public func makeTunnelSession() -> TunnelSession? {
         let made = transport?.tunnelSession(handshakeDeadline: { [weak self] in
-            self?.dataHandshakeDeadline ?? ReconnectPolicy.standard.connectDeadline
+            self?.dataHandshakeWait.seconds ?? ReconnectPolicy.standard.connectDeadline
         }, gate: { [weak self] in
             guard let self else { return false }
             return self.state == .connected && !self.holdsData
         })
         guard let session = made else { return nil }
+        session.handshakeWait = { [weak self] in self?.dataHandshakeWait }
         tunnelSessions.removeAll { $0.session == nil }
         tunnelSessions.append(WeakSession(session: session))
         return session
@@ -1049,8 +1086,8 @@ public final class RexControl {
 
     /// Back in the foreground. A connection that looks up may have died while the app was
     /// suspended, and calls on it would hang until they time out. So it is pinged: no pong within
-    /// the wake deadline, or a failed ping, counts as a drop, and the next attempt starts at once
-    /// instead of after the backoff. Not connected: `kick(.foreground)`, which the floor and the
+    /// the wake deadline (longer while its bytes come, `PongWait`), or a failed ping, counts as a
+    /// drop, and the next attempt starts at once instead of after the backoff. Not connected: `kick(.foreground)`, which the floor and the
     /// budget hold, and which leaves a dormant host alone unless it is the selected one.
     public func wake() {
         #if DEBUG
@@ -1069,7 +1106,7 @@ public final class RexControl {
         let deadline = policy.wakePongDeadline(expensive: pathExpensive)
         // The socket usually fails by itself moments after the app wakes; that drop retries at once too.
         retryAtOnceUntil = clock.now.addingTimeInterval(deadline + 0.5)
-        ping(deadline: deadline, replacing: true) { [weak self] in
+        ping(deadline: deadline, atReturn: true) { [weak self] in
             self?.retryAtOnceUntil = .distantPast
             self?.verdict()
             // Calls that were waiting before the background are watched again, from now.
@@ -1412,7 +1449,7 @@ public final class RexControl {
             return
         }
         pending[id] = answer
-        sentAt[id] = clock.now
+        sentAt[id] = (clock.now, BlockCall.answersAtLength(method, payload))
         armWatchdog()
         t.send(.string(text)) { err in
             guard let err else { return }

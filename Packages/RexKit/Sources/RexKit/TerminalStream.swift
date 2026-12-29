@@ -1078,7 +1078,7 @@ public final class TerminalStream {
         guard mayOpen, let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return nil }
         let opened = OpenedSocket(socket, at: now())
         // The handshake's one deadline starts here and covers the wait for the ticket too.
-        opened.clock = HandshakeClock(seconds: control.dataHandshakeDeadline, sleep: handshakeSleep) { [weak opened] in
+        opened.clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak opened] in
             guard let opened, !opened.closed else { return }
             opened.closed = true
             opened.socket.close()
@@ -1115,13 +1115,13 @@ public final class TerminalStream {
     }
 
     /// Sets the one deadline of `socket`'s handshake: the connect deadline of the path the
-    /// phone is on (`RexControl.dataHandshakeDeadline`). When it passes, the socket's wait is
+    /// phone is on (`RexControl.dataHandshakeWait`). When it passes, the socket's wait is
     /// ended: a RESUME is dropped with no close frame (`abort`), so the server keeps the stream
     /// and the token stays good; a HELLO is closed with status 1000, which also ends a stream
     /// the server may have opened for it. It does nothing for a stream that has moved on (`gen`).
     private func beginHandshake(_ socket: any StreamSocket, fresh: Bool, gen myGen: Int) -> HandshakeClock {
         handshakeClock?.end()
-        let clock = HandshakeClock(seconds: control.dataHandshakeDeadline, sleep: handshakeSleep) { [weak self, weak socket] in
+        let clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak self, weak socket] in
             guard let self, let socket, myGen == self.gen, !self.stopped else { return }
             if fresh { socket.close() } else { socket.abort() }
         }
