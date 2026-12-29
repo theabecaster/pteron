@@ -1194,6 +1194,31 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, ["message", "y"])
     }
 
+    /// The same with a paste held behind the message: the paste says that it never left, and the
+    /// message says last that a part of it arrived.
+    func testAMessageThatEndsAsTheFenceComesDownSaysSoAfterTheHeldPaste() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [String] = [], wanted = true
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted }, ended: { ends.append("message \($0)") })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(Array("paste".utf8), thenAlone: [], ended: { ends.append("paste \($0)") })
+        link.held = []
+        link.release()
+        await settle()
+        wanted = false
+        socket.push(FakeLink.welcome())
+        let ended = await eventually { ends.count == 2 && !s.isFenced }
+        XCTAssertTrue(ended, "\(ends)")
+        XCTAssertEqual(ends, ["paste unsent", "message partial"])
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
     /// A paste that was asked about waits behind a write as the socket drops, and Return is typed
     /// behind the fence. The screen comes back the same, but the paste was for the moment before:
     /// the Return doesn't go to the line without it.
