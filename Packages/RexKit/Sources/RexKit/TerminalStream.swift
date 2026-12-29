@@ -788,6 +788,10 @@ public final class TerminalStream {
     /// nothing; a typed path or a key's action tells the user, once per fence).
     public func noteFenceDrop() { fence.noteDropped() }
 
+    /// The sink shows a picture of a newer screen over its own while the stream catches up. Keys
+    /// held so far are dropped, and none is held or sent until the fence is down.
+    public func screenCovered() { fence.screenCovered() }
+
     public func start() {
         stopped = false
         isParked = false

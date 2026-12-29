@@ -49,7 +49,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     let stream: TerminalStream
     let term: GhosttyTerminalView
     private let zoomer = ZoomScrollView()
-    private let statusLabel = UILabel()
+    let statusLabel = UILabel()
     /// Find in this pane (TerminalHost+Find.swift). Nil until find first opens.
     var finder: PaneFind?
     let keyBar: KeyBar
@@ -439,7 +439,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// SELECTION UI: the loupe, handles, haptics, double and triple tap (Selection/, docs/selection.md).
     private var selectionUI: TerminalSelectionController!
     /// A long-press or pointer selection drag is under way: nothing else may scroll or swipe.
-    private var selecting = false { didSet { if selecting != oldValue { updateJumpButton() } } }
+    var selecting = false { didSet { if selecting != oldValue { updateJumpButton() } } }
     private var pinching = false { didSet { if pinching != oldValue { updateJumpButton() } } }
     private var pointerSelectGR: UIPanGestureRecognizer!
     private var twoTapGR: UITapGestureRecognizer!
@@ -452,7 +452,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var keyRepeat = KeyRepeater()
 
     /// A Ghostty snapshot being received.
-    private var snapshot = SnapshotBuffer()
+    var snapshot = SnapshotBuffer()
     /// Asks before a paste that could run a command. Nil: an alert. Tests put their own here.
     var confirmPaste: ((String, @escaping @MainActor (Bool) -> Void) -> Void)?
 
@@ -461,7 +461,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// after it, while the connection is made again (`ForegroundWake`). The title bar says so then.
     private var quietUntil: CFTimeInterval = 0
     /// The transient chip that is up or waiting to show, so a return can wait for it again.
-    private var transientStatus: String?
+    var transientStatus: String?
     /// Transient states (connecting, reconnecting) show only if they last this long.
     static let statusDelay: TimeInterval = 1.0
     private var statusWork: DispatchWorkItem?
@@ -470,13 +470,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private(set) var paneClosed = false
     /// A fence still up after this long says "Reconnecting…". Tests shorten it.
     var fenceStatusDelay: TimeInterval = 2.5
-    private var fenceStatusWork: DispatchWorkItem?
-    private static let reconnectingText = "Reconnecting…"
+    var fenceStatusWork: DispatchWorkItem?
+    static let reconnectingText = "Reconnecting…"
     /// The pane holds its screen while its stream catches up, until the server's size is known
     /// to be the one it shows (`streamFence`, `streamResized`).
     private var holdsForCatchUp = false
     /// The frame on show as the app left, kept at its grid until the return has caught up.
-    private var away = AwayFrame()
+    var away = AwayFrame()
+    /// The still image of a snapshot's screen (TerminalHost+EarlyPicture.swift).
+    let early = EarlyPicture()
     /// Under this hold a resize of ours was answered, and the stream said a size that does not
     /// fit: the two together mean the reflow and the program's redraw are still to come in the
     /// stream, so a size report that fits is the resize's echo and not a pane that opens at the
@@ -619,7 +621,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         for name in free {
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardMayBeFree), name: name, object: nil)
         }
-        term.keyHook = { [weak self] key in self?.handleKey(key) ?? false }
+        term.keyHook = { [weak self] key in
+            guard let self else { return false }
+            if self.handleKey(key) { return true }
+            self.unboundKeyDown(usage: key.keyCode, flags: key.modifierFlags)
+            return false
+        }
         term.keyboardFocusHook = { [weak self] focused in self?.keyboardFocusChanged(focused) }
         // Quiet, find's bar in the accessory slot, the key bar back: whatever swaps the accessory.
         term.inputAccessoryHook = { [weak self] in self?.refreshBarHidesKeyboard() }
@@ -838,8 +845,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The find bar's touches are its own too.
         if let f = finder, touch.view?.isDescendant(of: f.overlay) == true { return false }
         if g === gripPan { return noteGripTouch(at: touch.location(in: nil)) != nil }
+        // Nothing under a picture is touched through it, nor beside it on its chip.
+        if early.view != nil { return false }
         // Every touch on the pane passes the focus tap first: remember whether it is a pointer.
         if g === tapGR {
+            early.touches.add(touch)
             self.touch = (keyboardUp, term.hasActiveSelection, term.touchStopsScroll(now: CACurrentMediaTime()))
             touchIsPointer = touch.type == .indirectPointer
             // SELECTION UI: a long press may follow; wake the haptics now so its start has no lag.
@@ -1241,7 +1251,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// Ends every key repeat of this pane: the host's (bound keys) and the engine's.
-    private func stopKeyRepeats() {
+    func stopKeyRepeats() {
         keyRepeat.stop()
         term.stopKeyRepeat()
     }
@@ -1253,6 +1263,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     private func perform(_ action: AppAction, press: KeyInput.Press?) {
         used()
+        guard !readsScreen(action) || uncoverOldScreen() else { return }
         switch action {
         case .command(.find(let step)):
             // This pane's own find.
@@ -1754,6 +1765,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func setCovered(_ c: Bool, softwareKeyboard: Bool = false) {
         guard c != covered else { return }
         covered = c
+        if c { dropPicture() }
         refreshProgramFocus()
         uncoverRelayout?.cancel()
         uncoverRelayout = nil
@@ -1875,6 +1887,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     @objc private func didBackground() {
         // It left with its window.
         guard !windowAway else { return }
+        // First of all: no GPU work of a picture may follow.
+        dropPicture()
         backgroundedAt = CACurrentMediaTime()
         quietUntil = .infinity
         // Said when the app left the front; again here for a background that came without it.
@@ -1990,6 +2004,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     func applyTheme(_ t: TermTheme) {
         theme = t
+        dropPicture()
         backgroundColor = t.uiBG
         zoomer.backgroundColor = t.uiBG
         term.apply(theme: t)
@@ -2023,6 +2038,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         guard f != face || abs(s - fontSize) > 0.01 else { return }
         face = f
         fontSize = s
+        dropPicture()
         // A new font ends find's hold: the grid that fits changes anyway.
         releaseFitHold(deferrable: false)
         // The server's grid at the new cell size. The terminal keeps its modes and its content;
@@ -2041,6 +2057,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let c = max(0, points)
         guard abs(c - sheetCover) > 0.5 else { return }
         sheetCover = c
+        layoutPicture()
         positionTerm()
     }
 
@@ -2218,6 +2235,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func park() {
         guard !isParked else { return }
         isParked = true
+        dropPicture()
         runCopy.drop()
         isWarm = false
         if away.end() { endAway() }
@@ -2249,6 +2267,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func warm() {
         guard !isWarm, !isParked else { return }
         isWarm = true
+        dropPicture()
         if away.end() { endAway() }
         term.core.dropFrameEcho()
         keptBytes = term.core.memoryBytes
@@ -2334,6 +2353,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func stop() {
         isParked = false
         isWarm = false
+        dropPicture()
         if away.end() { endAway() }
         loader?.removeFromSuperview()
         loader = nil
@@ -2362,6 +2382,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         super.layoutSubviews()
         if zoomer.transform == .identity { zoomer.frame = bounds }
         placeLoader()
+        layoutPicture()
         if !statusLabel.isHidden { layoutStatus() }
         layoutFind()
         placeJumpButton()
@@ -2792,6 +2813,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Only when a snapshot could not be restored (`TerminalStream`): the screen follows as text.
     func streamReset(cols: Int, rows: Int) {
+        dropPicture()
         // RIS + clear scrollback, then match the server's grid.
         term.feed(text: "\u{1b}c\u{1b}[3J")
         serverSize = (cols, rows)
@@ -2804,25 +2826,35 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         PerfProbe.active?.snapshot(part, host: self)  // PERF
         switch part {
         case .begin:
+            dropPicture()
             snapshot.reset()
         case .bytes(let b):
             // Past the phone's limit the snapshot is refused and freed; the stream falls back
             // to `terminal.format`.
-            return snapshot.append(b)
+            if snapshot.append(b) { return true }
+            dropPicture()
+            return false
         case .ready:
-            break
+            snapshotReady()
         case .end(let complete):
             guard complete else {
+                dropPicture()
                 snapshot.reset()
                 return true
             }
+            snapshotArrived()
             // One contiguous copy, made while the parts are freed (`SnapshotBuffer.take`).
             let serial = stream.snapshotSerial
-            return term.restoreSnapshot(snapshot.take()) { [weak self] ok in
+            let taken = term.restoreSnapshot(snapshot.take()) { [weak self] ok in
                 // A pane that stopped meanwhile has no screen and no stream.
                 guard let self, self.started else { return }
-                if ok { self.screenArrived() } else { self.stream.snapshotRestoreFailed(of: serial) }
+                if ok { return self.screenArrived() }
+                // Not the picture of a newer snapshot.
+                if serial == self.stream.snapshotSerial { self.dropPicture() }
+                self.stream.snapshotRestoreFailed(of: serial)
             }
+            if !taken { dropPicture() }
+            return taken
         }
         return true
     }
@@ -2934,7 +2966,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// cursor is hollow, and the screen holds still until the catch-up can be shown as one
     /// frame. Keys typed meanwhile are held by the stream.
     func streamFence(_ up: Bool, screen: Bool) {
-        if up { fencesRaised += 1 }
+        if up { fencesRaised += 1 } else { dropPicture() }
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         holdsForCatchUp = up
@@ -2947,14 +2979,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if !up, away.caughtUp(inBackground: backgroundedAt != nil) { endAway() }
         if up {
             // A pane with nothing to show says so itself ("Connecting…").
-            guard screen else { return }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, self.statusLabel.isHidden else { return }
-                // A transient chip, so it waits out a wake's grace like any other.
-                self.showStatus(Self.reconnectingText, after: 0.001)
-            }
-            fenceStatusWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + fenceStatusDelay, execute: work)
+            if screen { scheduleFenceStatus() }
         } else {
             if transientStatus == Self.reconnectingText { hideStatus() }
             // A size that came while the stream caught up counts from here (`checkFit`), and so
@@ -2971,6 +2996,17 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
+    /// "Reconnecting…" over the screen on show, once the fence has been up for a while.
+    func scheduleFenceStatus() {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.statusLabel.isHidden else { return }
+            // A transient chip, so it waits out a wake's grace like any other.
+            self.showStatus(Self.reconnectingText, after: 0.001)
+        }
+        fenceStatusWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + fenceStatusDelay, execute: work)
+    }
+
     /// The screen follows the stream again while the fence stays up for input.
     private func endCatchUpHold() {
         holdsForCatchUp = false
@@ -2982,7 +3018,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// The kept frame goes: the screen and the view follow the terminal again, as one frame.
-    private func endAway() {
+    func endAway() {
         term.endAwayHold()
         positionTerm()
     }
@@ -3005,6 +3041,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func streamStatus(_ status: TerminalStream.Status) {
         PerfProbe.active?.status(status, host: self)  // PERF
         if case .ended = status { paneClosed = true } else { paneClosed = false }
+        if status != .live { dropPicture() }
         // A fresh start says the size again, after its snapshot: until then none is known.
         if status == .connecting { serverSizeReported = false }
         switch status {
@@ -3072,7 +3109,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: w)
     }
 
-    private func applyStatus(_ s: String) {
+    func applyStatus(_ s: String) {
         statusLabel.text = s
         let wasHidden = statusLabel.isHidden
         statusLabel.isHidden = false
@@ -3083,18 +3120,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
-    private func hideStatus() {
+    func hideStatus() {
         statusWork?.cancel()
         statusWork = nil
         transientStatus = nil
         statusLabel.isHidden = true
     }
 
-    private func layoutStatus() {
+    func layoutStatus() {
         let fit = statusLabel.sizeThatFits(CGSize(width: bounds.width - 24, height: 22))
         let w = min(fit.width + 20, bounds.width - 24)
-        // Under the loader while there is one; else the chip's place at the top.
-        let y = loader.map { $0.frame.maxY + 12 } ?? 8
+        // Under the loader while there is one to see; else the chip's place at the top.
+        let y = early.view == nil ? loader.map { $0.frame.maxY + 12 } ?? 8 : 8
         statusLabel.frame = CGRect(x: (bounds.width - w) / 2, y: y, width: w, height: 22)
         statusLabel.layer.cornerRadius = 11
         statusLabel.layer.borderWidth = 1 / max(1, traitCollection.displayScale)  // one pixel

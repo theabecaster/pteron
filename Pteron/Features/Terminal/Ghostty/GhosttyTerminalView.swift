@@ -405,13 +405,16 @@ final class GhosttyTerminalView: UIView {
         backgroundColor = t.uiBG
         metalView.backgroundColor = t.uiBG
         keyboardAppearance = t.isDark ? .dark : .light
-        core.setColors(GhosttyThemeColors(
-            foreground: Self.rgb(t.foreground), background: Self.rgb(t.background), cursor: Self.rgb(t.cursor),
-            ansi: (0..<16).map { Self.rgb(t.ansi[safe: $0] ?? t.foreground) }))
+        core.setColors(Self.colors(t))
         // A 55% wash, as TermTheme.uiSelection is.
         let s = Self.rgb(t.selectionBackground)
         renderer.setSelectionColor(GhosttyRowBuilder.pack(UInt8((s >> 16) & 0xff), UInt8((s >> 8) & 0xff), UInt8(s & 0xff), 140))
         renderer.setFindColors(Self.findColors(t))
+    }
+
+    static func colors(_ t: TermTheme) -> GhosttyThemeColors {
+        GhosttyThemeColors(foreground: rgb(t.foreground), background: rgb(t.background), cursor: rgb(t.cursor),
+                           ansi: (0..<16).map { rgb(t.ansi[safe: $0] ?? t.foreground) })
     }
 
     /// Find's tints from the theme: ANSI yellow for every match, bright yellow for the current one.

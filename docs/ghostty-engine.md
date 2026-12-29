@@ -82,6 +82,7 @@ that terminal's lock.
 | `rex.ghostty.feed` (serial queue, user-initiated) | one per `GhosttyCore` | parses bytes; resize, colors, reset, snapshot restore and history compression, in the order asked |
 | `rex.ghostty.render` (thread, user-interactive) | `GhosttyRenderThread.shared`, one per process | one `CADisplayLink` (60 to 120 Hz) and the cursor blink timer for all panes; builds and presents frames; exits with the last pane |
 | `rex.ghostty.glyphs` (thread, user-initiated) | `GhosttyGlyphWorker.shared` | rasterizes fallback glyphs and clusters with CoreText |
+| `rex.ghostty.picture` (serial queue, user-initiated) | `SnapshotPicture`, one per process | the still image of a slow snapshot's screen |
 | `rex.ghostty.find` (serial queue, user-initiated) | `GhosttyFind.queue`, one per process | find's passes for every pane: ticks, feeds, steps, closing (`GhosttyCore+Find.swift`) |
 
 Locks of one `GhosttyCore` (`GhosttyLock`, an `os_unfair_lock`):
@@ -271,9 +272,10 @@ A fresh stream (HELLO) starts with a snapshot; a resumed one (RESUME) does not.
    chunk's snapshot bytes are passed on as a view, as `GhosttySnapshotPart`s: `begin`, `bytes`…,
    `ready`, `bytes`…, `end(complete:)`, all before the first Rex message.
 2. **`TerminalHost.streamGhosttySnapshot`** joins the bytes on the main thread (`SnapshotBuffer`,
-   which refuses more than 16 MiB) and calls `restoreSnapshot` at `end(complete: true)`. It
-   ignores `ready` and decodes the whole snapshot at once; showing the screen at READY would only
-   matter for a long history over a slow link.
+   which refuses more than 16 MiB) and calls `restoreSnapshot` at `end(complete: true)`, which
+   decodes the whole snapshot at once. When the end takes more than 1 s after `ready`, the bytes
+   through READY are drawn as a still image meanwhile (`SnapshotPicture`, below;
+   [terminal.md](terminal.md), The early picture).
 3. **`GhosttyCore.restore`** runs on the feed queue, so it keeps its place among fed bytes:
    `ghostty_snapshot_decoder_new_buf`, history compression on, Kitty image storage 0, `_decode`,
    then the scrollback limits, clipboard and prompt callbacks and theme colors are set on the new
@@ -287,6 +289,13 @@ A fresh stream (HELLO) starts with a snapshot; a resumed one (RESUME) does not.
    A failed decode leaves the old terminal in place and calls
    `TerminalStream.snapshotRestoreFailed(of:)` on the main thread. Either way the stream falls back
    to `terminal.format` ([terminal.md](terminal.md), If the snapshot can't be restored).
+
+**The still image** (`SnapshotPicture`) is made on one serial queue for all panes. It decodes the
+bytes through READY (`restore(snapshot:ready:)`, `_ready` in place of `_decode`, with no hold seeded)
+into a core of its own and draws one frame with a renderer and a glyph atlas of its own, at the size
+it is shown at, then frees them. A frame over 12 million pixels is not drawn. The command buffer is
+committed under the job's lock and not after `cancel()`, which the pane calls as the app goes to the
+background: iOS ends an app that submits GPU work from there.
 
 The snapshot format (version 1) carries no compatibility promise. The decoder fails cleanly on a
 mismatch (version, CRC, record order), which is what the fallback is for. Re-pin when Rex updates

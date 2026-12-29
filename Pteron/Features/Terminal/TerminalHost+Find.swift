@@ -168,7 +168,7 @@ extension TerminalHost: FindBarOwner {
             if let place = findFieldHoldingKeyboard {
                 // ⌘F while the field edits selects its text, from any route.
                 selectAll(field(place))
-            } else {
+            } else if uncoverOldScreen() {
                 openFind(text: nil, focus: true)
             }
         case .next, .previous:
@@ -182,6 +182,7 @@ extension TerminalHost: FindBarOwner {
     /// (`coverChanged(covered: false)`), instead of the terminal's usual reclaim.
     func findFromMenu() {
         onFocus?()
+        guard uncoverOldScreen() else { return }
         if tintAdjustmentMode == .dimmed || resignedUnderCover {
             let f = makeFinder()
             f.pendingFocus = true
