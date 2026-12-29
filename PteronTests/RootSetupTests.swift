@@ -273,6 +273,32 @@ struct RootSetupTests {
         setup.close()
     }
 
+    /// Nothing but Face ID or Touch ID can approve, so the person hears of it before anything is run at the computer.
+    @Test func aPhoneWithoutFaceIDIsNotPaired() async throws {
+        for (biometry, words) in [(LockMethod.passcode(), "Set up Face ID on this \(DeviceWord.current) first."), (.none, "Set up Face ID on this \(DeviceWord.current) first."),
+                                  (.passcode(refused: "Face ID"), "Face ID is off for Pteron. Turn it on in iOS Settings first.")] {
+            let w = RootWorld()
+            w.biometry = biometry
+            let setup = w.setup()
+            #expect(setup.first == words)
+            setup.start()
+            await w.quiet()
+            #expect(setup.phase == .about(problem: nil) && w.computer.heard.isEmpty && w.keys.made == 0)
+            // Back from iOS Settings.
+            w.biometry = .faceID
+            setup.looked()
+            #expect(setup.first == nil)
+            // Gone again while the page was up.
+            w.biometry = biometry
+            setup.start()
+            #expect(setup.first == words && setup.phase == .about(problem: nil))
+            w.biometry = .touchID
+            setup.start()
+            #expect(setup.phase == .waiting)
+            setup.close()
+        }
+    }
+
     @Test func forgetDeletesTheKeys() async throws {
         let folder = URL.temporaryDirectory.appending(path: "root-\(UUID().uuidString)"), file = folder.appending(path: "pairings.json")
         defer { try? FileManager.default.removeItem(at: folder) }

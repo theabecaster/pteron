@@ -461,7 +461,7 @@ import UIKit
 
     private func labels(_ step: String) async throws -> (labels: [String], codes: [String]) {
         let setup = RootSetup(id: UUID(), computer: "Studio", arch: .x86, hashes: [.x86: RootDemo.hash], center: RootWorld().center,
-                              method: { "Face ID" }, isInFront: { false })
+                              method: { "Face ID" }, biometry: { .faceID }, isInFront: { false })
         setup.simulate(try #require(RootDemo.steps[step]))
         let window = Hosted.window(RootSetupSheet(setup: setup, theme: try prefs().theme), size: CGSize(width: 402, height: 2400))
         defer { window.isHidden = true }
@@ -556,7 +556,7 @@ import UIKit
             let view: AnyView
             if let step = RootDemo.steps[state] {
                 let setup = RootSetup(id: UUID(), computer: "Studio", arch: .x86, hashes: [.x86: RootDemo.hash], center: RootWorld().center,
-                                      method: { "Face ID" }, isOff: { state == "setup-off" }, isInFront: { false })
+                                      method: { "Face ID" }, biometry: { state == "setup-noface" ? .passcode() : .faceID }, isOff: { state == "setup-off" }, isInFront: { false })
                 setup.simulate(step)
                 view = AnyView(RootSetupSheet(setup: setup, theme: prefs.theme))
             } else {

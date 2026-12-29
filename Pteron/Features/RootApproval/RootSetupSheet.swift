@@ -32,6 +32,7 @@ struct RootSetupSheet: View {
         // The computer may be paired by then: only a tap leaves these steps.
         .interactiveDismissDisabled(isDeciding)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in setup.left() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in setup.looked() }
         .onAppear { setup.opened() }
         .onDisappear { setup.close() }
         .onChange(of: setup.phase) { UIAccessibility.post(notification: .screenChanged, argument: nil) }
@@ -71,16 +72,12 @@ struct RootSetupSheet: View {
         case .about(let problem, let another):
             title(RootSetupCopy.title)
             ForEach(RootSetupCopy.about(computer, setup.methodName), id: \.self) { text($0) }
-            if setup.notificationsAreOff {
-                warning(RootSetupCopy.off(computer))
-            } else {
-                if let problem { warning(problem) }
-                if another {
-                    text(RootSetupCopy.another(computer))
-                    line(nil, RootProgram.remove)
-                }
-                strong("Continue", setup.start)
+            if let words = setup.first ?? problem { warning(words) }
+            if another {
+                text(RootSetupCopy.another(computer))
+                line(nil, RootProgram.remove)
             }
+            if setup.first == nil { strong("Continue", setup.start) }
         case .waiting:
             title(RootSetupCopy.runTitle(computer))
             text(RootSetupCopy.plainTerminal)
@@ -119,8 +116,8 @@ struct RootSetupSheet: View {
             if let problem { warning(problem) }
             text(RootSetupCopy.tellAgents)
             line(nil, RootSetupCopy.instructions)
-            if setup.notificationsAreOff {
-                warning(RootSetupCopy.off(computer))
+            if let first = setup.first {
+                warning(first)
             } else if setup.lines != nil {
                 Button(action: setup.start) { RootWide(title: "Pair Again") }.buttonStyle(.bordered).padding(.top, 8)
             }

@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import Observation
 
 /// The kinds of computer there is a root program for, in Beacon's words.
@@ -69,6 +70,11 @@ enum RootSetupCopy {
          "\(computer) may ask for your password during setup."]
     }
 
+    /// Nothing else can approve a command. `refused`: Face ID or Touch ID is there, and turned off for the app.
+    static func noBiometry(_ method: String, refused: Bool) -> String {
+        refused ? "\(method) is off for \(Brand.appName). Turn it on in iOS Settings first."
+            : "Set up \(method) on this \(DeviceWord.current) first."
+    }
     /// A command could then never be shown here.
     static func off(_ computer: String) -> String { "Notifications from \(computer) are off on this \(DeviceWord.current). Turn them on first." }
     static func runTitle(_ computer: String) -> String { "Run These on \(computer)" }
@@ -125,6 +131,9 @@ final class RootSetup {
     @ObservationIgnored private let method: @MainActor () -> String
     @ObservationIgnored private let isInFront: @MainActor () async -> Bool
     @ObservationIgnored private let isOff: @MainActor () -> Bool
+    @ObservationIgnored private let biometry: @MainActor () -> LockMethod
+    /// Why this phone can't approve anything, as of the last look (`looked`).
+    private var noBiometry: String?
     @ObservationIgnored private var attempt: Attempt?
     @ObservationIgnored private var attempts = 0
     @ObservationIgnored private var proof: (any RootProof)?
@@ -137,7 +146,7 @@ final class RootSetup {
     static let again = Duration.seconds(2)
 
     init(id: UUID, computer: String, arch: RootArch?, hashes: [RootArch: String] = RootProgram.hashes, center: RootCenter,
-         method: @escaping @MainActor () -> String = { LockMethod.biometryName() }, isOff: @escaping @MainActor () -> Bool = { false },
+         method: @escaping @MainActor () -> String = { LockMethod.biometryName() }, biometry: @escaping @MainActor () -> LockMethod = { .read() }, isOff: @escaping @MainActor () -> Bool = { false },
          isInFront: @escaping @MainActor () async -> Bool) {
         self.id = id
         self.computer = computer
@@ -146,13 +155,26 @@ final class RootSetup {
         self.method = method
         self.isInFront = isInFront
         self.isOff = isOff
+        self.biometry = biometry
         lines = arch.flatMap { arch in hashes[arch].map { (RootProgram.download(arch), RootProgram.install(arch, hash: $0)) } }
         phase = center.pairings[id] == nil ? .about(problem: nil) : .paired(problem: nil)
+        looked()
     }
 
     var methodName: String { method() }
     /// The computer's notifications are turned off on this phone, so it would never be asked.
     var notificationsAreOff: Bool { isOff() }
+    /// What the person has to do on this phone before anything is run at the computer. No Continue until then.
+    var first: String? { isOff() ? RootSetupCopy.off(computer) : noBiometry }
+
+    /// Read when the setup is made, on each return and at each start: it may have changed in iOS Settings.
+    func looked() {
+        noBiometry = switch biometry() {
+        case .faceID, .touchID, .opticID: nil
+        case .passcode(let refused): RootSetupCopy.noBiometry(refused ?? method(), refused: refused != nil)
+        case .none: RootSetupCopy.noBiometry(method(), refused: false)
+        }
+    }
 
     /// Buttons that appear by themselves take a touch only after a moment.
     func moved() { still = center.now() }
@@ -169,7 +191,8 @@ final class RootSetup {
 
     /// Continue, and Pair Again: one tap, one attempt.
     func start() {
-        guard lines != nil, !isOff() else { return }
+        looked()
+        guard lines != nil, first == nil else { return }
         switch phase {
         case .about, .paired, .refused: break
         default: return

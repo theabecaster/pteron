@@ -22,7 +22,7 @@ struct RootAtLaunch: ViewModifier {
                 if let phase = RootDemo.steps[state] {
                     let made = RootSetup(id: UUID(), computer: "Studio", arch: .x86, hashes: [.x86: RootDemo.hash],
                                          center: RootCenter(pairings: RootPairings(file: nil), keys: .device) { _, _, _ in .unsent },
-                                         isOff: { state == "setup-off" }, isInFront: { false })
+                                         biometry: { state == "setup-noface" ? .passcode() : .faceID }, isOff: { state == "setup-off" }, isInFront: { false })
                     made.simulate(phase)
                     setup = made
                 } else {
@@ -41,7 +41,7 @@ enum RootDemo {
     nonisolated static let hash = String(repeating: "0123456789abcdef", count: 4)
 
     nonisolated static let steps: [String: RootSetup.Phase] = [
-        "setup-about": .about(problem: nil), "setup-off": .about(problem: nil), "setup-problem": .about(problem: RootSetupCopy.broke, another: true), "setup-lines": .waiting,
+        "setup-about": .about(problem: nil), "setup-off": .about(problem: nil), "setup-noface": .about(problem: nil), "setup-problem": .about(problem: RootSetupCopy.broke, another: true), "setup-lines": .waiting,
         "setup-confirm": .confirming(isAsking: false, problem: nil), "setup-digits": .digits("4821 7730"), "setup-question": .question("4821 7730"),
         "setup-no": .refused, "setup-paired": .paired(problem: nil),
     ]

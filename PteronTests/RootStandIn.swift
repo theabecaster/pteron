@@ -186,6 +186,7 @@ final class RootWorld {
     var inFront = true
     /// The computer's notifications are off on this phone.
     var isOff = false
+    var biometry = LockMethod.faceID
     /// Runs while iOS's panel is on its way out.
     var whileReturning: (() -> Void)?
     /// What is said once the sheet is gone.
@@ -237,6 +238,6 @@ final class RootWorld {
 
     func setup() -> RootSetup {
         RootSetup(id: id, computer: "Studio", arch: .x86, hashes: [.x86: String(repeating: "ab", count: 32)], center: center,
-                  method: { "Face ID" }, isOff: { self.isOff }, isInFront: { self.inFront })
+                  method: { "Face ID" }, biometry: { self.biometry }, isOff: { self.isOff }, isInFront: { self.inFront })
     }
 }
