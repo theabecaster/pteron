@@ -39,6 +39,11 @@ final class WeakTransport: RexTransport {
     /// lives, and nothing of `heard`.
     fileprivate(set) var dataMessages: UInt64 = 0
     fileprivate(set) var dataPongs: UInt64 = 0
+    /// Those of the pongs that came soon after their ping (`ReconnectPolicy.freshPong`).
+    fileprivate(set) var freshPongs: UInt64 = 0
+
+    var heardElsewhere: UInt64 { dataMessages + dataPongs }
+    var pongsElsewhere: UInt64 { freshPongs }
 
     func controlSocket() -> any ControlSocket {
         // A new attempt has a new SSH connection, and ends the one before.
@@ -212,7 +217,10 @@ final class WeakSocket: StreamSocket {
         if shares, case .pong(let n) = item { return pong(n) }
         if !shares, !isControl {
             if case .message = item { transport.dataMessages += 1 }
-            if case .pong = item { transport.dataPongs += 1 }
+            if case .pong(let n) = item {
+                transport.dataPongs += 1
+                if link.time - pings[n].sent <= ReconnectPolicy.freshPong { transport.freshPongs += 1 }
+            }
         }
         inbox.append(item)
         hand()
