@@ -485,6 +485,31 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
   from the app, so re-sign before then: Beacon logs a line at each check when fewer than 30 days
   are left.
 
+## The root program (Linux)
+
+Not released yet. Publishing it needs the owner's yes, and so does each install on a computer.
+
+```sh
+gh workflow run root.yml --ref <branch>   # as root on disposable machines, about 15 minutes
+Root/package.sh                           # both programs into Root/dist; publishes nothing
+```
+
+- `Root/package.sh` builds nothing: it takes the files that the newest `root.yml` run of the checked-out
+  commit built and that all its tests started, and compares them with the SHA-256 that GitHub has. It
+  refuses if that run isn't green, if a run of the commit failed after it, and if `Root/` has changes
+  that aren't committed. GitHub keeps the files for 90 days; after that, start a new run.
+- `Root/dist` then holds the static programs for x86_64 and aarch64, `build.txt` with the commit, the run
+  and both SHA-256, and for each program the line that installs it (`Root/setup.txt` with the SHA-256
+  filled in). The app carries those two lines word for word.
+- The version is the one in `Root/Cargo.toml` and `Root/Cargo.lock`. It goes into every request, and the app
+  shows no request of a version below the oldest it takes (`RootVersion.oldest`, 1.0.0).
+- `licences.txt` has the notices of the crates, Rust's standard library and musl. Each program carries
+  it and prints it (`pteron-root --licences`). After a change of the crates or of the Rust that builds it
+  (`RUSTUP_TOOLCHAIN` in `root.yml`), that workflow fails until `Root/licences.py` has written it anew
+  with the same Rust.
+- There is no update key: a new version is installed with the same line and a new SHA-256, and the pairing
+  stays.
+
 ## Push gateway
 
 ```sh
