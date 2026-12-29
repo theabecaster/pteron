@@ -124,6 +124,30 @@ final class GlideLoaderTests: XCTestCase {
         host.removeFromSuperview()
     }
 
+    func testASnapshotThatDoesNotDecodeKeepsTheLoaderUntilTheTextScreen() throws {
+        let host = makeHost()
+        show(host)
+        let source = GhosttyCore(cols: 80, rows: 24)
+        source.feed(Array("a screen".utf8))
+        source.sync()
+        var bytes = try XCTUnwrap(source.encodeSnapshot())
+        // Past the envelope and the first record's header: its checksum no longer fits.
+        bytes[20] ^= 0xff
+        _ = host.streamGhosttySnapshot(.begin)
+        bytes.withUnsafeBufferPointer { _ = host.streamGhosttySnapshot(.bytes($0)) }
+        XCTAssertTrue(host.streamGhosttySnapshot(.end(complete: true)), "taken: only the decoder finds the damage")
+        // The hold ends, so only the missing screen keeps the loader.
+        host.streamFence(false, screen: false)
+        XCTAssertTrue(eventuallyOnRunLoop { host.stream.ghosttySnapshotFailed })
+        pause(0.1)
+        XCTAssertFalse(host.hasScreen)
+        XCTAssertNotNil(host.loader, "the pane is still blank")
+        host.streamSnapshot("hello")
+        XCTAssertTrue(eventuallyOnRunLoop { host.loader == nil })
+        XCTAssertTrue(host.hasScreen)
+        host.removeFromSuperview()
+    }
+
     func testAScreenStillHeldForItsResizeKeepsTheLoaderUntilTheHoldEnds() {
         let host = makeHost(sizing: .fit)
         show(host)

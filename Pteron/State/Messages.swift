@@ -123,6 +123,15 @@ enum Messages {
 
     /// The computer answered with an error.
     static func refused(_ name: String) -> String { "\(capitalized(name)) refused it." }
+    /// The answer to a close question that is no longer true (`CloseQuestion`): "The tab changed."
+    /// `begun`: some had closed by then.
+    static func closeChanged(_ noun: String, begun: Bool = false) -> String {
+        "The \(noun) changed. \(begun ? "The rest were left open." : "Nothing was closed.")"
+    }
+    /// The same before the computer was read on this connection: "close the tab".
+    static func closeUnread(_ what: String, computer name: String) -> String {
+        "Couldn't \(what). \(capitalized(name)) is still reconnecting. Try again in a moment."
+    }
     /// What it acted on is no longer there.
     static let gone = "It's gone."
 

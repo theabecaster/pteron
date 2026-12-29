@@ -13,8 +13,8 @@ import Foundation
 /// the wait for the stream.
 ///
 /// **Down**, when all of these hold:
-/// 1. the stream has arrived (`arrived`): the WELCOME of a resume, the end of a fresh stream's
-///    snapshot, or the pong of a wake;
+/// 1. the stream has arrived (`arrived`): the WELCOME of a resume with no snapshot or screen
+///    read outstanding, the end of a fresh stream's snapshot, or the pong of a wake;
 /// 2. no fit claim is on its way (`claimPending`);
 /// 3. no byte and no message came for `quiet` (40 ms), or for `resizeQuiet` (60 ms) once our own
 ///    resize came back in the stream, while the program redraws for its new size. When that
@@ -165,8 +165,8 @@ final class CatchUpFence {
         onChange?(true)
     }
 
-    /// The stream has delivered its WELCOME (a resume), its snapshot (a fresh stream) or its
-    /// pong (a wake): what comes now is what the program writes now.
+    /// The stream has delivered its WELCOME (a resume with nothing outstanding), its snapshot (a
+    /// fresh stream) or its pong (a wake): what comes now is what the program writes now.
     func arrived() {
         guard isUp, !hasArrived else { return }
         hasArrived = true
@@ -363,15 +363,18 @@ final class CatchUpFence {
         Task { [weak self] in
             await sleep(cap)
             guard let self, self.epoch == mine, self.isUp, self.ready, self.capSerial == serial else { return }
-            self.lowerWhenDrained(epoch: mine, activity: nil)
+            self.lowerWhenDrained(epoch: mine, cap: serial)
         }
     }
 
     /// Comes down once the sink has parsed what it was given. With `activity`, only if nothing
-    /// came meanwhile (then the quiet wait starts over); without, whatever came (the cap).
-    private func lowerWhenDrained(epoch mine: Int, activity seen: Int?) {
+    /// came meanwhile (then the quiet wait starts over). With `cap`, whatever came, unless a
+    /// newer cap was armed: the stream started again and arrived anew, so what the sink has
+    /// parsed is the stream before.
+    private func lowerWhenDrained(epoch mine: Int, activity seen: Int? = nil, cap: Int? = nil) {
         let finish: @MainActor () -> Void = { [weak self] in
             guard let self, self.epoch == mine, self.isUp, self.ready else { return }
+            if let cap, self.capSerial != cap { return }
             if let seen, self.activity != seen {
                 self.armQuiet()
                 return

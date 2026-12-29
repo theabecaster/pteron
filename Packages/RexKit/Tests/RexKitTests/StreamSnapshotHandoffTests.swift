@@ -128,7 +128,7 @@ final class StreamSnapshotHandoffTests: XCTestCase {
             feed(on, fx.bytes, chunk: 512)
 
             let offSink = Sink(), off = makeStream(offSink)
-            off.snapshotRestoreFailed()
+            off.snapshotRestoreFailed(of: off.snapshotSerial)
             XCTAssertTrue(off.ghosttySnapshotFailed)
             off.beginStream(nonce: fx.nonce, collectSnapshot: false)
             feed(off, fx.bytes, chunk: 512)
@@ -189,9 +189,9 @@ final class StreamSnapshotHandoffTests: XCTestCase {
         stream.beginStream(nonce: fx.nonce, collectSnapshot: true)
         feed(stream, fx.bytes, chunk: 300)
         XCTAssertFalse(stream.ghosttySnapshotFailed)
-        stream.snapshotRestoreFailed()
+        stream.snapshotRestoreFailed(of: stream.snapshotSerial)
         XCTAssertTrue(stream.ghosttySnapshotFailed)
-        stream.snapshotRestoreFailed()  // harmless twice
+        stream.snapshotRestoreFailed(of: stream.snapshotSerial)  // harmless twice
         XCTAssertTrue(stream.ghosttySnapshotFailed)
     }
 
@@ -205,7 +205,7 @@ final class StreamSnapshotHandoffTests: XCTestCase {
         stream.beginStream(nonce: fx.nonce, collectSnapshot: true)
         feed(stream, Array(fx.bytes[0..<half]), chunk: 300)
         let before = sink.calls
-        stream.snapshotRestoreFailed()
+        stream.snapshotRestoreFailed(of: stream.snapshotSerial)
         feed(stream, Array(fx.bytes[half...]), chunk: 300)
         XCTAssertTrue(stream.ghosttySnapshotFailed)
         XCTAssertEqual(sink.calls.filter(\.isGhostty), before)
@@ -213,7 +213,7 @@ final class StreamSnapshotHandoffTests: XCTestCase {
 
         let sink2 = Sink(), stream2 = makeStream(sink2)
         sink2.answer = { [unowned stream2] part in
-            if part == .snapshotReady { stream2.snapshotRestoreFailed() }
+            if part == .snapshotReady { stream2.snapshotRestoreFailed(of: stream2.snapshotSerial) }
             return true
         }
         stream2.beginStream(nonce: fx.nonce, collectSnapshot: true)
@@ -258,7 +258,7 @@ final class StreamSnapshotHandoffTests: XCTestCase {
         let sink2 = Sink(), stream2 = makeStream(sink2)
         stream2.beginStream(nonce: fx.nonce, collectSnapshot: true)
         feed(stream2, Array(bad[0..<9000]), chunk: 300)
-        stream2.snapshotRestoreFailed()
+        stream2.snapshotRestoreFailed(of: stream2.snapshotSerial)
         let partsBefore = sink2.ghostty
         feed(stream2, Array(bad[9000...]), chunk: 300)
         XCTAssertEqual(sink2.ghostty, partsBefore)
@@ -269,7 +269,7 @@ final class StreamSnapshotHandoffTests: XCTestCase {
         // And from inside a part's call.
         let sink3 = Sink(), stream3 = makeStream(sink3)
         sink3.answer = { [unowned stream3] part in
-            if part == .snapshotReady { stream3.snapshotRestoreFailed() }
+            if part == .snapshotReady { stream3.snapshotRestoreFailed(of: stream3.snapshotSerial) }
             return true
         }
         stream3.beginStream(nonce: fx.nonce, collectSnapshot: true)

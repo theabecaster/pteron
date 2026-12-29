@@ -208,7 +208,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
     }
 
     func testAHolderThatSaysItsSnapshotFailedGivesTheTurnBack() async {
-        await holderThen("restore failed") { $0.snapshotRestoreFailed() }
+        await holderThen("restore failed") { $0.snapshotRestoreFailed(of: $0.snapshotSerial) }
     }
 
     func testAHolderWhoseStartIsRefusedGivesTheTurnBack() async {
