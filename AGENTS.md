@@ -121,7 +121,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   and a first message, started in a new tab; docs/new-task.md), Agents (an agent's last answer as text, read by
   its computer's Beacon, and the permission for it; `State/LastAnswer`, `State/AnswerText`,
   `State/AgentAccess`; docs/last-answer.md; and answering what it asks, `State/AgentChoice`, `State/ChoiceLook`,
-  `State/ChoiceAnswers`; docs/agent-choices.md).
+  `State/ChoiceAnswers`; docs/agent-choices.md), RootApproval (approving a root
+  command of a Linux computer with Face ID, and its setup; `State/Root*.swift`; docs/root-commands.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch
   transition.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
@@ -318,6 +319,7 @@ is for users. Read the one for the area you touch:
   they go to.
 - [docs/last-answer.md](docs/last-answer.md): an agent's last answer: when it is offered, the permission, how a wrong
   or late one is kept out.
+- [docs/root-commands.md](docs/root-commands.md): approving a root command with Face ID: the sheet, the keys, the pairing.
 - [docs/agent-choices.md](docs/agent-choices.md): answering an agent's permission or question from the sheet and the
   notification: the permission, what is refused, and how an answer goes once.
 - [docs/duo-layout.md](docs/duo-layout.md): sidebar, postures and the Duo's vertical bar.

@@ -254,6 +254,8 @@ final class HelperStandIn: HelperChannel {
         var answerKey: Curve25519.Signing.PublicKey?
         /// The next `revoke_agents` can't be saved.
         var revokeFails = false
+        /// How it answers the messages for its computer's root program. Nil: it doesn't know them.
+        var root: (@MainActor (_ action: String, JSONObject) async -> Result<JSONObject, HelperFailure>)?
         /// Every `allow_agents` and `last_answer`, as it was asked.
         var allowsAsked: [JSONObject] = []
         var answersAsked: [JSONObject] = []
@@ -474,6 +476,11 @@ final class HelperStandIn: HelperChannel {
             guard let at = c.requests.firstIndex(where: { $0.str("id") == args.str("id") }) else { return .success(["result": "ended"]) }
             c.requests.remove(at: at)
             return .success(["result": "sent"])
+        case "root_ask", "root_answer", "root_pair":
+            c.calls.append(action)
+            guard let root = c.root else { return refuse("not_supported") }
+            guard c.secret != nil else { return refuse("not_registered") }
+            return await root(action, args)
         case "last_answer":
             c.calls.append(action)
             c.answersAsked.append(args)

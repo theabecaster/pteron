@@ -10,7 +10,8 @@ import UserNotifications
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The helper's push categories without actions (docs/notifications.md): a tap opens the
     /// pane. A question from a Beacon that names no wait is one of them.
-    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept, PushAction.pick, PushAction.question]
+    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept, PushAction.pick, PushAction.question,
+                             RootRoute.category]
 
     /// Every category the app registers: the ones above, a finish that names its report, with Reply,
     /// a question that names its wait, with Enter and Interrupt in the watch's words, and a request that
@@ -44,6 +45,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private weak var model: AppModel?
     private var notifications: NotificationDelegate?
     private var pendingRoute: (route: PushRoute, scene: String?)?
+    private var pendingRoot: (route: RootRoute, scene: String?)?
     private let actions = NotificationActions()
     /// Whether the registered category has Allow Once. Nil: none is registered yet.
     private var offersAllow: Bool?
@@ -120,12 +122,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let n = NotificationDelegate(onOpen: { [weak self] route, scene in
             Task { @MainActor in self?.open(route, scene: scene?.session.persistentIdentifier) }
+        }, onRoot: { [weak self] route, scene in
+            Task { @MainActor in self?.open(route, scene: scene?.session.persistentIdentifier) }
         }, onAction: { [weak self] response, done in
             Task { @MainActor in
                 guard let self else { return done() }
                 await self.actions.handle(response) { done() }
             }
-        })
+        }, shows: { [weak self] test, local in self?.shows(test: test, local: local) ?? [] })
         notifications = n
         let center = UNUserNotificationCenter.current()
         center.delegate = n
@@ -143,6 +147,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             (model ?? Self.launchModel)?.windowList.requested(ticket, by: connectingSceneSession.persistentIdentifier)
         }
         return UISceneConfiguration(name: connectingSceneSession.configuration.name, sessionRole: connectingSceneSession.role)
+    }
+
+    /// What the app shows of a notification that arrives while it is in front.
+    func shows(test: Bool, local: Bool) -> UNNotificationPresentationOptions {
+        PushPresentation.options(test: test, local: local, settingUp: model?.root.isSettingUp == true)
     }
 
     /// Puts ⌘, in the place of the system's Settings item (`AppShortcuts.settingsItem`). The rest of
@@ -181,12 +190,21 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             pendingRoute = nil
             open(r.route, scene: r.scene)
         }
+        if let r = pendingRoot {
+            pendingRoot = nil
+            open(r.route, scene: r.scene)
+        }
         model.releaseLinks()
     }
 
     /// `scene`: the one the system brought to the front for the tap.
     private func open(_ route: PushRoute, scene: String?) {
         guard let model else { pendingRoute = (route, scene); return }
+        Task { await model.open(route, scene: scene) }
+    }
+
+    private func open(_ route: RootRoute, scene: String?) {
+        guard let model else { return pendingRoot = (route, scene) }
         Task { await model.open(route, scene: scene) }
     }
 
@@ -206,8 +224,11 @@ enum PushPresentation {
     /// itself, which is only ever the one that takes the place of a question whose action
     /// typed nothing, or tells of a reply that wasn't sent (`NotificationActions`), goes into the
     /// list without a banner or a sound, or it would be lost.
-    static func options(test: Bool, local: Bool) -> UNNotificationPresentationOptions {
-        if test { return [.banner, .list, .sound] }
+    ///
+    /// While a computer is being paired for root commands no push shows, not even the test: a Beacon can put
+    /// digits of its own into one, and the person is about to type digits.
+    static func options(test: Bool, local: Bool, settingUp: Bool = false) -> UNNotificationPresentationOptions {
+        if test, !settingUp { return [.banner, .list, .sound] }
         return local ? [.list] : []
     }
 }
@@ -232,19 +253,28 @@ struct ResponseHandled: @unchecked Sendable {
 /// any queue.
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Sendable {
     private let onOpen: @Sendable (PushRoute, UIScene?) -> Void
+    private let onRoot: @Sendable (RootRoute, UIScene?) -> Void
     private let onAction: @Sendable (PushActionResponse, ResponseHandled) -> Void
+    private let shows: @MainActor @Sendable (_ test: Bool, _ local: Bool) -> UNNotificationPresentationOptions
 
     init(onOpen: @escaping @Sendable (PushRoute, UIScene?) -> Void,
-         onAction: @escaping @Sendable (PushActionResponse, ResponseHandled) -> Void) {
+         onRoot: @escaping @Sendable (RootRoute, UIScene?) -> Void,
+         onAction: @escaping @Sendable (PushActionResponse, ResponseHandled) -> Void,
+         shows: @escaping @MainActor @Sendable (_ test: Bool, _ local: Bool) -> UNNotificationPresentationOptions) {
         self.onOpen = onOpen
+        self.onRoot = onRoot
         self.onAction = onAction
+        self.shows = shows
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let test = PushTest.isTest(threadID: notification.request.content.threadIdentifier)
         let local = !(notification.request.trigger is UNPushNotificationTrigger)
-        completionHandler(PushPresentation.options(test: test, local: local))
+        if let route = RootRoute(notification.request.content, isTapped: false) { onRoot(route, nil) }
+        // iOS lets it be called later and from any thread, and it is called once.
+        nonisolated(unsafe) let show = completionHandler
+        Task { @MainActor [shows] in show(shows(test, local)) }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
@@ -256,6 +286,9 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
             return
         }
         if PushAction.opens(response.actionIdentifier),
+           let route = RootRoute(response.notification.request.content, isTapped: true) {
+            onRoot(route, response.targetScene)
+        } else if PushAction.opens(response.actionIdentifier),
            var route = PushRoute(userInfo: response.notification.request.content.userInfo) {
             route.compose = response.notification.request.content.categoryIdentifier == PushAction.replyKept
             onOpen(route, response.targetScene)

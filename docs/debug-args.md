@@ -327,6 +327,10 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   with nothing asked of any computer: `short`, `danger`, `edit`, `everywhere`, `always`, `long`, `question`, `partly`, `ask`
   (the permission; Allow works), `note` (Allow is followed by what couldn't be changed), `unread`, `pane`, and
   `unsent`, `ended` and `unsure`, which come after a button. For example `-sample web-app/filters -choiceDemo danger`.
+- `-rootDemo <state>`: opens a made-up root command in its sheet, with nothing asked of any computer and nothing signed:
+  `install`, `restart`, `names`, `long`, `unexplained`; how it ends: `sent`, `running`, `notrun`, `unsure`, `denied`, `nothing`,
+  `unreached`, `notours`, `unread`, `tooold`, `changed`, `unavailable`; or a step of the setup: `setup-about`, `setup-off`, `setup-problem`, `setup-lines`,
+  `setup-confirm`, `setup-digits`, `setup-question`, `setup-no`, `setup-paired`. For example `-sample web-app/filters -rootDemo install`.
 - `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the
   Beacon's place, and the steps run in the active pane (`Features/Changes/ChangesDemo.swift` lists
   them): `-sample web-app/filters -changesDemo 'open;file:2;select:5-6;write:Why both?;done'`.

@@ -12,6 +12,7 @@ extension AppModel {
                 for w in self.windows {
                     w.answers.locked()
                     w.choices.locked()
+                    w.root.locked()
                 }
             }
         }
