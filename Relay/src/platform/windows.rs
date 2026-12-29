@@ -326,6 +326,23 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// A new file for another program's folder, which gives it its rights.
+pub fn create_beside(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// Puts the file `from` in the place of `to`, which has to be there, in one step. It keeps who may
+/// open `to` (`ReplaceFileW`).
+pub fn swap_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let (from_w, to_w) = (wide(from.as_os_str()), wide(to.as_os_str()));
+    // Safe: both names end in NUL and outlive the call; the other pointers may be null.
+    if unsafe { ReplaceFileW(to_w.as_ptr(), from_w.as_ptr(), null_mut(), 0, null_mut(), null_mut()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// A file's readers come from its folder on Windows: there is nothing to change.
 #[cfg(test)]
 pub fn make_readable(_file: &File) -> std::io::Result<()> {
@@ -836,6 +853,71 @@ pub async fn connect_pipe(name: &str) -> std::io::Result<LocalStream> {
         None => Ok(client),
         Some(why) => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why)),
     }
+}
+
+/// Whether the program at the other end runs as this user: `connect_pipe` made sure.
+pub fn is_own(_stream: &LocalStream) -> bool {
+    true
+}
+
+/// Where this user's own programs reach the running Beacon: a named pipe that only this user may
+/// open, named after the state folder.
+pub struct Door {
+    name: String,
+    /// The instance the next program connects to: there is always one.
+    next: Visitor,
+}
+
+/// What a program that came through the door is spoken to on.
+pub type Visitor = tokio::net::windows::named_pipe::NamedPipeServer;
+
+impl Door {
+    pub fn open(state_dir: &Path) -> std::io::Result<Door> {
+        let name = door_name(state_dir);
+        Ok(Door { next: door_instance(&name, true)?, name })
+    }
+
+    /// The next program that comes, with its process id as the system gives it.
+    pub async fn next(&mut self) -> std::io::Result<(Visitor, u32)> {
+        use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+        loop {
+            self.next.connect().await?;
+            let came = std::mem::replace(&mut self.next, door_instance(&self.name, false)?);
+            let mut pid = 0u32;
+            // Safe: the pipe handle is open and `pid` is ours to write.
+            if unsafe { GetNamedPipeClientProcessId(came.as_raw_handle(), &mut pid) } != 0 {
+                return Ok((came, pid));
+            }
+        }
+    }
+}
+
+fn door_name(state_dir: &Path) -> String {
+    let folder = state_dir.canonicalize().unwrap_or_else(|_| state_dir.to_path_buf());
+    format!("rex-duo-helper-agents-{}", &crate::util::sha256_hex(folder.to_string_lossy().to_lowercase().as_bytes())[..32])
+}
+
+/// `first`: no other program may have made a pipe of that name.
+fn door_instance(name: &str, first: bool) -> std::io::Result<Visitor> {
+    let sd = private_descriptor(false)?;
+    let mut attributes = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: 0 };
+    let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
+    options.first_pipe_instance(first).reject_remote_clients(true);
+    // Safe: the attributes and the descriptor outlive the call.
+    unsafe { options.create_with_security_attributes_raw(format!(r"\\.\pipe\{name}"), (&mut attributes as *mut SECURITY_ATTRIBUTES).cast()) }
+}
+
+/// Comes to the door of the Beacon with that state folder.
+pub async fn knock(state_dir: &Path) -> std::io::Result<LocalStream> {
+    connect_pipe(&door_name(state_dir)).await
+}
+
+/// The process that started this one, with when it did, while it runs. Windows goes on naming it once
+/// it ended, and may give its id to another.
+pub fn parent() -> Option<(u32, String)> {
+    static STARTED_BY: OnceLock<Option<u32>> = OnceLock::new();
+    let pid = (*STARTED_BY.get_or_init(|| snapshot().into_iter().find(|(id, _, _)| *id == std::process::id()).map(|(_, by, _)| by)))?;
+    birth(pid).filter(|_| process_alive(pid.into())).map(|b| (pid, b.mark))
 }
 
 /// Why the pipe at `path` is not this user's Rex, from its owner and the process that made

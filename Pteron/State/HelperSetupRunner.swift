@@ -613,7 +613,7 @@ final class HelperSetupCenter {
 
     /// The blocks of the tabs on a server that this app session still works with: its install's,
     /// while it runs or while its failed run keeps the tab for "Show Details", a running
-    /// removal's, and the one that takes a code (`allowAnswers`).
+    /// removal's, and the one that takes a code (`allowAgents`).
     private func blocksInUse(on id: UUID) -> Set<String> {
         var blocks: Set<String> = []
         if let block = run(for: id)?.blockID { blocks.insert(block) }
@@ -820,13 +820,13 @@ final class HelperSetupCenter {
         return code
     }
 
-    // MARK: Reading agents' answers
+    // MARK: What a phone may do with agents
 
-    /// Lets this phone read agents' answers on a server. A code goes to the Beacon there through a
+    /// Lets this phone do what `offer` names with a server's agents. A code goes to the Beacon there through a
     /// tab of its own, as an install's does, which only someone who can run commands on that computer
     /// can open; then the phone shows Beacon that it knows the code. The tab closes however it ends.
     /// `opened` is told of it before anything is typed there, for the person to see it.
-    func allowAnswers(on server: ServerConnection, opened: @MainActor (AllowTab) -> Void) async -> AllowOutcome {
+    func allowAgents(_ offer: AgentAccess.Offer, on server: ServerConnection, opened: @MainActor (AllowTab) -> Void) async -> AllowOutcome {
         let id = server.id, control = server.control
         guard control.state == .connected, !isRunning(id), removing[id] == nil, allowing[id] == nil,
               let version = try? await control.call("server.version"),
@@ -850,7 +850,7 @@ final class HelperSetupCenter {
         _ = try? await control.call("session.attach", ["session_id": entry.sessionID])
         let exit = await run.exitCode(within: AllowCommand.timeout)
         var outcome = AllowOutcome.failed
-        if exit == 0, !Task.isCancelled, await push.allowAnswers(id, code: code) { outcome = .allowed }
+        if exit == 0, !Task.isCancelled, case .done(let note) = await push.allowAgents(id, offer, code: code) { outcome = .allowed(note: note) }
         // Beacon's answer to a command it doesn't know.
         if exit == 2 { outcome = .unsupported }
         try? await Task.sleep(until: seen, clock: .continuous)

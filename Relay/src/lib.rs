@@ -109,7 +109,7 @@ Commands:
   update       look for a newer version; download, check and install it if there is one
                (--check only looks)
   forget ID    remove a phone's registration by its device id (alone: list the phones)
-  allow-agents take the code with which a phone may read agents' answers (for ",
+  allow-agents take the code with which a phone may reach the agents (for ",
     app_name!(),
     ";
                --setup-nonce-file FILE, on Windows also --setup-nonce-console)
@@ -204,7 +204,11 @@ pub fn main() {
     let code = match cmd {
         "install" => install(rest),
         "status" => service::status(),
-        "uninstall" => service::uninstall(),
+        "uninstall" => {
+            let code = service::uninstall();
+            without_hooks(&default_state_dir(), true);
+            code
+        }
         #[cfg(windows)]
         "doctor" => service::doctor(),
         "update" => match rest {
@@ -217,6 +221,14 @@ pub fn main() {
         },
         "forget" => forget(rest),
         "allow-agents" => allow_agents(rest),
+        // What an agent runs as its hook (agents/door.rs). It ends with 0 whatever happened.
+        "agent-event" => {
+            std::panic::set_hook(Box::new(|_| std::process::exit(0)));
+            if let [agent, options @ ..] = rest {
+                runtime().block_on(agents::door::command(agent, &state_dir_of(options)));
+            }
+            0
+        }
         // What the helper runs itself after it swapped in a new version (src/update.rs).
         "finish-update" => update::finish_command(rest),
         // What the helper runs itself to give its Mac app its name (src/rename.rs).
@@ -378,6 +390,9 @@ fn forget(args: &[String]) -> i32 {
     };
     match devices::forget(&path, &id) {
         Ok(true) => {
+            if !devices::DeviceStore::open_dry_run(path).devices.iter().any(|d| d.allows(agents::grants::HOOKS)) {
+                without_hooks(&state_dir, false);
+            }
             println!("Forgot {id}. It gets no more pushes from this computer until it registers again.");
             0
         }
@@ -389,6 +404,15 @@ fn forget(args: &[String]) -> i32 {
             eprintln!("{e}");
             2
         }
+    }
+}
+
+/// Takes Beacon's hooks out of the agents' settings (agents/hooks.rs), and says which could not be.
+/// `keep`: they come back when Beacon is installed again while a phone is still allowed.
+fn without_hooks(state_dir: &std::path::Path, keep: bool) {
+    let hooks = agents::hooks::Hooks { home: &config::home(), state_dir, program: std::path::Path::new(""), elsewhere: false };
+    for (agent, _) in hooks.remove(keep) {
+        eprintln!("{BEACON}'s hook could not be taken out of the settings of {}. Remove the entry that runs `agent-event` there.", agents::hooks::name(agent));
     }
 }
 
@@ -461,7 +485,6 @@ fn log_line(message: &str) {
 }
 
 /// The state folder `--state-dir` names in `args`, or the usual one.
-#[cfg(windows)]
 fn state_dir_of(args: &[String]) -> PathBuf {
     args.windows(2).find(|w| w[0] == "--state-dir").map(|w| expand(&w[1])).unwrap_or_else(default_state_dir)
 }

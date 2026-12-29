@@ -37,8 +37,8 @@ struct SSHCommand: Sendable {
     }
 
     /// Runs it on a new channel of `parent`, on its loop. Fails when the computer runs no commands,
-    /// says something else, or takes longer than `time`.
-    func run(on parent: any Channel, within time: TimeAmount) -> EventLoopFuture<[String]> {
+    /// says something else, or takes too long: `limit` starts that wait and calls back at its end.
+    func run(on parent: any Channel, limit: (@escaping @Sendable () -> Void) -> HeardLimit) -> EventLoopFuture<[String]> {
         let answer = parent.eventLoop.makePromise(of: [String].self)
         let opened = parent.eventLoop.makePromise(of: (any Channel).self)
         opened.futureResult.whenFailure { answer.fail(SSHFailure.from($0)) }
@@ -52,7 +52,7 @@ struct SSHCommand: Sendable {
         } catch {
             opened.fail(error)
         }
-        let limit = parent.eventLoop.scheduleTask(in: time) { answer.fail(URLError(.timedOut)) }
+        let limit = limit { answer.fail(URLError(.timedOut)) }
         answer.futureResult.whenComplete { _ in
             limit.cancel()
             // The channel ends with the answer: a program the script started may keep it open.

@@ -12,15 +12,10 @@ enum AnswerCopy {
     static let cut = "This answer is long, and its end is left out here. The pane has all of it."
     static let busy = "Another answer is being read. Try again in a moment."
     static let notNext = "This agent's next answer can be shown here, once it has finished. The one it gave before now is in its pane."
-    static let ask = "\(Brand.appName) can show an agent's last answer as plain text. Beacon reads it on this computer only when you ask, and doesn't keep it."
 
-    static func askTitle(_ computer: String) -> String { "Read Answers From \(computer)?" }
     static func lost(_ computer: String) -> String { "Couldn't read the answer from \(computer)." }
     /// Beacon holds nothing for this phone any more.
     static func forgotten(_ computer: String) -> String { "\(Brand.beaconName) on \(computer) doesn't know this \(DeviceWord.current) any more. The answer is in the pane." }
-    static func allowing(_ computer: String) -> String { "\(computer) takes a code from this \(DeviceWord.current) here. It is typed without being shown." }
-    static func notAllowed(_ computer: String) -> String { "Couldn't allow it on \(computer). Try again." }
-    static func unsupported(_ computer: String) -> String { "This can't be allowed on \(computer) from here. Update Rex and Beacon there." }
 }
 
 /// Whether a finished turn is still what its pane says.
@@ -45,7 +40,7 @@ final class LastAnswer {
         /// `tab`: where the computer takes the code, once it is open. The person sees it.
         case allowing(tab: AllowTab?)
         /// Allowed now. Beacon can tell only of turns that begin after that.
-        case allowed
+        case allowed(note: String?)
         case reading
         case shown(AnswerText, cut: Bool)
         /// It may work the next time.
@@ -60,7 +55,9 @@ final class LastAnswer {
     struct Parts {
         var isAllowed: () -> Bool
         var ask: (AnswerPlace) async -> Result<JSONObject, HelperFailure>?
-        var allow: (_ opened: @escaping @MainActor (AllowTab) -> Void) async -> AllowOutcome
+        /// What the computer's Beacon can be asked to allow.
+        var offer: () -> AgentAccess.Offer = { .answers }
+        var allow: (AgentAccess.Offer, _ opened: @escaping @MainActor (AllowTab) -> Void) async -> AllowOutcome
         var standing: (AnswerPlace) -> AnswerStanding
         /// Which connection to the computer this is.
         var connection: () -> Int
@@ -72,6 +69,8 @@ final class LastAnswer {
     let detail: String
     let computer: String
     private(set) var phase: Phase = .reading
+    /// What the question on the sheet names, and so what Allow asks for.
+    private(set) var offer = AgentAccess.Offer.answers
     /// Takes the person to the pane, with a sentence that says why.
     @ObservationIgnored var toPane: (String?) -> Void = { _ in }
     @ObservationIgnored private let parts: Parts
@@ -91,7 +90,12 @@ final class LastAnswer {
     var standing: AnswerStanding { parts.standing(place) }
 
     func start() {
-        if parts.isAllowed() { read() } else { phase = .permission(problem: nil) }
+        if parts.isAllowed() { read() } else { askPermission() }
+    }
+
+    private func askPermission() {
+        offer = parts.offer()
+        phase = .permission(problem: nil)
     }
 
     func read() {
@@ -131,7 +135,7 @@ final class LastAnswer {
 
     private func refused(_ code: String) {
         switch code {
-        case "not_allowed": phase = .permission(problem: nil)
+        case "not_allowed": askPermission()
         case "busy": phase = .failed(AnswerCopy.busy)
         case "not_registered": phase = .onlyInPane(AnswerCopy.forgotten(computer))
         case "not_available", "not_supported", "bad_request": toPane(AnswerCopy.unavailable)
@@ -143,15 +147,11 @@ final class LastAnswer {
         guard case .permission = phase else { return }
         phase = .allowing(tab: nil)
         work = Task {
-            let outcome = await parts.allow { tab in
+            let outcome = await parts.allow(offer) { tab in
                 if self.phase == .allowing(tab: nil) { self.phase = .allowing(tab: tab) }
             }
             guard !Task.isCancelled else { return }
-            phase = switch outcome {
-            case .allowed: .allowed
-            case .unsupported: .permission(problem: AnswerCopy.unsupported(computer))
-            case .failed: .permission(problem: AnswerCopy.notAllowed(computer))
-            }
+            phase = if case .allowed(let note) = outcome { .allowed(note: note) } else { .permission(problem: AccessCopy.problem(outcome, computer)) }
         }
     }
 

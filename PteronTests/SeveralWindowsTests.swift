@@ -28,9 +28,9 @@ final class SeveralWindowsTests: XCTestCase {
     // MARK: Set-up
 
     /// A computer with one session of four tabs of one pane each, w1 on screen.
-    private func app() throws -> (AppModel, ServerConnection) {
+    private func app(lock: AppLock? = nil) throws -> (AppModel, ServerConnection) {
         let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "SeveralWindowsTests-\(UUID().uuidString)")))
-        let app = AppModel(prefs: prefs, connect: false)
+        let app = AppModel(prefs: prefs, connect: false, lock: lock)
         let s = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                  prefs: prefs, notifier: app.notifier, deviceID: "a1b2c3d4")
         app.servers.append(s)
@@ -558,6 +558,52 @@ final class SeveralWindowsTests: XCTestCase {
         app.openLink(link, in: one)
         XCTAssertFalse(one.agentsShown && two.agentsShown)
         XCTAssertEqual(app.windows.count, 2)
+    }
+
+    /// The sheet waits for another to go, and meanwhile the other window takes the tab: it doesn't come over
+    /// a tab that shows elsewhere.
+    func testARequestDoesNotComeInAWindowThatLostItsTab() throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        XCTAssertTrue(one.openPane(s, session: "work", window: "w3", block: "bw3"))
+        let asked = try XCTUnwrap(one.takeOpenRequest())
+        one.select(s, session: "work", window: "w3", byUser: false)
+        XCTAssertTrue(one.shows(asked))
+        two.select(s, session: "work", window: "w3")
+        XCTAssertTrue(one.selection == asked.selection && !one.holdsTab)
+        XCTAssertFalse(one.shows(asked))
+    }
+
+    /// The sheet of a notification's request comes in the window that shows its tab, and a lock takes the
+    /// requests of every window away.
+    func testANotificationsRequestComesInTheWindowOfItsTab() async throws {
+        let world = AppLockTests.World()
+        let (app, s) = try app(lock: AppLock(on: true, parts: world.parts))
+        await world.pass(app.lock)
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await eventually { one.uiWindow === a && two.uiWindow === b }
+        app.windowList.used(one)
+        XCTAssertTrue(app.front === one)
+        let route = try XCTUnwrap(PushRoute(userInfo: ["server": s.config.url, "session_id": "work", "window_id": "w2", "block_id": "bw2",
+                                                       "ask": AgentChoiceTests.id]))
+        let opened = await app.open(route, scene: "scene-2", timeout: 1)
+        XCTAssertTrue(opened)
+        await eventually { b.rootViewController?.presentedViewController is ChoiceSheetController }
+        XCTAssertEqual(two.choices.shown?.query, .ask(AgentChoiceTests.id))
+        XCTAssertNil(one.choices.shown)
+        one.choices.present(s, .pane(session: "work", block: "bw1"), session: "work", block: "bw1", ChoiceDemo.parts("short"))
+        await eventually { a.rootViewController?.presentedViewController is ChoiceSheetController }
+        XCTAssertNotNil(two.choices.shown)
+        AppLockTests.away(app.lock, world, 60)
+        await eventually { a.rootViewController?.presentedViewController == nil && b.rootViewController?.presentedViewController == nil }
+        XCTAssertNil(a.rootViewController?.presentedViewController)
+        XCTAssertNil(b.rootViewController?.presentedViewController)
+        world.answer(.passed)
+        await world.settle()
+        await finish(app)
     }
 
     /// The system may keep an old root for a while, and it still follows the tab: it may not take a

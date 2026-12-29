@@ -20,6 +20,8 @@ public final class SSHTransport: RexTransport {
     private let permit = Permit()
     private let gate: SignInGate
     private let current = CurrentLink()
+    /// The limit of its links' steps. A test sets a shorter one.
+    var limit = HeardLimit.Time.standard
 
     /// `key`: the phone's, read when a link offers it. `memory`: the app's one store of what it knows of computers over SSH.
     public init(place: SSHPlace, key: @escaping @Sendable () throws -> SSHKey, memory: SSHMemory) {
@@ -37,7 +39,7 @@ public final class SSHTransport: RexTransport {
     public var sharesTailnet: Bool { TailnetRange.isReached(at: place.host) || current.isOnTailnet }
 
     public func controlSocket() -> any ControlSocket {
-        let link = SSHLink(place: place, credential: .key(key), memory: gate.memory, permit: permit)
+        let link = SSHLink(place: place, credential: .key(key), memory: gate.memory, permit: permit, limit: limit)
         current.replace(with: link)
         return SSHWebSocket(link: link, path: "api/control", subprotocol: "rex.control.v1", ownsLink: true)
     }
@@ -116,10 +118,14 @@ nonisolated final class SSHDataSocket: StreamSocket, TunnelSocket {
         }
     }
 
-    func ping() async throws {
+    func ping() async throws { try await ping(behindMessages: false) }
+
+    func pingBehindMessages() async throws { try await ping(behindMessages: true) }
+
+    private func ping(behindMessages: Bool) async throws {
         let socket = try opened()
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
-            socket.sendPing { error in
+            socket.sendPing(behindMessages: behindMessages) { error in
                 if let error { c.resume(throwing: error) } else { c.resume() }
             }
         }

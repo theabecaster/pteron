@@ -129,6 +129,17 @@ import UIKit
         }
     }
 
+    /// The tab that holds the pane now, in whichever session: not the one named with it, which may still be there.
+    @Test func aPaneThatMovedOpensWhereItIsNow() {
+        let (app, s) = appWithTabs()
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": ["b1"], "w2": ["b2", "b3"]])
+        s.views["play"] = CloseNextTests.view("play", ["p1"], blocks: ["p1": ["b4"]])
+        for (block, session, tab) in [("b3", "work", "w2"), ("b4", "play", "p1"), ("b1", "work", "w1"), ("gone", "work", "w1")] {
+            #expect(app.front.openPane(s, session: "work", window: "w1", block: block))
+            #expect(app.front.openRequest?.selection == .init(serverID: s.id, sessionID: session, windowID: tab), "\(block)")
+        }
+    }
+
     @Test func aTabPickedAfterTheRequestStays() async {
         let (app, s) = appWithTabs()
         #expect(app.front.openPane(s, session: "work", window: "w2", block: nil))
@@ -137,6 +148,97 @@ import UIKit
         // The next one counts again.
         #expect(app.front.openPane(s, session: "work", window: "w2", block: nil))
         await showRoot(app) { #expect(app.front.selection?.windowID == "w2") }
+    }
+
+    /// The root puts away every sheet when it shows the tab a notification asked for. The sheet of the
+    /// notification's own request comes after that, and stays.
+    @Test func aNotificationsRequestStaysOverItsTab() async throws {
+        let (app, s) = appWithTabs()
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": [], "w2": ["b2"]])
+        let window = Hosted.window(root(app))
+        defer { remove(window) }
+        #expect(await eventually { app.front.uiWindow === window })
+        var route = try #require(PushRoute(userInfo: ["server": s.config.url, "session_id": "work", "window_id": "w2", "block_id": "b2",
+                                                      "ask": AgentChoiceTests.id]))
+        func sheet() -> UIViewController? { window.rootViewController?.presentedViewController }
+        for (over, ask) in [("nothing", AgentChoiceTests.id), ("the same request", AgentChoiceTests.id), ("another request", "ffffffffffffffff"), ("Settings", "eeeeeeeeeeeeeeee")] {
+            if over == "Settings" {
+                app.front.choices.locked()
+                #expect(await eventually { sheet() == nil })
+                app.front.showSettings = true
+                #expect(await eventually { sheet()?.viewIfLoaded?.window != nil })
+                try? await Task.sleep(for: .milliseconds(800))
+            }
+            app.front.select(s, session: "work", window: "w1", byUser: false)
+            route.ask = ask
+            #expect(await app.open(route, timeout: 1))
+            #expect(await eventually { app.front.choices.shown?.query == .ask(ask) && sheet() is ChoiceSheetController }, "over \(over)")
+            // Longer than any sheet takes to go.
+            try? await Task.sleep(for: .milliseconds(1200))
+            #expect(sheet() is ChoiceSheetController && sheet()?.isBeingDismissed == false, "over \(over)")
+            #expect(app.front.choices.shown?.query == .ask(ask) && app.front.selection?.windowID == "w2" && !app.front.showSettings, "over \(over)")
+        }
+        app.front.choices.locked()
+        #expect(await eventually { sheet() == nil })
+
+        // Its pane has moved to a tab of another session since. The tab that the notification names is still there.
+        s.sessions.append(SessionEntry(id: "play", label: "play"))
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": [], "w2": ["b1"]])
+        s.views["play"] = CloseNextTests.view("play", ["p1"], blocks: ["p1": ["b2"]])
+        route.ask = "dddddddddddddddd"
+        #expect(await app.open(route, timeout: 1))
+        #expect(await eventually { app.front.choices.shown?.query == .ask("dddddddddddddddd") && sheet() is ChoiceSheetController })
+        let tab = try #require(s.views["play"]?.window("p1"))
+        #expect(app.front.selection?.windowID == "p1" && app.front.choices.shown?.tab == WindowTitle.of(tab, server: s))
+        app.front.choices.locked()
+        #expect(await eventually { sheet() == nil })
+    }
+
+    /// The sheet of a notification's request waits for its tab, or for another sheet to go. Meanwhile the
+    /// person can go elsewhere: then it doesn't come, there or later.
+    @Test func aNotificationsRequestDoesNotFollowThePersonElsewhere() async throws {
+        let (app, s) = appWithTabs()
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": [], "w2": ["b2"]])
+        let window = Hosted.window(Color.clear)
+        defer { remove(window) }
+        app.front.uiWindow = window
+        let route = try #require(PushRoute(userInfo: ["server": s.config.url, "session_id": "work", "window_id": "w2", "block_id": "b2",
+                                                      "ask": AgentChoiceTests.id]))
+        /// As a root does.
+        func shows() {
+            if let r = app.front.takeOpenRequest() { app.front.selection = r.selection }
+        }
+        let elsewhere: [(String, () -> Void)] = [
+            ("another tab, before it showed", { app.front.select(s, session: "work", window: "w1") }),
+            ("another tab, after it showed", { shows(); app.front.select(s, session: "work", window: "w1") }),
+            ("another notification", { app.front.openPane(s, session: "work", window: "w1", block: nil); shows() }),
+        ]
+        for (name, go) in elsewhere {
+            #expect(await app.open(route, timeout: 1))
+            go()
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(app.front.choices.shown == nil, "\(name)")
+            // Nor when the person comes to its tab later.
+            app.front.select(s, session: "work", window: "w2")
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(app.front.choices.shown == nil, "\(name)")
+        }
+
+        // Another request's sheet goes first, and the person moves on while it does.
+        #expect(await app.open(route, timeout: 1))
+        shows()
+        let first = try await Hosted.eventually { app.front.choices.shown }
+        try? await Task.sleep(for: .milliseconds(800))
+        var other = route
+        other.ask = "ffffffffffffffff"
+        #expect(await app.open(other, timeout: 1))
+        shows()
+        #expect(await eventually { window.rootViewController?.presentedViewController?.isBeingDismissed == true })
+        app.front.select(s, session: "work", window: "w1")
+        #expect(await eventually { window.rootViewController?.presentedViewController == nil })
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(first.phase == .closed && window.rootViewController?.presentedViewController == nil)
+        #expect(app.front.choices.shown?.query != .ask("ffffffffffffffff"))
     }
 
     // MARK: Sign-in

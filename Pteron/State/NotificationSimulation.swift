@@ -82,7 +82,7 @@ struct NotificationSimulation: Equatable {
         ("test-sent", { ComputerFacts(name: $0, test: .sent) }),
         ("test-failed", { ComputerFacts(name: $0, test: .failed("Wait a few seconds")) }),
         // Off, and this phone may read agents' answers there all the same.
-        ("agent-access", { ComputerFacts(name: $0, choice: false, readsAnswers: true) }),
+        ("agent-access", { ComputerFacts(name: $0, choice: false, hasAccess: true) }),
     ]
 
     /// The moment the `limit` state's wait is counted from: noon in UTC, so an hour's wait
@@ -121,7 +121,7 @@ struct NotificationSimulation: Equatable {
         } else if let state = Self.masterStates.first(where: { $0.name == name }) {
             // Two healthy computers, listed only where the switch lists computers. This phone may read
             // agents' answers on the first, which is said where they aren't.
-            self.init(master: MasterStatus.make(state.facts), rows: (0..<2).map { Self.row($0, ComputerFacts(name: Self.computers[$0], readsAnswers: $0 == 0)) })
+            self.init(master: MasterStatus.make(state.facts), rows: (0..<2).map { Self.row($0, ComputerFacts(name: Self.computers[$0], hasAccess: $0 == 0)) })
         } else if let state = Self.computerStates.first(where: { $0.name == name }) {
             self.init(master: on, rows: [Self.row(0, state.facts(Self.computers[0])), Self.row(1, ComputerFacts(name: Self.computers[1]))])
         } else if name == "long-names" {

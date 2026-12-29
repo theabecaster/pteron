@@ -8,15 +8,21 @@ extension AppModel {
         lock.changed = { [weak self] in
             guard let self else { return }
             self.lockCover.update()
-            if self.lock.state == .locked { for w in self.windows { w.answers.locked() } }
+            if self.lock.state == .locked {
+                for w in self.windows {
+                    w.answers.locked()
+                    w.choices.locked()
+                }
+            }
         }
         lock.awayChanged = { [weak self] in self?.lockCover.update() }
         glance.redacts = { [prefs] in prefs.requireFaceID }
         actionList.redacts = { [prefs] in prefs.requireFaceID }
+        choiceAnswers.locks = { [lock] in lock.locks }
         actions.refuses = { [prefs] in prefs.requireFaceID }
         push.reconciler.textHidden = { [weak self] id in
             guard let self, let s = self.server(id) else { return }
-            Task { await self.tidy.clearWords(from: NotificationTidy.Server(url: s.config.url, hostName: s.hostName)) }
+            Task { await self.tidy.clearWords(from: NotificationTidy.Server(id: id.uuidString, url: s.config.url, hostName: s.hostName)) }
         }
         lock.start()
     }

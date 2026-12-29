@@ -38,6 +38,76 @@ pub const DONE_ACT: &str = "AGENT_DONE_ACT";
 /// older one doesn't know the category: it would never clear such a notification.
 pub const FINISH_REPLIES: u64 = 3;
 
+/// The category of an agent's open request that the notification shows whole: the app gives it
+/// Allow Once and Deny.
+pub const CHOICE: &str = "AGENT_CHOICE";
+/// The most of a request, in columns (`columns`) and lines, that goes into a `CHOICE`, and the most
+/// columns of its title and its subtitle. iOS cuts an opened notification at a fixed height and says
+/// nothing of it, with Allow Once still in reach: these were measured to be whole
+/// (docs/agent-choices.md, What a notification shows whole). The app looks again (`NotificationRoom`).
+pub const WHOLE_COLUMNS: usize = 100;
+pub const WHOLE_LINES: usize = 6;
+const TITLE_COLUMNS: usize = 28;
+const SUBTITLE_COLUMNS: usize = 20;
+/// The most columns without a place to break the line. iOS breaks a longer word where the line ends and
+/// puts a hyphen there that the command doesn't have.
+pub const WHOLE_WORD: usize = 20;
+
+/// How much room a character takes, for those limits: 1 is as wide as a digit at most, 2 as a W. A line
+/// break leaves the rest of its line empty. None: it could be any size, as a mark over a letter, an emoji or
+/// a ligature is.
+pub fn columns(c: char) -> Option<usize> {
+    match c {
+        '\n' => Some(8),
+        'A'..='Z' | 'm' | 'w' | '@' | '%' | '&' | '…' => Some(2),
+        ' '..='~' | '·' => Some(1),
+        '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{17f}' | '\u{370}'..='\u{482}' | '\u{48a}'..='\u{52f}' => Some(2),
+        '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fc}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => Some(2),
+        _ => None,
+    }
+}
+
+/// `text` without line breaks, `most` columns wide at most. A mark stands where it was cut and where
+/// characters whose size isn't known were: two tabs may differ in just those.
+fn head(text: &str, most: usize) -> String {
+    let mut all: Vec<(char, usize)> = Vec::new();
+    for c in text.chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        match columns(c) {
+            Some(n) => all.push((c, n)),
+            None if all.last().is_some_and(|(c, _)| *c == '…') => {}
+            None => all.push(('…', 2)),
+        }
+    }
+    if all.iter().map(|(_, n)| n).sum::<usize>() <= most {
+        return all.iter().map(|(c, _)| c).collect();
+    }
+    // The mark is as wide as a W.
+    let mut left = most - 2;
+    let fits = all.iter().take_while(|(_, n)| left.checked_sub(*n).inspect(|l| left = *l).is_some());
+    let kept: String = fits.map(|(c, _)| *c).collect();
+    kept.trim_end_matches('…').to_string() + "…"
+}
+
+/// The category of any other request that is answered in the app.
+pub const PICK: &str = "AGENT_PICK";
+
+/// The `push_version` from which an app takes `CHOICE` and `PICK`.
+pub const CHOOSES: u64 = 4;
+
+/// The open request a push is about, which the app asks Beacon for by its id (agents/choice.rs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub id: String,
+    /// The whole request, which is the push's text then. None: `PICK`.
+    pub whole: Option<String>,
+    /// What a `PICK` says of a permission: its kind, and nothing of the request itself.
+    pub kind: Option<&'static str>,
+    /// Only this push's own buttons can answer it, since the pane shows nothing meanwhile and gets its
+    /// dialog once the app is in front: a tap opens the pane, and without the buttons nothing is sent.
+    pub needed: bool,
+}
+
 /// The `push_version` from which an app takes a question whose record has no name (no
 /// `record` in its push). An older app would show actions that always fail.
 pub const UNNAMED_RECORDS: u64 = 2;
@@ -88,12 +158,16 @@ pub struct PushMessage {
     pub thread_id: String,
     pub collapse_id: Option<String>,
     pub server: String,
+    /// Where that server is (`BlockRef::at`). Never sent.
+    pub at: String,
     pub session_id: String,
     pub window_id: Option<String>,
     pub block_id: String,
     /// The wait a question is about, or the report of a finish. With it the category is
     /// `BLOCKED_ACT` or `DONE_ACT`.
     pub wait: Option<Wait>,
+    /// The request that can be answered. A push names it in the place of `wait`.
+    pub ask: Option<Ask>,
     /// The desks whose presence may hold this push at the gateway (`hold_if_desk`), set per
     /// phone and only on a send that may be held (`hold::SendKind::may_hold`).
     pub hold_if_desk: Option<Vec<String>>,
@@ -128,7 +202,8 @@ impl PushMessage {
     /// The push for a phone whose user keeps names and words out of its notifications
     /// (`Device::private`): that an agent waits or finished, and nothing of what it said, which
     /// one it is or where. What is left names the pane, so a tap opens it. Without the wait there
-    /// is no action on a question nobody could read.
+    /// is no action on a question nobody could read. A request keeps its id, which says nothing
+    /// of it, and is answered in the app.
     pub fn private(&self) -> PushMessage {
         let body = match self.category {
             _ if self.thread_id == TEST_THREAD => "Test notification.",
@@ -136,7 +211,15 @@ impl PushMessage {
             PushCategory::Done => "An agent finished.",
             PushCategory::Notice => "A program sent a notification.",
         };
-        PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ..self.without_wait() }
+        let ask = self.ask.clone().map(|a| Ask { whole: None, kind: None, ..a });
+        PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ask, ..self.without_wait() }
+    }
+
+    /// The same push with its server called `name`, as the phone it goes to knows it (`Device::known_as`),
+    /// and its stack with it where that is the server's.
+    pub fn known_as(&self, name: &str) -> PushMessage {
+        let thread_id = if self.thread_id == stack(&self.server) { stack(name) } else { &self.thread_id };
+        PushMessage { server: name.into(), thread_id: thread_id.into(), ..self.clone() }
     }
 
     /// The same push without the wait: the category without actions and no `record`, `fp` or
@@ -148,6 +231,9 @@ impl PushMessage {
     /// The category as the phone gets it: a question or a finish that names its report has the
     /// actions.
     pub fn category_name(&self) -> &'static str {
+        if let Some(ask) = &self.ask {
+            return if ask.whole.is_some() { CHOICE } else { PICK };
+        }
         match self.wait {
             Some(_) if self.category == PushCategory::Done => DONE_ACT,
             Some(_) => BLOCKED_ACT,
@@ -158,14 +244,28 @@ impl PushMessage {
     /// The JSON body APNs gets: the gateway passes it on as it is. It is never larger than
     /// `MAX_PAYLOAD_BYTES` as long as the fields beside the body leave room: a body that
     /// would take it over is cut shorter, since every other field is needed to show the push,
-    /// open its pane or answer it.
+    /// open its pane or answer it. A request is whole or not there at all, and its title is short.
     pub fn payload(&self) -> Value {
-        let whole = self.payload_with(&self.body);
+        let body = match &self.ask {
+            Some(Ask { whole: Some(whole), .. }) => {
+                // Beside a long title the request would be cut.
+                let named = PushMessage { title: head(&self.title, TITLE_COLUMNS), subtitle: self.subtitle.as_deref().map(|s| head(s, SUBTITLE_COLUMNS)), ..self.clone() };
+                let made = named.payload_with(whole);
+                if made.to_string().len() <= MAX_PAYLOAD_BYTES {
+                    return made;
+                }
+                let ask = self.ask.clone().map(|a| Ask { whole: None, ..a });
+                return PushMessage { ask, ..self.clone() }.payload();
+            }
+            Some(Ask { kind: Some(kind), .. }) => kind,
+            _ => self.body.as_str(),
+        };
+        let whole = self.payload_with(body);
         if whole.to_string().len() <= MAX_PAYLOAD_BYTES {
             return whole;
         }
         let room = MAX_PAYLOAD_BYTES.saturating_sub(self.payload_with("").to_string().len());
-        self.payload_with(&fit(&self.body, room))
+        self.payload_with(&fit(body, room))
     }
 
     fn payload_with(&self, body: &str) -> Value {
@@ -192,7 +292,12 @@ impl PushMessage {
         if let Some(w) = &self.window_id {
             p["window_id"] = json!(w);
         }
-        if let Some(w) = &self.wait {
+        if let Some(ask) = &self.ask {
+            p["ask"] = json!(ask.id);
+            if ask.needed {
+                p["opens"] = json!("pane");
+            }
+        } else if let Some(w) = &self.wait {
             // Left out for a record without a name: a gateway takes no empty one.
             if !w.record.is_empty() {
                 p["record"] = json!(w.record);
@@ -206,8 +311,8 @@ impl PushMessage {
     }
 
     /// The notification `send_test` sends: it says which computer it came from and opens
-    /// nothing. `server` is the Rex server's address as every push carries it.
-    pub fn test(server: &str) -> PushMessage {
+    /// nothing. `server` is the Rex server's address as every push carries it, and `at` where it is.
+    pub fn test(server: &str, at: &str) -> PushMessage {
         PushMessage {
             category: PushCategory::Notice,
             title: crate::app_name!().into(),
@@ -218,10 +323,12 @@ impl PushMessage {
             thread_id: TEST_THREAD.into(),
             collapse_id: None,
             server: server.into(),
+            at: at.into(),
             session_id: String::new(),
             window_id: None,
             block_id: String::new(),
             wait: None,
+            ask: None,
             hold_if_desk: None,
         }
     }
@@ -241,10 +348,12 @@ impl PushMessage {
             thread_id: i.block.block_id.clone(),
             collapse_id: None,
             server: i.block.server.clone(),
+            at: i.block.at.clone(),
             session_id: i.block.session_id.clone(),
             window_id: c.window_id.clone(),
             block_id: i.block.block_id.clone(),
             wait: Wait::of(i),
+            ask: None,
             hold_if_desk: None,
         };
         match i.category {
@@ -279,6 +388,15 @@ impl PushMessage {
     }
 }
 
+/// The stack of a server's pushes: its name, at most 256 bytes of it.
+fn stack(server: &str) -> &str {
+    let mut end = server.len().min(256);
+    while !server.is_char_boundary(end) {
+        end -= 1;
+    }
+    &server[..end]
+}
+
 impl PushMessage {
     /// What an agent push or a notice looks like on the phone: a server's pushes form one stack
     /// (`thread-id` is the server's address, at most 256 bytes), and a pane's notices replace
@@ -288,11 +406,7 @@ impl PushMessage {
             return self;
         }
         if !self.server.is_empty() {
-            let mut end = self.server.len().min(256);
-            while !self.server.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.thread_id = self.server[..end].to_string();
+            self.thread_id = stack(&self.server).into();
         }
         if self.category == PushCategory::Notice && !self.block_id.is_empty() {
             self.collapse_id = Some(notice_collapse_id(&self.block_id));
@@ -401,9 +515,57 @@ mod tests {
     fn block() -> BlockRef {
         BlockRef {
             server: "https://rex.example.ts.net".into(),
+            at: String::new(),
             session_id: "session:s1".into(),
             block_id: "block:01a1-b1".into(),
         }
+    }
+
+    /// Allow is never beside a text that was cut.
+    #[test]
+    fn a_request_that_does_not_fit_is_answered_in_the_app() {
+        let with = |server: usize, kind: Option<&'static str>| {
+            let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, block()), &BlockContext::default());
+            (m.server, m.body) = ("s".repeat(server), "Usual".into());
+            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: Some("List files\nls".into()), kind, needed: false });
+            m
+        };
+        let room = MAX_PAYLOAD_BYTES - with(0, None).payload().to_string().len();
+        let of = |m: PushMessage| {
+            let p = m.payload();
+            assert!(p.to_string().len() <= MAX_PAYLOAD_BYTES && p["ask"] == "00112233445566ff");
+            (p["aps"]["category"].as_str().unwrap().to_string(), p["aps"]["alert"]["body"].as_str().unwrap().to_string())
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(of(with(room, Some("Open it"))), pair("AGENT_CHOICE", "List files\nls"));
+        assert_eq!(of(with(room + 1, Some("Open it"))), pair("AGENT_PICK", "Open it"));
+        assert_eq!(of(with(room + 1, None)), pair("AGENT_PICK", "Usual"));
+    }
+
+    /// A long title takes the room of the request below it.
+    #[test]
+    fn a_request_has_a_short_title() {
+        let alert = |title: &str, subtitle: &str, whole: Option<&str>| {
+            let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, block()), &BlockContext::default());
+            (m.title, m.subtitle) = (title.into(), Some(subtitle.into()));
+            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: whole.map(Into::into), kind: None, needed: false });
+            let a = m.payload()["aps"]["alert"].clone();
+            (a["title"].as_str().unwrap().to_string(), a["subtitle"].as_str().unwrap().to_string())
+        };
+        let own = |c: &str, title: usize, subtitle: usize, end: &str| (c.repeat(title) + end, c.repeat(subtitle) + end);
+        assert_eq!(alert(&"n".repeat(28), &"n".repeat(20), Some("ls")), own("n", 28, 20, ""));
+        assert_eq!(alert(&"n".repeat(29), &"n".repeat(21), Some("ls")), own("n", 26, 18, "…"));
+        for wide in ["W", "漢", "é"] {
+            assert_eq!(alert(&wide.repeat(14), &wide.repeat(10), Some("ls")), own(wide, 14, 10, ""));
+            assert_eq!(alert(&wide.repeat(15), &wide.repeat(11), Some("ls")), own(wide, 13, 9, "…"));
+        }
+        assert_eq!(alert("Claude · a\nb e\u{301}😀﷽", "", Some("ls")).0, "Claude · a b e…");
+        assert_eq!(alert("deploy 🔴", "🟢👩‍💻 work", Some("ls")), ("deploy …".into(), "… work".into()));
+        // The mark takes its room: 27 and a mark are over 28, and one mark stands where both would.
+        assert_eq!(alert(&("n".repeat(27) + "🔴"), &("n".repeat(18) + "🔴"), Some("ls")), own("n", 26, 18, "…"));
+        assert_eq!(alert(&("n".repeat(24) + "🔴nnn"), "", Some("ls")).0, "n".repeat(24) + "…");
+        // One that is answered in the app keeps its own.
+        assert_eq!(alert(&"W".repeat(100), "work", None).0, "W".repeat(100));
     }
 
     #[test]
@@ -633,7 +795,7 @@ mod tests {
                 "window_id": "window:w1",
             })
         );
-        assert_eq!(PushMessage::test("https://rex.example.ts.net").wait, None);
+        assert_eq!(PushMessage::test("https://rex.example.ts.net", "").wait, None);
     }
 
     /// A finish is named by its report's time, and only for an app that can answer it.
@@ -781,7 +943,7 @@ mod tests {
 
     #[test]
     fn a_test_notification_names_the_computer_and_no_session() {
-        let m = PushMessage::test("https://rex.example.ts.net");
+        let m = PushMessage::test("https://rex.example.ts.net", "");
         assert_eq!(
             m.payload(),
             json!({
@@ -803,7 +965,7 @@ mod tests {
         for none in ["", "https://", "/"] {
             assert_eq!(computer_name(none), "this computer", "{none:?}");
         }
-        assert_eq!(PushMessage::test("").payload()["aps"]["alert"]["body"], "Test notification from this computer");
+        assert_eq!(PushMessage::test("", "").payload()["aps"]["alert"]["body"], "Test notification from this computer");
     }
 
     #[test]
@@ -824,7 +986,7 @@ mod tests {
         let plain = PushMessage::compose(&n, &ctx);
         assert_eq!((plain.thread_id.as_str(), plain.collapse_id), ("block:01a1-b1", None));
         // A test notification keeps its own thread; the app shows it while open.
-        let test = PushMessage::test("https://rex.example.ts.net");
+        let test = PushMessage::test("https://rex.example.ts.net", "");
         assert_eq!(test.clone().stacked().payload(), test.payload());
         // Long addresses and block ids stay within what APNs takes.
         let mut long = PushIntent::new(PushCategory::Notice, BlockRef { server: format!("https://{}\u{e9}.ts.net", "a".repeat(300)), ..block() });

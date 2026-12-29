@@ -136,6 +136,10 @@ struct AgentRow: View, Equatable {
                 LastAnswerMenuItem(server: server, sessionID: key.sessionID, block: key.blockID) {
                     appWindow.answers.open(server, session: key.sessionID, block: key.blockID)
                 }
+            } else if key.state == "blocked" {
+                ChoiceMenuItem(server: server, sessionID: key.sessionID, block: key.blockID) {
+                    appWindow.choices.open(server, session: key.sessionID, block: key.blockID)
+                }
             }
         }
         .onKeyPress(.return) {

@@ -25,11 +25,18 @@ use std::path::Path;
 
 /// The agent's last answer (`last_answer`).
 pub const ANSWERS: &str = "answers";
+/// What an agent waits with, and answering it (`choices`, `choice_answer`).
+pub const CHOICES: &str = "choices";
+/// An entry of Beacon's in the settings of the agents that need one for that (hooks.rs). It goes
+/// with `CHOICES` only.
+pub const HOOKS: &str = "hooks";
 /// Everything a grant can allow.
-pub const NAMES: [&str; 1] = [ANSWERS];
+pub const NAMES: [&str; 3] = [ANSWERS, CHOICES, HOOKS];
 
 const SEAL_DOMAIN: &str = "rexduo-agents-allow-v1";
 const ANSWER_DOMAIN: &str = "rexduo-agents-answer-v1";
+const CHOICES_DOMAIN: &str = "rexduo-agents-choices-v1";
+const CHOICE_ANSWER_DOMAIN: &str = "rexduo-agents-choice-answer-v1";
 const CODE_FILE: &str = "agents_code.json";
 /// What the file says that its code is for.
 const CODE_FOR: &str = "allow-agents";
@@ -83,6 +90,27 @@ pub fn seal_message(allows: &[String], key: &str, device_id: &str, ends: Ends) -
 pub fn answer_message(ask: &super::Ask, ends: Ends) -> Option<String> {
     let record = if ask.record.is_empty() { "root".to_string() } else { format!("id:{}", ask.record) };
     lines(&[ANSWER_DOMAIN, ends.helper, ends.requester, &ask.session, &ask.block, &record, &ask.at])
+}
+
+/// Which open requests a phone asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Which {
+    /// Those of a pane, after its session.
+    Pane(String, String),
+    One(String),
+}
+
+/// What the signature of `choices` covers.
+pub fn choices_message(which: &Which, ends: Ends) -> Option<String> {
+    match which {
+        Which::Pane(session, block) => lines(&[CHOICES_DOMAIN, ends.helper, ends.requester, &format!("pane:{session}"), block]),
+        Which::One(id) => lines(&[CHOICES_DOMAIN, ends.helper, ends.requester, &format!("ask:{id}")]),
+    }
+}
+
+/// What the signature of `choice_answer` covers: `answer` by its SHA-256.
+pub fn choice_answer_message(id: &str, action: &str, answer: &str, ends: Ends) -> Option<String> {
+    lines(&[CHOICE_ANSWER_DOMAIN, ends.helper, ends.requester, id, action, &crate::util::sha256_hex(answer.as_bytes())])
 }
 
 /// A public key as a phone sends it: base64 of 32 bytes.

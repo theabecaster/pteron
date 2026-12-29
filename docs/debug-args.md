@@ -57,6 +57,7 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   the WebSocket upgrade), then half per message either way. It is a model, not checked against a
   real slow link. It delays without limiting: a burst stays a burst. Events, file transfers and
   tunnels are not delayed. Also in the benchmark's `BENCH` build.
+  Over SSH a pane's check at a return can then pass output that still waits in the delay (`pingBehindMessages`).
 - No argument: a Debug build logs one `CONTROL_API negotiated=<n> server=<n>` line per control
   connection (the API revision it got and the newest the server speaks), one
   `CONTROL_SYNC creators=read|kept` line per full sync (whether it read `block_creator.list`), and
@@ -323,6 +324,10 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   followed by the sentence about the next answer), `allowing` (Allow was tapped; the tab on screen
   stands in for the one it runs in), `failed` or `moved`. For example
   `-sample web-app/filters -answerDemo text`.
+- `-choiceDemo <state>`: opens the sheet that answers an agent over the tab on screen with a made-up request,
+  with nothing asked of any computer: `short`, `danger`, `edit`, `everywhere`, `always`, `long`, `question`, `partly`, `ask`
+  (the permission; Allow works), `note` (Allow is followed by what couldn't be changed), `unread`, `pane`, and
+  `unsent`, `ended` and `unsure`, which come after a button. For example `-sample web-app/filters -choiceDemo danger`.
 - `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the
   Beacon's place, and the steps run in the active pane (`Features/Changes/ChangesDemo.swift` lists
   them): `-sample web-app/filters -changesDemo 'open;file:2;select:5-6;write:Why both?;done'`.

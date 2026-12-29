@@ -75,6 +75,17 @@ that computer. Beacon there reads the answer only when you ask for it, and sends
 device over your own connection. Neither Beacon nor the app saves or logs it, and it never reaches us. The app lets go of it
 when you close it. You can take the permission back in Settings → Notifications.
 
+From version 1.0.2, you can answer what an agent asks from your phone. This is off until you allow it on
+each computer. When an agent on that computer waits for you, Beacon reads its request: the command, the
+files and changes, or the questions with their options. For Claude Code and Qwen Code it does so through an
+entry in the agent's settings that it adds with your permission and removes again. The request goes to your
+device over your own connection to the computer. Your answer goes back the same way, signed with a key that
+only your device has. If a permission is short and nothing in it needs a closer look, its text is also in the
+notification, so our push service passes it to Apple. We don't store it. For any other permission the
+notification says only what kind of request it is. Beacon works out the line that says what a command does on
+your computer, by fixed rules. With **Require Face ID** on, notifications carry no names and no text. Beacon
+holds a request in memory until it is answered or over, and writes no request and no answer to a file or a log.
+
 ## Notifications and the push service
 
 Notifications are optional. When you turn them on, Beacon on your computer sends each

@@ -221,6 +221,33 @@ doesn't. It moves the screen instead, by one rule (`CloseNext`, `State/CloseNext
   once, saved in `Prefs.recentTabs`; a test launch starts empty and saves nothing. Rex.app keeps
   the same kind of list (Go to Recent Session).
 
+## Close questions
+
+Close Session, Close Tab, Close Other Tabs, Close Pane and Close Other Panes ask with a
+`CloseQuestion` wherever they are asked: the sidebar, the strip and its popover, the palette and the
+keys, the pane menu, a card of All Tabs. It holds the ids it was asked about, the connection
+(`connectionSerial`) and what its words said, and its answer is checked at the tap
+(`ServerConnection.mayClose`). A read of the agents, the session's layout or one of those panes that
+is under way then is waited for, 3 s at most: after an event the layout is known again in about
+0.1 s. After that what is known decides, so a read that fails never keeps a close from a computer
+that answers. Close Other Tabs closes one tab after another and waits for nothing in between: it
+ends when the connection dropped, or when the next tab is known to hold a pane the question didn't
+(`mayGoOn`). The question stays up until it is answered: one that went by itself could leave a tap
+to land on the terminal under it. The answer closes nothing, and a notice says why, when:
+
+- **The connection dropped since**, also when it is back: "Couldn't close the session. The
+  connection to Desk dropped."
+- **What the computer holds isn't known**: its tabs and agents haven't been read on this connection
+  (`agentStatesKnown`): "Desk is still reconnecting. Try again in a moment."
+- **What it said is no longer true**: the session has another name, the number of panes or tabs it
+  gave is another, an agent started or ended where it speaks of agents, or what it asked about, or
+  the tab or pane that was to stay, is gone or on its way to another session. Also when a pane would
+  close that wasn't there, or a tab is on its way into the session: "The session changed. Nothing was
+  closed." An agent that reports no status, in a pane whose program couldn't be read, isn't seen.
+
+Anything else that changes, such as a tab's title, a tab's place or an agent's state, leaves the
+question as it is. A pane that closed in a session leaves Close Session as it is too.
+
 ## Launch
 
 A launch opens no connection until the app is on its way to the screen.
@@ -319,7 +346,10 @@ Require Face ID) works too, but it leaves the widgets, the watch and the notific
 - **Covered** only hides: nothing under it changes, so Control Center or iOS's own panel moves
   nothing. **Locked** also takes the keyboard away, with the root's keyboard room held
   (`PadHold`), so no pane is resized, and gives it back afterwards.
-  An agent's last answer ([last-answer.md](last-answer.md)) is let go of and its sheet closed.
+  An agent's last answer ([last-answer.md](last-answer.md)) is let go of and its sheet closed, and so is
+  an agent's request ([agent-choices.md](agent-choices.md)). An answer to one that was tapped before the lock and
+  hasn't left doesn't leave any more, and neither does Enter or Interrupt from an agent's row (`AppLock.locks`). A
+  message sent from Compose does: it goes to its agent once the connection is there.
 - **What goes on under it:** the connections, and the panes, which are current when it goes.
   **What doesn't:** keys, paste, dictation, drops, menu shortcuts and the focus the
   computer moves (`TerminalHost.locked`, `GhosttyTerminalView.takesNothing`), a program's
@@ -1064,6 +1094,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   back, so the error of a send the channel had says nothing of what left. It ends with
   `SendFateUnknown`, and `RexControl` doesn't call the request unsent. A socket that ends tells
   its senders at once: the channel may keep a message for as long as the computer reads nothing.
+- **How long a step may take.** The computer has 8 s to open a channel, and 8 s to answer a command. While any byte comes
+  over the link the answer may be behind it, so the wait starts again, up to 60 s in all
+  (`HeardLimit`). A computer that is off sends none, so there it stays 8 s.
+- **A pong and the messages before it.** A pong passes messages that lie unread in the socket's inbox, so a
+  ping measures the connection and not its reader. `StreamSocket.pingBehindMessages()` is for a reader that
+  must have used them: its pong waits until they were taken and the next one was asked for.
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
   another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
   computer waits.

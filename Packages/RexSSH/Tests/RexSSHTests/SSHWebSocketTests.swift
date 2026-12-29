@@ -143,6 +143,45 @@ final class SSHWebSocketTests: XCTestCase {
         }
     }
 
+    /// A pane's pong counts when what came before it was used: a plain one passes the messages
+    /// that nobody has read yet, and this one doesn't.
+    func testAPongBehindMessagesWaitsUntilTheyWereUsed() async throws {
+        let link = rig.link()
+        let socket = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.terminal.v1", ownsLink: true)
+        socket.resume()
+        let s = SSHDataSocket(socket)
+        // How many messages each held pong still has before it.
+        let held: @Sendable () async throws -> [Int] = { try await link.loop.submit { socket.heldPongs.map(\.unread) }.get() }
+        try await within(10) {
+            for i in 1...2 { try await s.send(Data([UInt8(i)])) }
+            // Its pong comes after everything the server sent before it, and passes it here.
+            try await s.ping()
+        }
+        let ping = Task { try await s.pingBehindMessages() }
+        await until { (try? await held()) == [2] }
+        for i in 1...2 {
+            let got = try await within(10) { try await s.receive() }
+            XCTAssertEqual(got, Data([UInt8(i)]))
+            // The last message was taken and may not be used yet.
+            let left = try await held()
+            XCTAssertEqual(left, [2 - i])
+        }
+        let third = Task { try await s.receive() }
+        try await within(10) { try await ping.value }
+        // With a `receive` waiting there is nothing to wait for.
+        try await within(10) { try await s.pingBehindMessages() }
+        try await s.send(Data([3]))
+        let last = try await within(10) { try await third.value }
+        XCTAssertEqual(last, Data([3]))
+
+        // One that is held ends with the socket.
+        let cut = Task { try await s.pingBehindMessages() }
+        await until { (try? await held()) == [0] }
+        s.abort()
+        let error = await failure(within: 2) { try await cut.value }
+        XCTAssertEqual((error as? URLError)?.code, .cancelled)
+    }
+
     // MARK: What was sent, and how it ended
 
     /// The upgrade is right, and then the server reads nothing more.

@@ -784,5 +784,13 @@ import Testing
         b.refuses = { late.calls.contains("status") }
         #expect(await b.handle(Self.action(.enter)) == .changed)
         #expect(late.written.isEmpty)
+        // Or while the text waits for its turn: that is asked as the last thing.
+        let last = FakeChannel()
+        let c = actions(last)
+        var on = false
+        c.refuses = { on }
+        last.beforeWrite = { on = true }
+        #expect(await c.handle(Self.action(.enter)) != .sent)
+        #expect(last.written.isEmpty)
     }
 }
