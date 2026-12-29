@@ -1262,7 +1262,7 @@ session an agent has open, so only an agent that names it itself (Qwen Code, on 
 none. After Rex is updated the next status has the others. The field is there only for a registered
 phone, through a Rex server of this computer.
 
-`root` is there on a computer that can have the root program (step 14): the processor it has to be built
+`root` (from 0.14.0) is there on a computer that can have the root program (step 14): the processor it has to be built
 for, `x86_64` or `aarch64`. It says nothing of whether the program is installed. Only a phone registered
 here sees it, only through a Rex server of this computer, and only while one of those has a Tailscale
 address or a name from this phone (`known_as`): the push names the computer by it.
