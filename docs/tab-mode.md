@@ -84,7 +84,8 @@ A chip shows up to three pane icons, the tab's title and its status (`TabChip`, 
   questions show from one view laid over the row, not from a chip: chips are drawn only in
   view, and the question stays up while they are drawn again, scrolled away or moved. Each
   question holds the ids it was asked about, so its answer closes that tab even after the
-  computer reordered the tabs, and while one is up another tap asks nothing
+  computer reordered the tabs, and nothing once what it said is no longer true
+  ([architecture.md](architecture.md), Close questions), and while one is up another tap asks nothing
   (`StripRoutesTests`, `StripViewTests`). The rename alert shows in the middle, as alerts do.
 - A move shows at once and is held for the server. A server without `session.move_window`
   offers no Move rows. Chips aren't dragged: a sideways drag scrolls the row.
