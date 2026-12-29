@@ -160,6 +160,8 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     var takePicture: (WKWebView, WKSnapshotConfiguration, @escaping @MainActor (UIImage?) -> Void) -> Void = { web, config, done in
         web.takeSnapshot(with: config) { picture, _ in done(picture) }
     }
+    /// Puts something up over the page. Tests refuse or delay it here, as UIKit may.
+    var putUp: (PreviewBrowser, UIViewController) -> Void = { $0.present($1, animated: true) }
     private let onClose: () -> Void
     /// Go in the address line, with the text typed.
     private let onAddress: (@MainActor (String, PreviewBrowser) -> Void)?
@@ -172,7 +174,23 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     private weak var keyboardHolder: UIResponder?
     /// The load that failed, for Try Again.
     private var failed: URL?
-    private var downloads: [ObjectIdentifier: URL] = [:]
+    /// Files on their way, each at its place in the phone's temporary folder.
+    private(set) var downloads: [ObjectIdentifier: URL] = [:]
+    /// Files that arrived and are to go to the share sheet, the first one first.
+    private var files: [SharedFile] = []
+    var arrived: [URL] { files.map(\.url) }
+    /// What the page asks and waits for an answer to, the first one first: they go before the files.
+    private(set) var questions: [PageQuestion] = []
+    /// The first question's alert or the first file's share sheet, from when it was asked for until
+    /// it went, and whether it was seen up: the system gets a share sheet ready for a moment, or
+    /// longer, before it shows.
+    private var asked: UIViewController?
+    private var askedWasUp = false
+    /// Looks since it was asked for that found nothing up, and how often it was asked for again.
+    private var looks = 0
+    private var tries = 0
+    /// A look at whether what was asked for came up, or went, is on its way.
+    private var willLook = false
 
     private let titleLabel = UILabel()
     private let hostLabel = UILabel()
@@ -921,8 +939,14 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
             web.removeFromSuperview()
         }
         webView = nil
-        for file in downloads.values { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        for file in downloads.values { Self.remove(file) }
         downloads = [:]
+        // One in a share sheet goes when that sheet is done, or gone.
+        files = []
+        asked = nil
+        // The page still waits for these answers, and WebKit with it.
+        for question in questions { question.cancel() }
+        questions = []
         onClose()
         if Self.current === self { Self.current = nil }
         if let holder = keyboardHolder { Self.giveKeyboardBack(to: holder, tries: 20) }
@@ -1047,13 +1071,15 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
             let alert = UIAlertController(title: "Sign in to \(host)", message: challenge.protectionSpace.realm, preferredStyle: .alert)
             alert.addTextField { $0.placeholder = "Name"; $0.autocapitalizationType = .none; $0.autocorrectionType = .no; $0.textContentType = .username }
             alert.addTextField { $0.placeholder = "Password"; $0.isSecureTextEntry = true; $0.textContentType = .password }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.resume(returning: (.cancelAuthenticationChallenge, nil)) })
-            alert.addAction(UIAlertAction(title: "Sign In", style: .default) { [weak alert] _ in
+            let question = PageQuestion(alert) { answer.resume(returning: (.cancelAuthenticationChallenge, nil)) }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak question] _ in question?.cancel() })
+            alert.addAction(UIAlertAction(title: "Sign In", style: .default) { [weak alert, weak question] _ in
                 let user = alert?.textFields?.first?.text ?? "", password = alert?.textFields?.last?.text ?? ""
-                answer.resume(returning: (.useCredential, URLCredential(user: user, password: password, persistence: .forSession)))
+                question?.answered {
+                    answer.resume(returning: (.useCredential, URLCredential(user: user, password: password, persistence: .forSession)))
+                }
             })
-            // UIKit shows it once the sheet has finished rising, when it asks sooner than that.
-            present(alert, animated: true)
+            ask(question)
         }
     }
 
@@ -1062,18 +1088,136 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in done.resume() })
-            present(alert, animated: true)
+            let question = PageQuestion(alert) { done.resume() }
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak question] _ in question?.cancel() })
+            ask(question)
         }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
         await withCheckedContinuation { done in
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: false) })
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in done.resume(returning: true) })
-            present(alert, animated: true)
+            let question = PageQuestion(alert) { done.resume(returning: false) }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak question] _ in question?.cancel() })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak question] _ in question?.answered { done.resume(returning: true) } })
+            ask(question)
         }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo) async -> String? {
+        await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+            let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+            alert.addTextField { $0.text = defaultText }
+            let question = PageQuestion(alert) { done.resume(returning: nil) }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak question] _ in question?.cancel() })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert, weak question] _ in
+                question?.answered { done.resume(returning: alert?.textFields?.first?.text ?? "") }
+            })
+            ask(question)
+        }
+    }
+
+    // MARK: What waits to come up over the page
+
+    /// The page stands still until it has its answer, so none may get lost.
+    private func ask(_ question: PageQuestion) {
+        guard !closed else { return question.cancel() }
+        questions.append(question)
+        showNext()
+    }
+
+    /// One thing at a time is over the page: what the page asks, and a file that arrived, wait
+    /// under each other, the menu, a share sheet and Mark Up Page until that has gone. UIKit drops
+    /// what is asked for meanwhile, also when the other thing was asked for first and isn't up yet,
+    /// and tells the view below neither that nor when something over it goes. So while something
+    /// waits, this looks again a few times a second.
+    ///
+    /// UIKit can also refuse with nothing else over the page. What isn't up after `patience` looks is
+    /// asked for again, `mostTries` times in all; then a question is answered as cancelled.
+    private func showNext() {
+        guard !closed else { return }
+        if let up = asked {
+            if presentedViewController === up {
+                askedWasUp = true
+            } else if askedWasUp {
+                return gone(up)
+            } else if presentedViewController != nil {
+                asked = nil
+            } else if UIApplication.shared.applicationState != .background {
+                looks += 1
+                if looks >= Self.patience(for: up) {
+                    tries += 1
+                    if tries >= Self.mostTries { return giveUp(up) }
+                    asked = nil
+                }
+            }
+        }
+        if asked == nil, presentedViewController == nil,
+           let next: UIViewController = questions.first?.alert ?? files.first.map({ shareSheet($0) }) {
+            asked = next
+            looks = 0
+            // An alert UIKit took but still holds back must not be asked for twice: that is an exception.
+            if next.presentingViewController == nil { putUp(self, next) }
+            askedWasUp = presentedViewController === next
+        }
+        // A share sheet says itself when it is done: up, with nothing behind it, there is nothing
+        // to look for. A question's alert can go without a tap on it.
+        let sharesLast = askedWasUp && asked is UIActivityViewController && files.count == 1
+        guard !willLook, !questions.isEmpty || !(files.isEmpty || sharesLast) else { return }
+        willLook = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.willLook = false
+            self?.showNext()
+        }
+    }
+
+    static let mostTries = 3
+
+    /// Two seconds for an alert, which comes up at once or not at all, and ten for a share sheet,
+    /// which the system gets ready first.
+    private static func patience(for up: UIViewController) -> Int { up is UIActivityViewController ? 40 : 8 }
+
+    private func giveUp(_ up: UIViewController) {
+        if up is UIActivityViewController { say(Messages.downloadFailed) }
+        gone(up)
+    }
+
+    private func shareSheet(_ file: SharedFile) -> UIViewController {
+        let sheet = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceItem = moreButton
+        // The sheet holds the file until it is done, also when the browser closed or went on.
+        sheet.completionWithItemsHandler = { [weak self, weak sheet] _, _, _, _ in
+            file.remove()
+            guard let self else { return }
+            // Also by a sheet that came up so late that another was asked for.
+            self.files.removeAll { $0 === file }
+            if let sheet, sheet === self.asked { self.asked = nil }
+            self.next()
+        }
+        return sheet
+    }
+
+    /// The question or the file that was up is done with: the next one's turn.
+    private func gone(_ up: UIViewController) {
+        guard up === asked else { return }
+        asked = nil
+        if let i = questions.firstIndex(where: { $0.alert === up }) {
+            let question = questions.remove(at: i)
+            // A tapped button gives its answer as the alert goes; one that went without gets it here.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { question.cancel() }
+        } else if !files.isEmpty {
+            files.removeFirst()
+        }
+        next()
+    }
+
+    private func next() {
+        if asked == nil {
+            askedWasUp = false
+            tries = 0
+        }
+        showNext()
     }
 
     // MARK: Downloads
@@ -1089,7 +1233,10 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                   completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString)", isDirectory: true)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return completionHandler(nil) }
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            say(Messages.downloadFailed)
+            return completionHandler(nil)
+        }
         let name = (suggestedFilename as NSString).lastPathComponent
         let file = folder.appendingPathComponent(name.isEmpty ? "download" : name)
         downloads[ObjectIdentifier(download)] = file
@@ -1099,21 +1246,67 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     /// The file goes to the share sheet, and leaves the phone's temporary folder with it.
     func downloadDidFinish(_ download: WKDownload) {
         guard let file = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceItem = moreButton
-        sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        guard !closed, presentedViewController == nil else {
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-            return
-        }
-        present(sheet, animated: true)
+        guard !closed else { return Self.remove(file) }
+        files.append(SharedFile(file))
+        showNext()
+    }
+
+    private static func remove(_ file: URL) {
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) {
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-        }
-        Notice.shared.show(Messages.downloadFailed, style: .neutral)
+        if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) { Self.remove(file) }
+        guard !closed else { return }
+        say(Messages.downloadFailed)
+    }
+}
+
+/// Something a page asks (an alert, a confirm, a prompt, the sign-in form) and stands still for. It is answered
+/// once: by the button tapped, or as cancelled when its alert went without one or the browser closed.
+@MainActor
+final class PageQuestion {
+    let alert: UIAlertController
+    private var cancelled: (() -> Void)?
+
+    init(_ alert: UIAlertController, cancelled: @escaping () -> Void) {
+        self.alert = alert
+        self.cancelled = cancelled
+    }
+
+    func answered(_ answer: () -> Void) {
+        guard cancelled != nil else { return }
+        cancelled = nil
+        answer()
+    }
+
+    func cancel() {
+        guard let cancelled else { return }
+        answered(cancelled)
+    }
+}
+
+/// A file that arrived, in a folder of its own in the phone's temporary folder. It is deleted once: when
+/// its share sheet says it is done, or when neither the browser nor a sheet holds it any more.
+@MainActor
+private final class SharedFile {
+    let url: URL
+    private var removed = false
+
+    init(_ url: URL) { self.url = url }
+
+    func remove() {
+        guard !removed else { return }
+        removed = true
+        Self.delete(url)
+    }
+
+    deinit {
+        if !removed { Self.delete(url) }
+    }
+
+    private nonisolated static func delete(_ url: URL) {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 }
 

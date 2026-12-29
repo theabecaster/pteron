@@ -489,7 +489,7 @@ import RexKit
         await settle()
         #expect(m.front.openRequest == nil)
         m.releaseLinks()
-        await settle()
+        await eventually { m.front.openRequest != nil }
         #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
     }
 
@@ -500,7 +500,7 @@ import RexKit
         m.openLink(try url("rexduo://waiting"))
         m.openLink(try url("rexduo://open"))
         m.releaseLinks()
-        await settle()
+        await eventually { m.front.openRequest != nil }
         #expect(m.front.openRequest?.selection.windowID == "w1")
     }
 
@@ -548,7 +548,7 @@ import RexKit
         load(s, tabs: ["w1": ["b1"], "w2": ["b2"]], blocked: ["b2"])
         m.releaseLinks()
         m.openLink(try url("rexduo://waiting"))
-        await settle()
+        await eventually { m.front.openRequest != nil }
         #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
     }
 

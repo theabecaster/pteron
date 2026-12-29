@@ -16,13 +16,16 @@ import Testing
     final class World {
         let clock = TestClock()
         var reloads = 0
+        /// Snapshots that are on disk. The next timer is set in the same turn.
+        var wrote = 0
         var machines: [GlanceInput.Machine] = []
         var sourceReads = 0
 
         init() { clock.passes = false }
 
         var parts: GlanceWriter.Parts {
-            GlanceWriter.Parts(now: { self.clock.now }, sleep: { [clock] in await clock.sleep($0) }, reload: { self.reloads += 1 })
+            GlanceWriter.Parts(now: { self.clock.now }, sleep: { [clock] in await clock.sleep($0) }, reload: { self.reloads += 1 },
+                               wrote: { _, _, _ in self.wrote += 1 })
         }
 
         func writer(_ store: GlanceStore?, mode: GlanceWriter.Mode = .live(only: nil)) -> GlanceWriter {
@@ -35,9 +38,10 @@ import Testing
         /// Lets a timer that was just set reach its sleep, moves the clock, and lets what woke
         /// up finish.
         func pass(_ seconds: TimeInterval) async {
-            for _ in 0..<20 { await Task.yield() }
+            await clock.settled()
             clock.advance(by: seconds)
-            for _ in 0..<20 { await Task.yield() }
+            await clock.settled()
+            // For what must not happen.
             try? await Task.sleep(nanoseconds: 30_000_000)
         }
     }
@@ -152,7 +156,7 @@ import Testing
         w.becameActive()
         world.machines = [machine(working: 1)]
         w.changed(newWaiting: true)
-        for _ in 0..<20 { await Task.yield() }
+        await world.clock.settled()
         world.clock.advance(by: 0.5)
         // The timer's write and the flush now run side by side.
         world.machines = [machine(waiting: [wait("b1")], working: 1)]
@@ -242,11 +246,11 @@ import Testing
         world.machines = [machine(working: 1)]
         w.changed(newWaiting: false)
         await world.pass(2)
-        await eventually { s.read().snapshot?.seq == 1 }
+        await eventually { world.wrote == 1 }
         await world.pass(899)
         #expect(s.read().snapshot?.seq == 1)
         await world.pass(1)
-        await eventually { s.read().snapshot?.seq == 2 }
+        await eventually { world.wrote == 2 }
         #expect(s.read().snapshot?.seq == 2 && s.read().snapshot?.asOf == world.clock.now)
         await eventually { world.reloads == 2 }
         #expect(world.reloads == 2)
@@ -254,7 +258,7 @@ import Testing
         world.machines = [machine(working: 1, link: .stale)]
         w.changed(newWaiting: false)
         await world.pass(2)
-        await eventually { s.read().snapshot?.seq == 3 }
+        await eventually { world.wrote == 3 }
         await world.pass(2000)
         #expect(s.read().snapshot?.seq == 3)
         world.clock.release()

@@ -16,11 +16,15 @@ import UIKit
         var asked: [String] = []
         var cancels = 0
         private var pending: [CheckedContinuation<AppLock.Answer, Never>] = []
+        /// Checks that were answered and don't run on yet.
+        private var waking = 0
 
         var parts: AppLock.Parts {
             AppLock.Parts(now: { self.now }, isActive: { self.active }, check: { reason in
                 self.asked.append(reason)
-                return await withCheckedContinuation { self.pending.append($0) }
+                let answer = await withCheckedContinuation { self.pending.append($0) }
+                self.waking -= 1
+                return answer
             }, cancel: {
                 self.cancels += 1
                 self.answer(.refused)
@@ -30,10 +34,18 @@ import UIKit
         func answer(_ a: AppLock.Answer) {
             let all = pending
             pending = []
+            waking += all.count
             for p in all { p.resume(returning: a) }
         }
 
-        func settle() async { for _ in 0..<20 { await Task.yield() } }
+        /// What was answered has run on, and a check the lock began has asked.
+        func settle() async {
+            await eventually { waking == 0 }
+            await mainTurn()
+        }
+
+        /// iOS is asked: the check of a setting begins on another thread.
+        func question() async { await eventually { !pending.isEmpty } }
 
         /// Unlock is tapped and iOS lets the person in.
         func pass(_ lock: AppLock) async {
@@ -47,7 +59,7 @@ import UIKit
 
         /// A check of `lock` that iOS answers with `a`, its panel over the app meanwhile.
         func panel(_ lock: AppLock, _ a: AppLock.Answer) async {
-            await settle()
+            await question()
             lock.resigned()
             active = false
             answer(a)
@@ -110,7 +122,7 @@ import UIKit
     @Test func aShortTripAsksForNothingAndAMinuteDoes() async {
         let world = World(), lock = AppLock(on: false, parts: world.parts)
         async let turned = lock.turn(on: true)
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         #expect(await turned == .passed && lock.state == .open)
         let before = world.asked.count
@@ -146,7 +158,7 @@ import UIKit
         away(lock, world, 3600)
         #expect(lock.locks == 0, "off")
         async let turned = lock.turn(on: true)
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         #expect(await turned == .passed)
         away(lock, world, 59)
@@ -164,7 +176,7 @@ import UIKit
         await world.panel(lock, .passed)
         #expect(lock.locks == 1 && lock.state == .open)
         async let off = lock.turn(on: false)
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         #expect(await off == .passed && lock.locks == 1)
     }
@@ -172,19 +184,19 @@ import UIKit
     @Test func turningItOnOrOffNeedsTheCheck() async {
         let world = World(), lock = AppLock(on: false, parts: world.parts)
         async let cancelled = lock.turn(on: true)
-        await world.settle()
+        await world.question()
         world.answer(.refused)
         #expect(await cancelled == .refused && lock.state == .off)
         async let on = lock.turn(on: true)
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         #expect(await on == .passed && lock.state == .open)
         async let refused = lock.turn(on: false)
-        await world.settle()
+        await world.question()
         world.answer(.refused)
         #expect(await refused == .refused && lock.state == .open)
         async let off = lock.turn(on: false)
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         #expect(await off == .passed && lock.state == .off)
     }

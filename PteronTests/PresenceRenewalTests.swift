@@ -84,9 +84,16 @@ struct PresenceRenewalTests {
         var helpers: HelperStandIn { world.helpers }
 
         /// A minute passes, for the registrar's clock and for the held wait.
-        func minute() async {
+        /// `heardBy`: who is told again then, after which the next wait begins.
+        func minute(heardBy told: [UUID] = []) async {
+            let before = told.map { helpers[$0].presence.count }, waits = ticks.sleeps.count
             world.clock.now = world.clock.now.addingTimeInterval(PresenceRenewal.every)
             ticks.advance(by: PresenceRenewal.every)
+            if !told.isEmpty {
+                await eventually {
+                    ticks.sleeps.count > waits && zip(told, before).allSatisfy { helpers[$0].presence.count > $1 }
+                }
+            }
             await world.quiet()
         }
     }
@@ -122,7 +129,7 @@ struct PresenceRenewalTests {
         let before = [server, other].map { s.helpers[$0].presence.count }
         #expect(s.ticks.sleeps == [60])
         for minute in 1...5 {
-            await s.minute()
+            await s.minute(heardBy: [server, other])
             for (i, id) in [server, other].enumerated() {
                 #expect(s.helpers[id].presence.count == before[i] + minute, "minute \(minute)")
                 #expect(s.helpers[id].presence.allSatisfy { $0 })
@@ -145,7 +152,7 @@ struct PresenceRenewalTests {
 
     @Test func goingToTheBackgroundSaysSoOnceAndEndsTheRepeats() async {
         let s = await inFront([server])
-        await s.minute()
+        await s.minute(heardBy: [server])
         let before = s.helpers[server].presence.count
         s.push.enteredBackground()
         await eventually { s.helpers[server].presence.count == before + 1 }
@@ -167,9 +174,9 @@ struct PresenceRenewalTests {
         await eventually { s.helpers[server].presence.last == true }
         await s.world.quiet()
         let before = s.helpers[server].presence.count
-        await s.minute()
+        await s.minute(heardBy: [server])
         #expect(s.helpers[server].presence.count == before + 1)
-        await s.minute()
+        await s.minute(heardBy: [server])
         #expect(s.helpers[server].presence.count == before + 2)
         #expect(s.helpers[server].presence.suffix(2) == [true, true])
         s.ticks.release()
@@ -183,7 +190,7 @@ struct PresenceRenewalTests {
         s.push.becameActive()
         await s.world.quiet()
         let before = s.helpers[server].presence.count
-        await s.minute()
+        await s.minute(heardBy: [server])
         #expect(s.helpers[server].presence.count == before + 1)
         s.ticks.release()
     }
@@ -206,7 +213,7 @@ struct PresenceRenewalTests {
         await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
         let before = s.helpers[server].presence.count
-        await s.minute()
+        await s.minute(heardBy: [server])
         #expect(s.helpers[server].presence.count == before + 1)
         s.ticks.release()
     }
@@ -218,7 +225,7 @@ struct PresenceRenewalTests {
         s.push.becameActive()
         await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
-        await s.minute()
+        await s.minute(heardBy: [server])
         #expect(s.helpers[server].presence.count >= 2)
         #expect(s.helpers[other].presence.isEmpty && s.helpers[other].count("push_presence") == 0)
         s.ticks.release()

@@ -200,9 +200,7 @@ struct PairingTests {
 
         /// Lets the check's task run to its answer.
         func settle() async {
-            for _ in 0..<50 {
-                if case .checking = model.step { await Task.yield() } else { return }
-            }
+            await eventually { if case .checking = model.step { false } else { true } }
         }
     }
 
@@ -938,7 +936,10 @@ struct PairingTests {
         private var held: [NWConnection] = []
 
         init() throws {
-            listener = try NWListener(using: .tcp, on: .any)
+            // On the loopback address only (`PageServer`).
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            listener = try NWListener(using: parameters)
             listener.newConnectionHandler = { [weak self] c in
                 guard let self else { return }
                 self.held.append(c)

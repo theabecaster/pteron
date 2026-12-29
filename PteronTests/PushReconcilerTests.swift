@@ -186,6 +186,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.turns = [.refuse(429, retryAfter: 120)]
         await r.run(studio)
+        await eventually { !w.clock.sleeps.isEmpty }
         await w.quiet()
         #expect(w.gateway.seen.count == 1 && r.limit == PushReconciler.Limit(retryAt: w.clock.now.addingTimeInterval(120)))
         #expect(w.clock.sleeps == [120])
@@ -237,7 +238,7 @@ struct PushReconcilerTests {
 
         // Retry starts again.
         await r.run(studio, by: .person)
-        await eventually { w.gateway.seen.count == 12 }
+        await eventually { w.gateway.seen.count == 12 && r.stopped == [studio] }
         await w.quiet()
         #expect(w.gateway.seen.count == 12 && r.stopped == [studio])
 
@@ -653,6 +654,7 @@ struct PushReconcilerTests {
         w.helpers.add(mini, name: "Mini")
         w.intents[mini] = .paused
         r.reconcileAll()
+        await eventually { !w.clock.sleeps.isEmpty }
         await w.quiet()
         #expect(w.clock.sleeps == [60] && w.store.value == before)
         w.clock.advance(by: 59)
@@ -844,6 +846,7 @@ struct PushReconcilerTests {
         }
         let registers = w.helpers[studio].count("register_push")
         r.helperLost(studio)
+        await eventually { r.stopped == [studio] }
         await w.quiet()
         #expect(w.helpers[studio].count("register_push") == registers && r.stopped == [studio])
         if case .failed = r.helpers[studio] {} else { Issue.record("the row says it could not reconnect") }
@@ -1102,7 +1105,7 @@ struct PushReconcilerTests {
         r.hidesText = { true }
         w.prefs.requireFaceID = true
         r.textHidingChanged()
-        await eventually { !r.cannotHide.isEmpty }
+        await eventually { !r.cannotHide.isEmpty && !r.isBusy(studio) }
         await w.quiet()
         #expect(r.cannotHide == [studio] && w.prefs.helpersToHide == [studio])
         #expect(r.helpers[studio] == .running(pushEnabled: true) && r.isSettled(studio))

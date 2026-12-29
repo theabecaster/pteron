@@ -2005,9 +2005,14 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
     port may differ) is never shown, the error page included. Copy Link and Share give that
     address with the page's path. A link that leaves the server shows its own host.
   - A response the page can't show, or an attachment, downloads to the phone's temporary folder
-    and goes to the share sheet. A new-window link opens in the same view. Basic or Digest auth
-    gets a small form, kept for the session only. A failed load shows "Couldn't load
-    localhost:3000" with Try Again. Light and dark come from the page's own CSS.
+    and goes to the share sheet. One that arrives while something else is over the page (a message
+    of the page, the menu, Mark Up Page, another file's sheet) gets its sheet after that, and one
+    that fails says so on the browser. A page's alert, confirm or prompt and the sign-in form wait
+    in the same line, before the files (`showNext`): the page stands still until it is answered, so
+    each is answered once, as cancelled when the browser closes first or UIKit keeps refusing to
+    show it. A file is deleted when its share sheet is done or gone, also after the browser closed.
+    A new-window link opens in the same view. Basic or Digest auth gets a small form, kept for the
+    session only. A failed load shows "Couldn't load localhost:3000" with Try Again. Light and dark come from the page's own CSS.
   - A tap on the address edits it, as in Safari: the field holds the shown address and the path,
     and Go resolves it with `PortAddress`, which reads only the port lists the app holds (no call,
     no network). Forms: `localhost:3000`, `127.0.0.1:3000`, `:3000`, `[::1]:3000` and

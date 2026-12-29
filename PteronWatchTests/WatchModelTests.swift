@@ -18,14 +18,13 @@ import Testing
             await withCheckedContinuation { waiting.append((until, $0)) }
         }
 
+        /// Once somebody sleeps, moves the clock on. What wakes runs a moment later.
         func advance(by seconds: TimeInterval) async {
-            for _ in 0..<20 { await Task.yield() }
+            await eventually { !waiting.isEmpty }
             now = now.addingTimeInterval(seconds)
             let due = waiting.filter { $0.until <= now }
             waiting.removeAll { $0.until <= now }
             for sleeper in due { sleeper.wake.resume() }
-            for _ in 0..<20 { await Task.yield() }
-            try? await Task.sleep(nanoseconds: 30_000_000)
         }
 
         func release() {
@@ -73,8 +72,10 @@ import Testing
         await m.reload()
         #expect(m.screen.age == nil && !m.screen.dimmed)
         await clock.advance(by: GlanceFreshness.agingAfter)
+        await eventually { m.screen.age == .asOf(written) }
         #expect(m.screen.age == .asOf(written))
         await clock.advance(by: GlanceFreshness.staleAfter)
+        await eventually { m.screen.age == .refresh }
         #expect(m.screen.age == .refresh && m.screen.dimmed)
         clock.release()
     }
