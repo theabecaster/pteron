@@ -847,7 +847,7 @@ public final class TerminalStream {
         control.inputActivity.remove(ObjectIdentifier(self))
         control.streamStopped(self)
         // The resume window runs from the moment the socket goes; an earlier drop keeps its time.
-        if live || droppedAt == nil { droppedAt = .now }
+        if live || droppedAt == nil { droppedAt = now() }
         live = false
         endSnapshotTurn()
         ws?.abort()
@@ -1009,7 +1009,8 @@ public final class TerminalStream {
     /// Counts the early sockets kept through a wait, so that one's age limit does nothing
     /// for a later one.
     private var earlySerial = 0
-    /// The time, for an early socket's age. Tests set it.
+    /// The time: an early socket's age, how long ago the stream dropped, and the limit of
+    /// `sendOnce`. Tests set it.
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
     /// The wait for a kept early socket's age limit. Apart from `sleep`, which tests skip:
     /// skipping this one would close every kept socket at once.
@@ -1262,7 +1263,7 @@ public final class TerminalStream {
     /// since, and the time it keeps a stream for hasn't passed.
     private var canResume: Bool {
         guard token != nil, let droppedAt else { return false }
-        return ContinuousClock.now - droppedAt < resumeWindow
+        return now() - droppedAt < resumeWindow
     }
 
     /// The control connection's client count when this stream was last welcomed
@@ -1927,7 +1928,7 @@ public final class TerminalStream {
         // says what comes next (`moved(to:)`, `moveFailed()`). The screen stays, behind the fence.
         if isMoving {
             fence.raise(exact: hasScreen)
-            droppedAt = .now
+            droppedAt = now()
             dropWhileMoving = code
             return
         }
@@ -1942,7 +1943,7 @@ public final class TerminalStream {
     /// ends as any closed pane.
     private func holdClose(code: Int, gen myGen: Int) {
         fence.raise(exact: hasScreen)
-        droppedAt = .now
+        droppedAt = now()
         isMoving = true
         dropWhileMoving = code
         closeHeld = true
@@ -1977,7 +1978,7 @@ public final class TerminalStream {
         }
         fence.raise(exact: hasScreen)
         sink?.streamStatus(.reconnecting)
-        droppedAt = .now
+        droppedAt = now()
         // 1013: the server dropped the stream (e.g. too much output piled up); a resume can't work.
         if code == 1013 { token = nil }
         let sleep = self.sleep, delay = resumeDelay
@@ -2624,9 +2625,9 @@ public final class TerminalStream {
                          settle: Duration = .zero, ended: @escaping @MainActor (Delivery) -> Void) -> Bool {
         // Behind the fence it is not sent later either: what it answered may be gone.
         guard !stopped, link.isConnected, !text.isEmpty, !fence.isUp else { ended(.unsent); return false }
-        let latest = ContinuousClock.now + limit
-        var work = Work(action: nil) { [link, sleep, write = writeRequest(text)] in
-            guard ContinuousClock.now <= latest else { throw RexError.unsent("too late") }
+        let latest = now() + limit
+        var work = Work(action: nil) { [link, sleep, now, write = writeRequest(text)] in
+            guard now() <= latest else { throw RexError.unsent("too late") }
             if let wait = hold?(), wait > .zero { await sleep(wait) }
             if let still, !still() { throw RexError.unsent("no longer wanted") }
             _ = try await link.call(write.method, write.payload)
