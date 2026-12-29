@@ -729,6 +729,16 @@ final class SnapshotBufferTests: XCTestCase {
         XCTAssertEqual(buffer.take(), Array("GHOSTSNP".utf8))
     }
 
+    func testAPrefixIsACopyAndLeavesTheBufferWhole() {
+        var buffer = SnapshotBuffer(limit: 1 << 20, blockSize: 1000)
+        let want = (0..<3500).map { UInt8($0 % 251) }
+        XCTAssertTrue(append(&buffer, want))
+        for n in [0, 1, 999, 1000, 1001, 2750, 3500] { XCTAssertEqual(buffer.prefix(n), Array(want.prefix(n))) }
+        XCTAssertEqual(buffer.prefix(9999), want, "no more than there is")
+        XCTAssertEqual(buffer.take(), want)
+        XCTAssertEqual(buffer.prefix(10), [])
+    }
+
     func testPastTheLimitItRefusesAndFreesWhatItHeld() {
         var buffer = SnapshotBuffer(limit: 10_000, blockSize: 4096)
         XCTAssertTrue(append(&buffer, [UInt8](repeating: 1, count: 9000)))

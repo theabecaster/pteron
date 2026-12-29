@@ -224,6 +224,29 @@ final class GhosttyCoreTests: XCTestCase {
         XCTAssertEqual(third.rows[0].glyphs.count, 5)
     }
 
+    /// Decoded through READY only: the screen is there, and a program's hold is not taken over,
+    /// because nothing follows that would end it.
+    func testARestoreThroughReadyHasTheScreenAndNoHold() throws {
+        let source = GhosttyCore(cols: 30, rows: 4)
+        for i in 0..<2000 { feed(source, "line \(i)\r\n") }
+        feed(source, "\u{1b}[?2026h> prompt")
+        let snapshot = try XCTUnwrap(source.encodeSnapshot())
+        let core = GhosttyCore()
+        core.restore(snapshot: snapshot, ready: true) { XCTAssertNotNil($0) }
+        core.sync()
+        XCTAssertEqual(core.gridSize.cols, 30)
+        XCTAssertEqual(core.gridSize.rows, 4)
+        XCTAssertEqual(core.cursorPosition.y, source.cursorPosition.y)
+        let frame = GhosttyFrameBuilder(atlas: GhosttyGlyphAtlas(pointSize: 12, scale: 2))
+        XCTAssertTrue(frame.update(core: core))
+        XCTAssertEqual(frame.rows[3].glyphs.count, 7, "the last row, without its blank")
+        feed(core, "!")
+        XCTAssertTrue(frame.update(core: core))
+        XCTAssertEqual(frame.rows[3].glyphs.count, 8, "no hold")
+        core.restore(snapshot: Array(snapshot.prefix(60)), ready: true) { XCTAssertNil($0) }
+        core.sync()
+    }
+
     // MARK: Restores under a selection
 
     /// The core owns the reference a selection drag is anchored with, and a restore frees it

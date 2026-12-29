@@ -1,0 +1,365 @@
+import RexKit
+import XCTest
+@testable import Pteron
+@testable import RexKit
+
+/// When a pane shows the early picture, where it lies, and everything that ends it
+/// (TerminalHost+EarlyPicture.swift). The maker is the test's own.
+@MainActor
+final class EarlyPictureHostTests: XCTestCase {
+    private var window: UIWindow!
+    private var panes = PaneBaseline()
+
+    override func setUp() async throws {
+        panes = PaneBaseline()
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 600))
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
+        window.isHidden = false
+    }
+
+    override func tearDown() async throws {
+        for v in window.subviews {
+            (v as? TerminalHost)?.stop()
+            v.removeFromSuperview()
+        }
+        window.isHidden = true
+        window = nil
+        let gone = await panes.cleared()
+        XCTAssertTrue(gone, "LEAKCHECK \(name): \(panes.left) panes left")
+    }
+
+    @MainActor
+    private final class Maker {
+        var asked: [(request: SnapshotPicture.Request, job: SnapshotPicture.Job, done: @MainActor (SnapshotPicture.Picture?) -> Void)] = []
+        func answer(_ size: CGSize = CGSize(width: 360, height: 300), cursorRow: Int = 3) {
+            asked.last?.done(SnapshotPicture.Picture(image: UIImage(), size: size, cursorRow: cursorRow, rowHeight: 15))
+        }
+    }
+
+    private struct Pane {
+        let host: TerminalHost
+        let stream: TerminalStream
+        let maker: Maker
+        let snapshot: [UInt8]
+    }
+
+    private static let welcome: [UInt8] = [0x81] + [UInt8](repeating: 0xAB, count: 16) + [0, 0, 0] + [0x60, 0xEA, 0, 0] + [7, 0, 0, 0, 0, 0, 0, 0]
+
+    private func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+
+    /// A pane on screen whose stream is live and whose snapshot has not come. `old`: it shows a
+    /// screen from before.
+    private func pane(old: Bool = false, delay: TimeInterval = 0.02) async throws -> Pane {
+        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        let stream = TerminalStream(control: control, sessionID: "s", blockID: "b")
+        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        let maker = Maker()
+        host.voiceOver = { false }
+        host.hardwareKeyboard = { false }
+        host.early.delay = delay
+        host.early.chipDelay = 0.05
+        host.early.make = { maker.asked.append(($0, $1, $2)) }
+        host.frame = CGRect(x: 0, y: 0, width: 360, height: 500)
+        window.addSubview(host)
+        host.layoutIfNeeded()
+        let started = await eventually { stream.gen > 0 && stream.isFenced }
+        XCTAssertTrue(started)
+        let source = GhosttyCore(cols: 40, rows: 10)
+        source.feed(Array("the screen\r\n$ ".utf8))
+        source.sync()
+        let p = Pane(host: host, stream: stream, maker: maker, snapshot: try XCTUnwrap(source.encodeSnapshot()))
+        try stream.acceptWelcome(Self.welcome, gen: stream.gen, fresh: true, collectSnapshot: true)
+        if old {
+            begin(p)
+            await finish(p)
+            XCTAssertTrue(host.hasScreen)
+            stream.fence.raise(exact: true)
+        }
+        return p
+    }
+
+    /// The snapshot up to READY.
+    private func begin(_ p: Pane) {
+        _ = p.host.streamGhosttySnapshot(.begin)
+        p.snapshot.withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
+        _ = p.host.streamGhosttySnapshot(.ready)
+    }
+
+    /// The snapshot's end, and the fence down.
+    private func finish(_ p: Pane) async {
+        XCTAssertTrue(p.host.streamGhosttySnapshot(.end(complete: true)))
+        let parsed = await eventually { p.host.hasScreen }
+        XCTAssertTrue(parsed)
+        p.stream.fence.arrived()
+        let down = await eventually { !p.stream.isFenced }
+        XCTAssertTrue(down)
+    }
+
+    /// A pane that shows a picture.
+    private func covered(old: Bool = false) async throws -> Pane {
+        let p = try await pane(old: old)
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        p.maker.answer()
+        XCTAssertNotNil(p.host.early.view)
+        return p
+    }
+
+    // MARK: When
+
+    func testASlowSnapshotShowsItsScreenUntilTheLiveOneIsThere() async throws {
+        let p = try await covered()
+        XCTAssertEqual(p.maker.asked[0].request.bytes, p.snapshot, "the bytes through READY")
+        XCTAssertEqual(p.host.early.view?.frame, p.host.bounds, "opaque over the whole pane")
+        XCTAssertTrue(p.host.early.view?.isOpaque == true)
+        XCTAssertTrue(p.host.streamGhosttySnapshot(.end(complete: true)))
+        let parsed = await eventually { p.host.hasScreen }
+        XCTAssertTrue(parsed)
+        XCTAssertNotNil(p.host.early.view, "it stays while the fence is up")
+        var atTheFall: Bool?
+        p.stream.whenCurrent { atTheFall = p.host.early.view == nil }
+        p.stream.fence.arrived()
+        let down = await eventually { !p.stream.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertEqual(atTheFall, true, "gone before the fence releases anything")
+        await pause(0.15)
+        XCTAssertNil(p.host.statusChipText)
+    }
+
+    func testAFastSnapshotMakesNone() async throws {
+        let p = try await pane(delay: 0.3)
+        begin(p)
+        await finish(p)
+        XCTAssertNil(p.host.early.work)
+        await pause(0.4)
+        XCTAssertEqual(p.maker.asked.count, 0)
+    }
+
+    func testAFastLinkWithALongSnapshotMakesNone() async throws {
+        let p = try await pane()
+        begin(p)
+        [UInt8](repeating: 0, count: 300 << 10).withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
+        await pause(0.2)
+        XCTAssertEqual(p.maker.asked.count, 0)
+    }
+
+    func testNoneForAReaderOrVoiceOverOrACoveredPane() async throws {
+        let setups: [(String, @MainActor (TerminalHost) -> Void)] = [
+            ("VoiceOver", { $0.voiceOver = { true } }), ("board", { $0.setCovered(true) }), ("locked", { $0.setLocked(true) }),
+            ("find", { $0.openFind(text: "x", focus: false) }), ("selecting", { $0.selecting = true }),
+        ]
+        for (name, setup) in setups {
+            let p = try await pane(old: true)
+            setup(p.host)
+            begin(p)
+            await pause(0.15)
+            XCTAssertEqual(p.maker.asked.count, 0, name)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    // MARK: Its end
+
+    private var enders: [(String, @MainActor (TerminalHost) -> Void)] {
+        [
+            ("begin", { _ = $0.streamGhosttySnapshot(.begin) }),
+            ("cut short", { _ = $0.streamGhosttySnapshot(.end(complete: false)) }),
+            ("reset", { $0.streamReset(cols: 80, rows: 24) }),
+            ("dropped", { $0.streamStatus(.reconnecting) }),
+            ("closed", { $0.streamStatus(.ended("gone")) }),
+            ("park", { $0.park() }),
+            ("warm", { $0.warm() }),
+            ("stop", { $0.stop() }),
+            ("board", { $0.setCovered(true) }),
+            ("window away", { $0.setWindowAway(true) }),
+            ("theme", { $0.applyTheme($0.theme) }),
+            ("text size", { $0.setFontSize($0.fontSize + 1) }),
+            ("width", { $0.frame.size.width = 300; $0.layoutIfNeeded() }),
+            ("fence", { $0.streamFence(false, screen: false) }),
+        ]
+    }
+
+    func testEverythingThatEndsAPicture() async throws {
+        for (name, end) in enders {
+            let p = try await covered()
+            end(p.host)
+            XCTAssertNil(p.host.early.view, name)
+            XCTAssertFalse(p.host.subviews.contains { $0 is EarlyPictureView }, name)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    func testARestoreThatFailsEndsIt() async throws {
+        let p = try await covered()
+        // It begins as a snapshot, so it is taken, and its decoding fails.
+        let broken = [UInt8](repeating: 0xff, count: 64)
+        p.host.snapshot.reset()
+        (Array(p.snapshot.prefix(40)) + broken).withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
+        XCTAssertTrue(p.host.streamGhosttySnapshot(.end(complete: true)))
+        let gone = await eventually { p.host.early.view == nil }
+        XCTAssertTrue(gone)
+        XCTAssertFalse(p.host.hasScreen)
+    }
+
+    func testAPictureOnItsWayNeverShowsAfterAnyOfThem() async throws {
+        for (name, end) in enders where name != "width" {
+            let p = try await pane()
+            begin(p)
+            let asked = await eventually { p.maker.asked.count == 1 }
+            XCTAssertTrue(asked, name)
+            end(p.host)
+            XCTAssertTrue(p.maker.asked[0].job.isCancelled, "\(name): no GPU work after this")
+            p.maker.answer()
+            XCTAssertNil(p.host.early.view, name)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    func testAPictureForAnotherWidthOrForAPaneNowReadIsNotShown() async throws {
+        for change in [{ $0.frame.size.width = 300 }, { $0.openFind(text: "x", focus: false) }] as [@MainActor (TerminalHost) -> Void] {
+            let p = try await pane(old: true)
+            begin(p)
+            let asked = await eventually { p.maker.asked.count == 1 }
+            XCTAssertTrue(asked)
+            change(p.host)
+            p.maker.answer()
+            XCTAssertNil(p.host.early.view)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    // MARK: Input
+
+    func testNothingTypedUnderItIsHeld() async throws {
+        let p = try await covered(old: true)
+        p.stream.send(text: "rm ")
+        XCTAssertEqual(p.stream.fence.heldCount, 0)
+        p.host.performFromPalette(.pageUp)
+        XCTAssertNil(p.host.early.view)
+        p.stream.send(text: "x\r")
+        XCTAssertEqual(p.stream.fence.heldCount, 0, "nor after it went, behind the same fence")
+    }
+
+    func testNoTouchReachesThePaneUnderIt() async throws {
+        let p = try await covered(old: true)
+        let tap = UITapGestureRecognizer()
+        XCTAssertFalse(p.host.gestureRecognizer(tap, shouldReceive: UITouch()))
+        XCTAssertTrue(p.host.hitTest(CGPoint(x: 180, y: 450), with: nil) is EarlyPictureView, "beside a small picture too")
+        p.host.dropPicture()
+        XCTAssertTrue(p.host.gestureRecognizer(tap, shouldReceive: UITouch()))
+    }
+
+    func testATouchPicksThePaneAndUncoversOnlyAnOldScreen() async throws {
+        for old in [true, false] {
+            let p = try await covered(old: old)
+            var focused = 0
+            p.host.onFocus = { focused += 1 }
+            p.host.early.view?.touchesEnded([], with: nil)
+            XCTAssertEqual(focused, 1)
+            XCTAssertEqual(p.host.early.view == nil, old)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    func testFindCopySelectAllAndScrollKeysNeedAnOldScreen() async throws {
+        let actions: [(String, @MainActor (TerminalHost) -> Void)] = [
+            ("find", { $0.performFind(.open) }), ("find menu", { $0.findFromMenu() }),
+            ("copy", { $0.performFromPalette(.copy) }), ("select all", { $0.performFromPalette(.selectAll) }),
+            ("page", { $0.performFromPalette(.pageDown) }), ("prompt", { $0.performFromPalette(.promptPrevious) }),
+            ("page key", { $0.unboundKeyDown(usage: .keyboardPageUp, flags: []) }),
+        ]
+        for old in [true, false] {
+            for (name, act) in actions {
+                let p = try await covered(old: old)
+                act(p.host)
+                XCTAssertEqual(p.host.early.view == nil, old, "\(name), old screen: \(old)")
+                if !old { XCTAssertFalse(p.host.findOpen, name) }
+                p.host.stop()
+                p.host.removeFromSuperview()
+            }
+        }
+    }
+
+    // MARK: Its place
+
+    func testItsPlace() {
+        func y(_ rows: Int, cursor: Int, height: CGFloat) -> CGFloat {
+            EarlyPicture.origin(of: CGSize(width: 360, height: CGFloat(rows) * 5), cursorRow: cursor, rowHeight: 5, height: height).y
+        }
+        XCTAssertEqual(y(50, cursor: 49, height: 500), 0, "shorter than the pane: at the top")
+        XCTAssertEqual(y(50, cursor: 49, height: 200), -50, "the keyboard is up: its last row at the bottom")
+        XCTAssertEqual(y(50, cursor: 25, height: 200), -50)
+        XCTAssertEqual(y(50, cursor: 0, height: 200), 0, "a cleared screen: the prompt stays in view")
+        XCTAssertEqual(y(50, cursor: 4, height: 200), -20)
+    }
+
+    func testTheKeyboardAndASheetOnlyMoveIt() async throws {
+        let p = try await pane()
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        p.maker.answer(CGSize(width: 360, height: 480), cursorRow: 31)
+        let view = try XCTUnwrap(p.host.early.view)
+        XCTAssertEqual(view.imageView.frame.minY, 0)
+        p.host.frame.size.height = 300
+        p.host.layoutIfNeeded()
+        XCTAssertTrue(p.host.early.view === view)
+        XCTAssertEqual(view.imageView.frame.maxY, 300, accuracy: 0.01)
+        p.host.setSheetCover(100)
+        XCTAssertEqual(view.imageView.frame.maxY, 200, accuracy: 0.01)
+        XCTAssertEqual(view.frame, p.host.bounds)
+    }
+
+    // MARK: Its chip
+
+    func testLoadingHistoryComesAfterAWhileAndGoesWithThePicture() async throws {
+        let p = try await covered()
+        XCTAssertNil(p.host.statusChipText)
+        let said = await eventually { p.host.statusChipText == "Loading history…" }
+        XCTAssertTrue(said)
+        XCTAssertEqual(p.host.statusChipFrame.minY, 8, "at the top, not under the loader")
+        p.host.dropPicture()
+        XCTAssertNil(p.host.statusChipText)
+    }
+
+    func testAnotherChipStays() async throws {
+        let p = try await pane(old: true)
+        p.host.applyStatus("Resized elsewhere")
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        p.maker.answer()
+        await pause(0.15)
+        XCTAssertEqual(p.host.statusChipText, "Resized elsewhere")
+        p.host.dropPicture()
+        XCTAssertEqual(p.host.statusChipText, "Resized elsewhere")
+    }
+
+    func testAnOldScreenUncoveredBehindTheFenceSaysReconnecting() async throws {
+        let p = try await covered(old: true)
+        p.host.dropPicture()
+        XCTAssertTrue(p.stream.isFenced)
+        let said = await eventually { p.host.statusChipText == "Reconnecting…" }
+        XCTAssertTrue(said)
+    }
+
+    // MARK: No old frame at the end
+
+    func testTheKeptFrameOfAnAppThatWasAwayEndsUnderThePicture() async throws {
+        let p = try await pane(old: true)
+        // As the app left with this screen on show, and came back to a stream that catches up.
+        XCTAssertTrue(p.host.away.left(showing: (40, 10), hasScreen: true, inWindow: true))
+        p.host.term.holdWhileAway()
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        p.maker.answer()
+        XCTAssertFalse(p.host.term.awayHold, "the live screen is drawn under the picture before the picture goes")
+    }
+}
