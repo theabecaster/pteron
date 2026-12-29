@@ -123,6 +123,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                     self.write(confirmed: text, since: stamp)
                 }
             }
+            files?.moment = { [weak self] in
+                guard let self else { return (false, { Messages.paneChanged }) }
+                let stamp = self.stampNow()
+                return (stamp.input.connected && !self.stream.isFenced, { [weak self] in
+                    if let self { self.changed(since: stamp) } else { Messages.paneChanged }
+                })
+            }
             files?.whenCurrent = { [weak self] body in
                 guard let self else { return body() }
                 self.stream.whenCurrent(body)

@@ -1095,8 +1095,12 @@ and paths stay as typed. Only a tap on ✎ opens it.
     `Upload 31 MB on Cellular` above 25 MB; and `Insert shot.png` where the computer has no fs
     block for it (Windows, another host's pane, an older Rex): that sends the file as + does, which
     types its path into the pane. Not with ssh, tmux or a container in front: a notice says so. The
-    program is looked at again after every wait and until the last byte leaves. The file leaves the
-    draft as it goes, and comes back only when it is certain that nothing was typed.
+    file is a message of its own: on disk before its upload starts (On disk first), which it does
+    only in a connected pane that is as it was at the tap (One moment), and tried once. The program is looked
+    at again until the turn that would tell the computer that the file is whole (`FileUploader`,
+    `mayFinish`): only that makes it type. The upload may take minutes, so by then the program alone counts,
+    not the stamp. The file is back in the draft when nothing was typed, and a draft of its own that
+    says so when that isn't known.
   - **Send** writes the text, an empty line, then one path a line, escaped for a shell and as it is
     elsewhere (`PathInsert`), with no space at the end. With ssh, tmux or a container in front, or
     on Windows, nothing is sent: a notice offers Copy Path and the draft stays. A program that
