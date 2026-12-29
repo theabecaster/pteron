@@ -17,6 +17,7 @@ final class ThrottledSocketTests: XCTestCase {
         relay = try SlowRelay(to: XCTUnwrap(URL(string: address)?.port), bytesPerSecond: 256 * 1024)
         var policy = ReconnectPolicy()
         policy.pongDeadline = 1
+        policy.pongDeadlineLongCall = 4
         policy.waits = [0.2]
         control = RexControl(address: "http://127.0.0.1:\(try await relay.start())",
                              client: ClientInfo(name: "test", version: "0", label: "test"), governor: ReconnectGovernor(policy: policy))
@@ -28,34 +29,35 @@ final class ThrottledSocketTests: XCTestCase {
         server?.stop()
     }
 
-    /// Half a megabyte takes 2 s, and the pong is behind it, a second after its deadline.
+    /// Half a megabyte takes 2 s. The ping leaves while it arrives, and its pong is behind it.
     func testAReplyThatIsStillArrivingIsNoSilence() async throws {
         server.reply("block_creator.list", ["fill": String(repeating: "x", count: 512 * 1024)])
         try await control.connect()
         let control = control!
-        var drops: [Duration] = []
-        let start = ContinuousClock.now
-        control.onStateChange = { if case .failed = $0 { drops.append(ContinuousClock.now - start) } }
-        var answered: Duration?
-        let call = Task {
-            _ = try? await control.call("block_creator.list")
-            answered = ContinuousClock.now - start
-        }
-        await pump()
-        control.checkLiveness()
-        await call.value
+        var drops = 0
+        control.onStateChange = { if case .failed = $0 { drops += 1 } }
+        let before = relay.passed
+        let call = Task { (try? await control.call("block_creator.list")) != nil }
+        let arriving = await eventually { relay.passed > before + 16 * 1024 }
+        XCTAssertTrue(arriving)
 
-        XCTAssertEqual(drops, [], "dropped while the reply arrived")
-        XCTAssertGreaterThan(answered ?? .zero, .milliseconds(1500), "the whole reply came, later than the pong's deadline")
+        // Throws when the connection is dropped first.
+        let pinged = ContinuousClock.now
+        try await control.ping()
+        XCTAssertGreaterThan(ContinuousClock.now - pinged, .seconds(1), "a pong inside the plain deadline proves nothing")
+        let answered = await call.value
+        XCTAssertTrue(answered)
+        XCTAssertEqual(drops, 0)
 
-        // The connection that is up now goes silent.
-        let up = await eventually { control.state == .connected }
-        XCTAssertTrue(up)
-        drops = []
+        // The computer goes silent. No ping is out, so this one finds it.
         relay.hold()
-        control.checkLiveness()
-        let ended = await eventually { !drops.isEmpty }
-        XCTAssertTrue(ended, "a computer that says nothing is given up")
+        let asked = ContinuousClock.now
+        do {
+            try await control.ping()
+            XCTFail("a pong came through a relay that passes nothing")
+        } catch {}
+        XCTAssertEqual(drops, 1)
+        XCTAssertGreaterThan(ContinuousClock.now - asked, .milliseconds(900), "given up at the deadline, not by an error")
     }
 }
 
@@ -67,6 +69,7 @@ private final class SlowRelay: @unchecked Sendable {
     private let port: NWEndpoint.Port
     private let rate: Int
     private var held = false
+    private var fromServer = 0
     private var connections: [NWConnection] = []
 
     init(to port: Int, bytesPerSecond: Int) throws {
@@ -88,6 +91,9 @@ private final class SlowRelay: @unchecked Sendable {
 
     func start() async throws -> UInt16 { try await listener.listen(on: queue) }
 
+    /// The server's bytes that went through so far.
+    var passed: Int { queue.sync { fromServer } }
+
     /// From now on nothing passes, either way, and both ends stay open.
     func hold() { queue.sync { held = true } }
 
@@ -106,6 +112,7 @@ private final class SlowRelay: @unchecked Sendable {
                 if isComplete || error != nil { to.cancel() }
                 return
             }
+            if slowly { self.fromServer += data.count }
             to.send(content: data, completion: .idempotent)
             let wait = slowly ? Double(data.count) / Double(self.rate) : 0
             self.queue.asyncAfter(deadline: .now() + wait) { self.pass(from: from, to: to, slowly: slowly) }

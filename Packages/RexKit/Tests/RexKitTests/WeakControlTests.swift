@@ -60,6 +60,11 @@ final class WeakControlTests: XCTestCase {
             let second = await S.openBesideABurst(c)
             XCTAssertEqual(second.attempts, [], "\(c)")
             XCTAssertEqual(second.panes.map(\.sockets), [1, 1], "\(c)")
+            // The ticket comes behind the burst, when the socket opened beside its request is too
+            // old for a HELLO (`EarlySocket`). It goes on a new one, and nothing else is tried.
+            XCTAssertEqual(second.calls.filter { $0.method == "data.connect" }.count, 1, "\(c)")
+            XCTAssertEqual(second.dataSockets, 2, "\(c)")
+            XCTAssertFalse(second.panes[1].failed, "\(c)")
             XCTAssertTrue(second.panes[1].live, "\(c)")
         }
     }
