@@ -1419,6 +1419,49 @@ final class StreamFenceTests: XCTestCase {
         }
     }
 
+    /// The pane's tab moves with a write out: it left, so nothing says that it wasn't sent. A key
+    /// held behind it never left, and that is said.
+    func testAMoveSaysNothingOfAWriteThatHasLeft() async {
+        for held in [false, true] {
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            notices = []
+            link.held = [Self.write]
+            s.send(text: "a")
+            _ = await eventually { link.waitingCount == 1 }
+            if held {
+                _ = await dropAndWaitForResume(link, s)
+                s.send(text: "\r")
+            }
+            let stamp = s.inputStamp
+            s.moved(to: "session:other")
+            XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+            XCTAssertEqual(notices, held ? [waiting] : [], "held: \(held)")
+            link.held = []
+            link.release()
+            await settle()
+            XCTAssertEqual(link.written, ["a"])
+        }
+    }
+
+    /// The same with a message's text out and its Return queued: only the message says what became of it.
+    func testAMoveLeavesItToAMessageThatHadBegun() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        s.moved(to: "session:other")
+        link.held = []
+        link.release()
+        let ended = await eventually { !ends.isEmpty }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(ends, [.partial])
+        XCTAssertEqual(notices, [])
+        XCTAssertEqual(link.written, ["message"])
+    }
+
     /// A focus report alone waits as the screen changes behind the fence: nobody typed it, so nothing
     /// is said and nothing counts as typed or lost.
     func testAFocusReportTheFenceDropsIsNoInput() async {

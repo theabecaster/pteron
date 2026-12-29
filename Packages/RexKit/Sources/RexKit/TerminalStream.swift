@@ -960,10 +960,11 @@ public final class TerminalStream {
         guard session != sessionID else { return }
         sessionID = session
         token = nil
-        // The fence goes up first, so what is typed from here on doesn't go without what is lost.
-        if !stopped, inFlight && textIsOut || inputQueue.contains(where: { !Self.isFocusReport($0) }) {
+        // The fence goes up first, so what is typed from here on doesn't go without what is lost. Its
+        // notice is for what never left; a message that had begun to leave says itself what became of it.
+        if !stopped, inFlight && textIsOut || queueHoldsInput {
             fence.raise(exact: hasScreen)
-            fence.noteDropped()
+            if queueHoldsInput || fence.heldCount > 0, !queueHoldsBegunMessage { fence.noteDropped() }
         }
         dropInput()
         guard !stopped else { return }
