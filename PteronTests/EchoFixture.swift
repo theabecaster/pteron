@@ -44,6 +44,19 @@ struct EchoFixture: Decodable {
         return try JSONDecoder().decode(EchoFixture.self, from: Data(contentsOf: url))
     }
 
+    /// The same session on a link that brings one of the two later than recorded, from the first key on:
+    /// the screen after the answers, or the answers after the screen. They come on two connections.
+    func late(screen: Double = 0, answers: Double = 0) -> EchoFixture {
+        guard let first = steps.first(where: { $0.seq != nil })?.t else { return self }
+        var out = self
+        for i in steps.indices where steps[i].t >= first {
+            if steps[i].out != nil { out.steps[i].t += screen }
+            if steps[i].answered != nil { out.steps[i].t += answers }
+        }
+        out.steps = out.steps.enumerated().sorted { ($0.element.t, $0.offset) < ($1.element.t, $1.offset) }.map(\.element)
+        return out
+    }
+
     static func bytes(hex: String) -> [UInt8] {
         var out: [UInt8] = []
         out.reserveCapacity(hex.count / 2)
@@ -90,6 +103,8 @@ final class EchoPlayer {
         /// The last mark passed, if any.
         var mark: String?
         var overlay: EchoOverlay?
+        /// The number a key was typed with, or the last one an answer is for.
+        var seq: Int?
     }
 
     let fixture: EchoFixture
@@ -143,13 +158,13 @@ final class EchoPlayer {
         var mode: EchoInputMode?
         var foreground: String?
 
-        func after(_ event: Event) {
+        func after(_ event: Event, seq: Int? = nil) {
             core.sync()
             for generation in asked.take() {
                 modeRequests += 1
                 derived.append((clock.now + fixture.rtt, .reply(generation)))
             }
-            each(Moment(time: clock.now, event: event, mark: mark, overlay: core.publishedEcho))
+            each(Moment(time: clock.now, event: event, mark: mark, overlay: core.publishedEcho, seq: seq))
         }
 
         func run(until t: Double) {
@@ -198,7 +213,7 @@ final class EchoPlayer {
                 core.echoAnswered(through: seq, at: step.t)
                 derived.removeAll { if case .settle = $0.what { return true } else { return false } }
                 derived.append((step.t + EchoPredictor.settle, .settle(step.t)))
-                after(.answered)
+                after(.answered, seq: seq)
             } else if let name = step.mark {
                 mark = name
                 after(.mark(name))
@@ -217,7 +232,7 @@ final class EchoPlayer {
                     kind = .boundary(newLine: step.newLine ?? false)
                 }
                 core.echoTyped(kind, in: place, seq: seq, at: step.t)
-                after(.typed(kind))
+                after(.typed(kind), seq: seq)
             }
         }
         run(until: (fixture.steps.last?.t ?? 0) + 2)
@@ -265,6 +280,13 @@ struct EchoFrame {
         if ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &info) == GHOSTTY_SUCCESS, info.viewport_has_value, info.visible {
             cursor = .init(col: Int(info.viewport_x), row: Int(info.viewport_y))
         }
+    }
+
+    /// Where the program's cursor stands: the terminal's, or the one cell painted inverse.
+    var programCursor: EchoOverlay.Point? {
+        if let cursor { return cursor }
+        let painted = rows.indices.flatMap { y in rows[y].indices.filter { rows[y][$0].inverse }.map { EchoOverlay.Point(col: $0, row: y) } }
+        return painted.count == 1 ? painted[0] : nil
     }
 
     /// The characters of a row as the user sees them, with the guesses drawn over it.

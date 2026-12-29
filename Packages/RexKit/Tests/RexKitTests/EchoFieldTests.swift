@@ -473,6 +473,23 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertEqual(p.c.resets + p.c.mismatched, 0)
     }
 
+    /// The screen is always a key ahead of the answers: what it shows confirms the keys answered so far.
+    func testScreensAheadOfTheirAnswersConfirm() {
+        let p = Pane()
+        p.proven("a")
+        for (n, key) in "bcdefghijklmno".enumerated() {
+            p.s.type(String(key))
+            p.show(p.text + String(key))
+            p.s.answer(n + 1)
+            XCTAssertEqual(p.c.confirmed, n + 1)
+            p.s.advance(0.14)
+            p.s.tick()
+        }
+        p.s.type("p")
+        XCTAssertEqual(p.line, "> abcdefghijklmnop")
+        XCTAssertEqual(p.c.capped, 0)
+    }
+
     // MARK: Several characters in one write
 
     func testACorrectedWordShowsAtOnce() {

@@ -192,6 +192,10 @@ scenarios=(
   # A sentence typed to Claude Code over a link with a 1 s round trip, twice: predictions are on
   # from the first answers.
   "predict-agent|predict-agent.vt|-echoScript predict-agent.json -echoLoops 2 -echoDelay 1000 -replayFontSize 6"
+  # Words typed to either agent at 60×50, with a transcript that fills the screen: what finding the
+  # field costs, and each finished screen.
+  "predict-field-claude|predict-agent.vt|-echoScript predict-field-claude.json -echoLoops 3"
+  "predict-field-codex|predict-agent.vt|-echoScript predict-field-codex.json -echoLoops 3"
   # A fast link (5 ms): the gate is there and stays off. Beside it the same with no gate: a
   # key must cost the main thread the same in both.
   "predict-fast|predict.bin|-echoScript predict.json -echoLoops 3 -echoDelay 5 -replayFontSize 8"

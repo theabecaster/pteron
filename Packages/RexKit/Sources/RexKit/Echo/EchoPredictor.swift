@@ -1060,14 +1060,15 @@ extension EchoPredictor {
         if e.closed, answered == e.keys.count, shows(seen.text, e, answered) {
             e.confirmed = answered
         } else if !e.tentative || grid.updates.ended > f.endedBefore {
-            // The keys of one call are proven together.
-            for j in (e.confirmed + 1)..<(answered + 1) where j == e.keys.count || e.keys[j].seq != e.keys[j - 1].seq {
+            // The keys of one call are proven together. The screen may be ahead of the answers: what it
+            // shows proves every key before it too, and of those the answered ones are confirmed.
+            for j in (e.confirmed + 1)..<(e.keys.count + 1) where j == e.keys.count || e.keys[j].seq != e.keys[j - 1].seq {
                 // A line's proof is the cursor behind its first key too, also when the line has ended: a
                 // typed space looks like an empty row.
                 guard shows(seen.text, e, j),
                       e.states[j].cursor == grid.cursorX && y == seen.row || e.closed && !e.tentative,
                       !Self.sameView(e.states[e.confirmed], e.states[j], start: e.start) else { continue }
-                e.confirmed = j
+                e.confirmed = max(before, min(j, answered))
                 break
             }
         }

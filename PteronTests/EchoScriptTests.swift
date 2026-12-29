@@ -220,6 +220,60 @@ final class EchoScriptTests: XCTestCase {
 
     // MARK: In an agent's field
 
+    /// The keys the design allows a guess for (docs/terminal.md, Predicted echo), counted from the
+    /// recording and what the program shows, without the predictor: every key of a line but the ones that
+    /// prove it, up to two cells before the row's end.
+    private struct AllowedKeys {
+        let cols: Int
+        /// The numbers of the keys that may be drawn, as many times as each stands for keys.
+        private(set) var keys: [Int: Int] = [:]
+        private var line: (start: Int, cursor: Int)?
+        /// What the keys of the last line made of it, from its start.
+        private var text: (start: Int, typed: [UInt32]) = (0, [])
+        private var answered = (through: 0, at: -1.0)
+        var count: Int { keys.values.reduce(0, +) }
+
+        init(cols: Int) { self.cols = cols }
+
+        /// `row` has just what was typed on the line, up to `col`.
+        func isTyped(_ row: ArraySlice<UInt32>, through col: Int) -> Bool {
+            let typed = text.typed.prefix(max(0, col + 1 - text.start))
+            return !typed.isEmpty && row.dropFirst(text.start).elementsEqual(typed)
+        }
+
+        mutating func see(_ m: EchoPlayer.Moment, before: EchoFrame?) {
+            guard let seq = m.seq else { return }
+            guard case .typed(let kind) = m.event else {
+                answered = (seq, m.time)
+                return
+            }
+            let backspaces: Int, typed: [UInt8]
+            switch kind {
+            case .char(let b): (backspaces, typed) = (0, [b])
+            case .backspace: (backspaces, typed) = (1, [])
+            case .edit(let n, let t): (backspaces, typed) = (n, Array(t))
+            case .boundary: return line = nil
+            }
+            let text = typed.count, seen = typed.map { $0 == 0x20 ? 0 : UInt32($0) }
+            if let (start, cursor) = line {
+                let left = cursor - backspaces, end = left + text
+                guard left > start || left == start && text == 0, text == 0 || end <= cols - 2 else { return line = nil }
+                keys[seq] = backspaces + text
+                self.text.typed = self.text.typed.dropLast(backspaces) + seen
+                line = end == start ? nil : (start, end)
+                return
+            }
+            guard backspaces == 0, let first = typed.first, answered.through >= seq - 1, answered.at + EchoPredictor.settle <= m.time,
+                  let before, let at = before.programCursor, at.col + text <= cols - 2 else { return }
+            let field = EchoScriptTests.field(before)
+            guard field.contains(at.row), let top = before.rows.indices.contains(field.lowerBound) ? before.rows[field.lowerBound] : nil else { return }
+            let opening = at == .init(col: 2, row: field.lowerBound) ? UInt32(first) : top[2].scalar
+            guard !"/!#?".unicodeScalars.contains(where: { $0.value == opening }) else { return }
+            line = (at.col, at.col + text)
+            self.text = (at.col, seen)
+        }
+    }
+
     /// What one recording of an agent's field showed, frame by frame.
     private struct FieldRun {
         var counters = EchoPredictor.Counters()
@@ -227,23 +281,24 @@ final class EchoScriptTests: XCTestCase {
         var taken: [String] = []
         /// Of the keys that were typed as a character, those on screen in the frame after it.
         var atOnce = 0, typed = 0
+        var allowed = 0
         /// Guesses drawn after the mark.
         var afterMark = 0
-        var ticks = 0
     }
 
     /// Plays a recording of Claude Code or Codex and checks every frame that shows a guess: it is in the
     /// field, on a cell without the program's text, and with exactly one cursor on screen.
-    private func playField(_ name: String, split: Bool, level: EchoLevel = .slow) throws -> FieldRun {
-        let fixture = try EchoFixture.load(name)
-        let player = EchoPlayer(fixture, level: level)
+    private func playField(_ name: String, split: Bool = false, screen: Double = 0, answers: Double = 0) throws -> FieldRun {
+        let fixture = try EchoFixture.load(name).late(screen: screen, answers: answers)
+        let player = EchoPlayer(fixture)
         player.splitsOutput = split
-        var run = FieldRun()
+        var run = FieldRun(), allowed = AllowedKeys(cols: fixture.cols)
         var last: EchoFrame?
         player.play { m in
             guard let frame = EchoFrame(player.core) else { return XCTFail("\(name): no frame") }
             defer { last = frame }
-            let at = "\(name) split=\(split) at \(m.time) \(m.event)"
+            allowed.see(m, before: last)
+            let at = "\(name) split=\(split) late=\(screen),\(answers) at \(m.time) \(m.event)"
             if let overlay = frame.overlay {
                 XCTAssertEqual(overlay.place, player.place, at)
                 XCTAssertEqual(frame.cursors, 1, "\(at): cursors on screen")
@@ -259,20 +314,23 @@ final class EchoScriptTests: XCTestCase {
                 let shown = frame.overlay?.cells.filter(\.hasGlyph).count ?? 0
                 if shown > last?.overlay?.cells.filter(\.hasGlyph).count ?? 0 { run.atOnce += 1 }
             }
-            // Every guess that went: the program shows it, in this row or in the one the field moved to,
-            // or a guess for a later key stands there.
+            // Every guess that went: the same character is still seen, in this row or in the one the field
+            // moved to, with all that stood before it. Or what is seen there is what later keys made of it.
             guard let before = last, let old = before.overlay else { return }
             if case .typed = m.event { return }
             for cell in old.cells where cell.hasGlyph {
                 let line = before.seen(cell.row)[...cell.col]
-                let kept = frame.overlay?.cells.contains { $0.col == cell.col && $0.row == cell.row } ?? false
-                    || frame.rows.indices.contains { frame.seen($0)[...cell.col] == line }
+                let kept = frame.rows.indices.contains { frame.seen($0)[...cell.col] == line }
+                    || allowed.isTyped(frame.seen(cell.row)[...cell.col], through: cell.col)
                 if !kept { run.taken.append("\(String(format: "%.3f", m.time)) \(m.event) '\(Character(Unicode.Scalar(cell.scalar)!))' at \(cell.col),\(cell.row)") }
             }
         }
         run.counters = player.counters
-        run.ticks = player.core.echo.ticks.load(ordering: .relaxed)
-        if Self.traces { print("ECHOTRACE \(name) split=\(split) at once \(run.atOnce)/\(run.typed) \(run.counters) taken=\(run.taken)") }
+        run.allowed = allowed.count
+        if Self.traces {
+            print("ECHOTRACE   allowed keys \(allowed.keys.keys.sorted())")
+            print("ECHOTRACE \(name) split=\(split) late=\(screen),\(answers) at once \(run.atOnce)/\(run.typed) allowed=\(run.allowed) \(run.counters) taken=\(run.taken)")
+        }
         return run
     }
 
@@ -290,6 +348,13 @@ final class EchoScriptTests: XCTestCase {
         return ["claude", "claude-full", "codex"].flatMap { agent in places.map { "\(agent)-\($0)" } } + ["codex-secret-48-150"]
     }()
 
+    /// How many of a recording's characters show in the frame after they were typed. In a sentence without
+    /// a pause that is 36% at 48 columns and 81% at 100: a line ends at its row's end.
+    private static func atOnce(_ name: String) -> Int {
+        let counts = ["message-48": 34, "message-100": 76, "edits-48": 38, "edits-100": 30, "words-100": 17, "busy-100": 44, "question-100": 26]
+        return counts.first { name.contains($0.key) }?.value ?? 0
+    }
+
     func testWhatIsTypedToAnAgentIsGuessedRightAndOnlyInItsField() throws {
         for name in Self.recordings {
             for split in [false, true] {
@@ -300,9 +365,26 @@ final class EchoScriptTests: XCTestCase {
                 // Claude Code moves "before" to the next row when it doesn't fit: its two guessed letters go.
                 let moved = name.hasPrefix("claude") && name.hasSuffix("message-100-1000")
                 XCTAssertEqual(run.taken.count, moved ? 2 : 0, "\(name) split=\(split): \(run.taken)")
-                // What isn't drawn is each line's proof, its first key or word.
-                if !name.contains("secret") { XCTAssertGreaterThan(Double(c.drawn), 0.85 * Double(c.placed), "\(name) split=\(split)") }
+                XCTAssertGreaterThan(run.allowed, 0, name)
+                XCTAssertGreaterThanOrEqual(Double(c.drawn), 0.9 * Double(run.allowed), "\(name) split=\(split)")
+                XCTAssertGreaterThanOrEqual(run.atOnce, Self.atOnce(name), "\(name) split=\(split): shown at once of \(run.typed)")
                 XCTAssertEqual(run.afterMark, 0, "\(name) split=\(split): nothing in a secret question")
+            }
+        }
+    }
+
+    /// Answers and screens come on two connections: either may be far behind the other.
+    func testAnAnswerFarFromItsScreenCostsNoGuess() throws {
+        for name in Self.recordings where name.contains("-48-") && !name.contains("secret") {
+            for (screen, answers) in [(0.1, 0.0), (0.2, 0), (0.3, 0), (0, 0.1), (0, 0.2), (0, 0.3)] {
+                let run = try playField(name, screen: screen, answers: answers)
+                let at = "\(name) screen +\(screen) answers +\(answers)"
+                XCTAssertEqual(run.counters.mismatched, 0, at)
+                XCTAssertEqual(run.counters.vanished, 0, at)
+                XCTAssertEqual(run.taken, [], at)
+                XCTAssertGreaterThanOrEqual(Double(run.counters.drawn), 0.9 * Double(run.allowed), at)
+                // The first key's proof comes later, so a few less than on time.
+                XCTAssertGreaterThanOrEqual(Double(run.atOnce), 0.7 * Double(Self.atOnce(name)), at)
             }
         }
     }

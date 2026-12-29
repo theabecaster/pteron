@@ -1232,6 +1232,8 @@ other program on the alternate screen draw no guess, typed ahead or not.
 - **Words count too.** What the system keyboard types in one write (a swiped word, a correction: up
   to 64 bytes, Backspaces and then ASCII) is guessed and proven as a whole. `TerminalStream.send` is
   told so (`edit`); a paste stays a boundary whatever it holds.
+- **Screens and answers come on two connections**, and either may be some 100 ms behind the other. A
+  screen ahead of the answers confirms the keys answered so far.
 - **The field moves.** On each finished screen the line is found again by its text, its field's mark
   and the cursor; a line that ended may be up to 4 rows higher. If two rows match, or none, it goes.
 - **Being wrong.** Contrary text hides the guesses at once. It counts as wrong only when everything

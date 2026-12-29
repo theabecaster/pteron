@@ -163,10 +163,11 @@ extension GhosttyCore {
         guard let p = echo.predictor, !p.isIdle || echo.owesPublish else { return false }
         echo.owesPublish = false
         let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
+        let looksAtFinished = p.inField && echo.updates.isFinished  // PERF
         let grid = GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates)
         if batchEnd { p.batchEnd(grid: grid, now: echo.now) } else { p.slice(grid: grid, now: echo.now) }
         let changed = echoPublish(&events)
-        EchoProbe.active?.cost(.feedSlice, since: began)  // PERF
+        EchoProbe.active?.cost(looksAtFinished ? .feedFinished : .feedSlice, since: began)  // PERF
         echoTrace(changed: changed)  // PERF
         return changed
     }
@@ -176,9 +177,11 @@ extension GhosttyCore {
     /// rows. The slice may end with the next update still open.
     func echoFinished(_ t: GhosttyTerminal) {
         guard let p = echo.predictor, p.inField else { return }
+        let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
         p.batchEnd(grid: GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates), now: echo.now)
         echoPublished = p.overlay
         echo.owesPublish = true
+        EchoProbe.active?.cost(.feedFinished, since: began)  // PERF
     }
 
     /// The kept frame has its guesses (`frameEcho`). Rows drawn while the update is open, for a scroll or
