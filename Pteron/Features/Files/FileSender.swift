@@ -57,13 +57,13 @@ final class FileSender {
 
     /// Whose files a send is for, told how it goes on as the sender of a message is
     /// (`TerminalStream.send(_:thenAlone:)`). It has the files itself, so its copies go when the
-    /// send ends in any way, and no notice offers Try Again.
+    /// send ends in any way, nothing is tried again, and no notice offers it.
     struct Owner {
-        /// Why the files can't go into the pane now, for a notice; nil while they can. Asked as
-        /// the send starts, after every wait and question, and until its last byte leaves.
+        /// Why the files can't go into the pane now, for a notice; nil while they can. The first is
+        /// asked once, as the upload starts after every wait and question. The second then too, and until
+        /// the computer is told that the last file is whole, which makes it type the paths.
+        var starts: @MainActor () -> String? = { nil }
         var refusal: @MainActor () -> String? = { nil }
-        /// The first byte is about to leave.
-        var leaves: @MainActor () -> Void
         /// Once, always.
         var ended: @MainActor (TerminalStream.Delivery) -> Void
     }
@@ -149,10 +149,10 @@ final class FileSender {
             owner?.ended(.unsent)
             return
         }
-        if let why = owner?.refusal() {
+        if let owner, let why = owner.starts() ?? owner.refusal() {
             claimed = false
             FileStaging.discard(files)
-            owner?.ended(.unsent)
+            owner.ended(.unsent)
             return notice.show(why, style: .neutral)
         }
         let names = files.map(\.name)
@@ -176,7 +176,6 @@ final class FileSender {
         #if DEBUG
         Self.logDigests(files)
         #endif
-        owner?.leaves()
         let turned = TurnedDown()
         Task { @MainActor in
             defer {
@@ -185,7 +184,10 @@ final class FileSender {
                 self.endBackground()
             }
             do {
-                try await up.send(items, progress: { sent, total in
+                try await up.send(items, retries: owner == nil ? FileUploader.retryLimit : 0, mayFinish: {
+                    turned.why = owner?.refusal()
+                    return turned.why == nil
+                }, progress: { sent, total in
                     self.progress(names, to: to, sent: sent, total: total, cancel: cancel)
                     // The computer types the paths once the last byte is there: none has been yet.
                     guard sent < total, turned.why == nil, let why = owner?.refusal() else { return }
@@ -197,7 +199,7 @@ final class FileSender {
                 self.notice.show(SendTarget.done(names, to: to), style: .neutral)
                 UIAccessibility.announce(SendTarget.done(names, to: to))
             } catch let f as FileUploader.Failure {
-                self.failed(f, files: files, to: to, over: view, for: owner)
+                self.failed(f, files: files, to: to, over: view, for: owner, turnedDown: turned.why != nil)
                 if f == .cancelled, let why = turned.why { self.notice.show(why, style: .neutral) }
             } catch {
                 self.failed(.lost(error.localizedDescription), files: files, to: to, over: view, for: owner)
@@ -214,13 +216,14 @@ final class FileSender {
     }
 
     private func failed(_ f: FileUploader.Failure, files: [StagedFile], to: String, over view: UIView?,
-                        for owner: Owner?) {
+                        for owner: Owner?, turnedDown: Bool = false) {
         let what = SendTarget.what(files.map(\.name))
         var retry: Notice.Action? = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view) }
         var f = f
         if let owner {
-            // Stopped after the last byte: the computer may have typed the path all the same.
-            if f == .cancelled, shownPercent == 100 { f = .unconfirmed }
+            // Stopped after the last byte: the computer may have typed the path all the same. Not
+            // when it was never told that this was the last.
+            if f == .cancelled, shownPercent == 100, !turnedDown { f = .unconfirmed }
             FileStaging.discard(files)
             retry = nil
             owner.ended(f == .unconfirmed ? .unknown : .refused)

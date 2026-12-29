@@ -23,10 +23,8 @@ final class ComposeIntake {
 
     private let store: DraftStore?
     private var loading: Task<Void, Never>?
-    /// The app has shown since its launch. Until then a notice would be seen by nobody, and one
-    /// that is due waits (`unsaid`).
+    /// The app has shown since its launch. Until then a notice would be seen by nobody.
     private var shown = false
-    private var unsaid = false
     /// The drafts on disk were read, or none are kept.
     private var loaded: Bool
     /// What was handed over before that. It is added after: an item may be among those already
@@ -36,8 +34,6 @@ final class ComposeIntake {
     private var saving: Task<Void, Never>?
     private var unsaved = false
     private var number = 0
-    /// Messages whose fate is known since the last write: their marks go with the next one.
-    private var ended: [UUID] = []
     /// How many writes failed in a row.
     private var failures = 0
     static let saveDelay: Duration = .milliseconds(500)
@@ -55,15 +51,7 @@ final class ComposeIntake {
         loaded = store == nil
         slots = ComposeSlots(keptIn: store?.files)
         slots.changed = { [weak self] in self?.changed() }
-        slots.leaves = { [weak self] message in
-            // Without a mark the drafts on disk still offer it: written again soon.
-            if self?.store?.leaves(message.id, files: message.files.flatMap { [$0.id, $0.original].compactMap(\.self) } + (message.joined ?? [])) == false { self?.changed() }
-        }
-        slots.ended = { [weak self] id in
-            guard let self, self.store != nil else { return }
-            self.ended.append(id)
-            self.changed()
-        }
+        slots.secure = { [weak self] in await self?.secure() ?? false }
         slots.opened = { [weak self] in self?.draftsChanged?() }
     }
 
@@ -318,10 +306,6 @@ final class ComposeIntake {
     /// disk refused before.
     func load() {
         shown = true
-        if unsaid {
-            unsaid = false
-            say(Messages.sentUnknown)
-        }
         guard store != nil, loading == nil else { return }
         guard !loaded else {
             // Tries again as from the start, without a second notice.
@@ -352,11 +336,7 @@ final class ComposeIntake {
             for h in handed where !add(h.item, to: h.key, show: h.show) { FileStaging.discard(h.item.files) }
             // The computers may have been read before the drafts were.
             prune()
-            ended += read.left
             if unsaved || read.stale { changed() }
-            // The app ended while they were on their way: nobody knows whether they ran.
-            guard !read.left.isEmpty else { return }
-            if shown { say(Messages.sentUnknown) } else { unsaid = true }
         }
     }
 
@@ -398,7 +378,7 @@ final class ComposeIntake {
         guard loaded else { return false }
         // Nothing new, but the last write may still be under way.
         guard unsaved else {
-            await store.settle()
+            _ = await store.settle()
             return failures == 0
         }
         saving?.cancel()
@@ -406,11 +386,10 @@ final class ComposeIntake {
         unsaved = false
         number += 1
         tellDrafts()
-        let ended = self.ended, gone = slots.unneeded
+        let gone = slots.unneeded
         let drafts = SavedDrafts(entries: slots.saved, taken: taken, shared: received.isEmpty ? nil : Array(received),
                                  replies: replies.isEmpty ? nil : replies)
-        if await store.save(drafts, number: number, ended: ended, gone: gone) {
-            self.ended.removeAll { ended.contains($0) }
+        if await store.save(drafts, number: number, gone: gone) {
             slots.removed(gone)
             let recovered = failures > 0
             failures = 0
@@ -423,6 +402,19 @@ final class ComposeIntake {
             if saving == nil, failures <= retries.count { schedule(after: retries[failures - 1]) }
             return false
         }
+    }
+
+    /// Whether the drafts as they are now, or newer ones, are on disk, written here where they aren't.
+    /// A message goes to its pane only after this (`ComposeSlot.secure`).
+    func secure() async -> Bool {
+        read()
+        await loading?.value
+        guard let store else { return true }
+        guard loaded else { return false }
+        // By its number: what another write under way said is about older drafts.
+        let state = unsaved ? number + 1 : number
+        await flush()
+        return await store.settle() >= state
     }
 
     private func changed() {

@@ -2042,7 +2042,8 @@ public final class TerminalStream {
     //   (`onActionFailed`).
     //
     // A message and its Return (`send(_:thenAlone:)`) take several writes and have one fate
-    // (`Message`): once a piece of it is refused or dropped, nothing further of it is sent.
+    // (`Message`): once a piece of it failed or was dropped, nothing further of it is sent. If a
+    // piece had arrived, what was queued behind it goes too: a Return there would run the half line.
 
     /// Each item carries the sequence number of the last input call it holds, and a text the
     /// message it is a piece of. A message's pieces stand together in the queue and are never
@@ -2065,7 +2066,6 @@ public final class TerminalStream {
     /// One thing to send, however many writes it takes, and who hears what became of it.
     @MainActor
     private final class Message {
-        private var leaving: [@MainActor () -> Void] = []
         private var ended: [@MainActor (Delivery) -> Void] = []
         private var stills: [@MainActor () -> Bool] = []
         /// The server took a piece of it.
@@ -2073,21 +2073,13 @@ public final class TerminalStream {
         /// What was left of it was dropped while a piece was out: that piece's answer ends it.
         var cut = false
 
-        func add(still: (@MainActor () -> Bool)?, leaving: (@MainActor () -> Void)?, ended: @escaping @MainActor (Delivery) -> Void) {
+        func add(still: (@MainActor () -> Bool)?, ended: @escaping @MainActor (Delivery) -> Void) {
             if let still { stills.append(still) }
-            if let leaving { self.leaving.append(leaving) }
             self.ended.append(ended)
         }
 
         /// Its sender still wants it sent. Asked right before each piece leaves.
         var isWanted: Bool { stills.allSatisfy { $0() } }
-
-        /// A piece is about to leave: said for the first one.
-        func leaves() {
-            let told = leaving
-            leaving = []
-            for tell in told { tell() }
-        }
 
         /// It is over; only the first word counts. A message that stops after a piece of it
         /// arrived was neither unsent nor refused.
@@ -2123,6 +2115,11 @@ public final class TerminalStream {
         var fence: Int
         var live: Bool
     }
+    /// What input made now would be meant for.
+    public var inputStamp: InputStamp {
+        InputStamp(raises: fence.raises, fenced: fence.isUp, connection: connectEpoch, connected: link.isConnected, input: inputEpoch)
+    }
+
     private var moment: Moment { Moment(input: inputEpoch, connection: connectEpoch, fence: fence.epoch, live: live) }
 
     /// What is still to send, oldest first. Text typed in a row is one item.
@@ -2148,6 +2145,7 @@ public final class TerminalStream {
     private var inputEpoch = 0
     private var inputRetryScheduled = false
     /// A slow action (a Lua function may run for seconds) holds typing back at most this long.
+    /// A write (`sendOnce`, a report of its own) holds it until its answer, as typed text does.
     var actionHold: Duration = .milliseconds(1500)
 
     /// Types `bytes` into the terminal. Returns false if they were dropped, which happens in two
@@ -2181,21 +2179,20 @@ public final class TerminalStream {
         }
         let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes),
                             typing: !(report && Self.isFocusReport(bytes)))
-        append(text, through: seq, now: true)
+        append(text, through: seq)
         return true
     }
 
-    /// Types `bytes`, then `after` as a write of its own: it leaves once the write before it has
+    /// Types `bytes`, then `after`, if there is any, as a write of its own: it leaves once the write before it has
     /// been answered, and is never joined with it or with what is typed around them. Compose's
-    /// message and its Return, so a program reads the two apart. Behind the fence both are held
+    /// message and its Return, so a program reads the two apart, or a paste that was asked about. Behind the fence both are held
     /// together, as typed keys are, and go as one write only if the screen was exact. Returns
     /// false when they were dropped.
     ///
     /// The two are one message with one fate, also when `bytes` takes several writes. `still` is
     /// asked in the turn each of its writes would leave, right before it does, however long the
     /// message waited (other input, a connection, the fence): false drops it there, `.unsent`
-    /// when nothing of it had left, and what is queued behind it goes on. `leaving`
-    /// is called once, in the turn its first write leaves and before it does. `ended` is told
+    /// when nothing of it had left, and what is queued behind it goes on. `ended` is told
     /// once what became of it, now or much later, and is the only one told: `.unsent` when it
     /// was dropped here (the fence, a queue that was emptied, a stream that stopped) and
     /// `.refused` when the server took none of it, `.partial` when that happened after a piece
@@ -2203,9 +2200,8 @@ public final class TerminalStream {
     /// which would answer whatever is on screen.
     @discardableResult
     public func send(_ bytes: [UInt8], thenAlone after: [UInt8], still: (@MainActor () -> Bool)? = nil,
-                     leaving: (@MainActor () -> Void)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
-        guard !stopped, let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
+        guard !stopped, !(bytes.isEmpty && after.isEmpty), let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
             ended(.unsent)
             return false
@@ -2213,16 +2209,16 @@ public final class TerminalStream {
         if fence.isUp {
             // First: a fence that holds nothing any more drops it at once (`onDiscarded`).
             let message = heldMessage ?? Message()
-            message.add(still: still, leaving: leaving, ended: ended)
+            message.add(still: still, ended: ended)
             heldMessage = message
             return send(bytes + after)
         }
         let message = Message()
-        message.add(still: still, leaving: leaving, ended: ended)
+        message.add(still: still, ended: ended)
         // Both are queued before anything leaves: the first answer may come at once.
         if !text.isEmpty { inputQueue.append(.text(text, through: noteInput(EchoInputClassifier.classify(bytes)), of: message)) }
-        inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message))
-        pump(now: true)
+        if !tail.isEmpty { inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message)) }
+        pump()
         return true
     }
 
@@ -2271,14 +2267,13 @@ public final class TerminalStream {
         append(text, through: noteInput(EchoInputClassifier.boundary(bytes)), of: message)
     }
 
-    /// `now`: typed in this turn, so it may leave in it (`pump(now:)`).
-    private func append(_ text: String, through seq: Int, of message: Message? = nil, now: Bool = false) {
+    private func append(_ text: String, through seq: Int, of message: Message? = nil) {
         if message == nil, case .text(let have, _, nil)? = inputQueue.last {
             inputQueue[inputQueue.count - 1] = .text(have + text, through: seq, of: nil)
         } else {
             inputQueue.append(.text(text, through: seq, of: message))
         }
-        pump(now: now)
+        pump()
     }
 
     @discardableResult
@@ -2287,19 +2282,19 @@ public final class TerminalStream {
     /// Sends the next item, unless one is out, the queue is empty, there is no connection
     /// (`controlConnected()` pumps again) or the fence is up (it pumps when it comes down).
     ///
-    /// `now`: text was just typed. If nothing is out, its write is handed to the socket before
-    /// this returns (`StreamLink.start`), so the key doesn't wait for a task to start, nor for
-    /// what the caller still does in this turn of the main actor. Every other pump (the answer
-    /// of the request before, the fence coming down, a reconnect, a retry) and every item that
-    /// isn't text starts its request in a task, as before. Either way the item is in flight
-    /// before its request starts, and its end goes through `finished`.
-    private func pump(now: Bool = false) {
+    /// A write of text is handed to the socket before this returns (`StreamLink.start`), so it
+    /// doesn't wait for a task to start, and nothing can change between its turn and its request.
+    /// Where the link can't take it now, and for every item that isn't text, the request starts in
+    /// a task: the write names the session it was typed in, and a piece of a message goes only if
+    /// nothing changed since its turn. Either way the item is in flight before its request
+    /// starts, and its end goes through `finished`.
+    private func pump() {
         // Nothing leaves while the screen may be behind: the queue waits for the fence.
         guard !inFlight, !stopped, !inputQueue.isEmpty, link.isConnected, !fence.isUp else { return }
         if let message = inputQueue.first?.message, !message.isWanted {
             dropFirst(message)
             // From the top: whoever heard that it ended may have sent something.
-            return pump(now: now)
+            return pump()
         }
         // In flight first, so the stream never looks idle between the two.
         inFlight = true
@@ -2313,7 +2308,6 @@ public final class TerminalStream {
         if let observer = writeObserver { observer.left(through: seq(item)) }
         switch item {
         case .text(let text, _, let message):
-            message?.leaves()
             // The round trip runs from here, so time spent waiting in the queue never counts.
             // Without a gate nothing is timed.
             let timed = echoGate.map { _ in Flight(started: echoNow(), syncMark: syncCalls?.mark) }
@@ -2322,12 +2316,16 @@ public final class TerminalStream {
                 self.finished(item, failure: failure, id: id, epoch: epoch, timed: timed)
             }
             let write = writeRequest(text)
-            if now, link.start(write.method, write.payload, answer: { reply in
+            if link.start(write.method, write.payload, answer: { reply in
                 if case .failure(let error) = reply { ended(error) } else { ended(nil) }
             }) { return }
+            let stamp = inputStamp
             Task {
                 var failure: Error?
-                do { _ = try await self.blockCall("com.superlogical.terminal.write", args: ["data": text]) } catch { failure = error }
+                do {
+                    if let message, self.inputStamp != stamp || !message.isWanted { throw Outdated() }
+                    _ = try await self.link.call(write.method, write.payload)
+                } catch { failure = error }
                 ended(failure)
             }
         case .work(let work, _):
@@ -2336,7 +2334,9 @@ public final class TerminalStream {
                 do { try await work.run() } catch { failure = error }
                 self.finished(item, failure: failure, id: id, epoch: epoch)
             }
-            // Typing goes on after `actionHold` even if the action hasn't answered.
+            // Typing goes on after `actionHold` even if the action hasn't answered. Not behind a
+            // write: Rex doesn't order writes, so the next one could overtake it.
+            guard work.once == nil else { return }
             let sleep = self.sleep, hold = actionHold
             Task { [weak self] in
                 await sleep(hold)
@@ -2353,6 +2353,7 @@ public final class TerminalStream {
             inputQueue.removeFirst()
             echoCleared(.dropped, through: seq(next))
         }
+        if message.arrived { dropBehind(.dropped) }
         onInputDropped?()
         message.ends(.unsent)
     }
@@ -2423,9 +2424,10 @@ public final class TerminalStream {
             // input still queued.
             echoAnswered(through: acknowledged(by: item), at: now)
         }
-        // Typed text that did not arrive, or may not have. Not text that goes again (below).
+        // Typed text that did not arrive, or may not have. Not text that goes again (below), which
+        // a message never does.
         // One out at a `park()` was told of then (`dropInput`): what is typed since is not lost.
-        if let failure, case .text = item, epoch == inputEpoch, !(current && Self.fate(of: failure) == .unsent) {
+        if let failure, case .text = item, epoch == inputEpoch, !(current && item.message == nil && Self.fate(of: failure) == .unsent) {
             onInputDropped?()
         }
         if let message = item.message,
@@ -2438,7 +2440,7 @@ public final class TerminalStream {
             let delivery = Delivery(failure: failure)
             // Nobody knows whether it ran: what was typed behind it goes, as for a key.
             if delivery == .unknown, current, epoch == inputEpoch {
-                dropQueue(echo: .unknown)
+                dropBehind(.unknown)
             } else if failure != nil, epoch == inputEpoch {
                 echoCleared(delivery == .unknown ? .unknown : .refused, through: seq(item))
             }
@@ -2478,7 +2480,7 @@ public final class TerminalStream {
             }
             if current { pump() }
         case .unknown:
-            if current { dropQueue(echo: .unknown) } else { echoCleared(.unknown, through: seq(item)) }
+            if current { dropBehind(.unknown) } else { echoCleared(.unknown, through: seq(item)) }
             if case .work(let work, _) = item, let action = work.action {
                 onActionFailed?(.actionLost(action: action, title: work.title))
             } else {
@@ -2503,13 +2505,15 @@ public final class TerminalStream {
             return false
         }
         let delivery = Delivery(failure: failure)
-        // It never left: it goes first again, as any text does.
-        if delivery == .unsent, live, !message.cut { return false }
         if live {
             var last = item
             while let next = inputQueue.first, next.message === message { last = inputQueue.removeFirst() }
-            // Nobody knows whether it ran: what was typed behind it goes too, as for a key.
-            if delivery == .unknown { dropQueue(echo: .unknown) } else { echoCleared(.refused, through: seq(last)) }
+            // A part of it stands in the program, or may: what was typed behind it goes too.
+            if delivery == .unknown || message.arrived {
+                dropBehind(delivery == .unknown ? .unknown : .refused)
+            } else {
+                echoCleared(.refused, through: seq(last))
+            }
         }
         message.ends(delivery)
         return true
@@ -2528,7 +2532,7 @@ public final class TerminalStream {
             echoCleared(.refused, through: through)
             onActionFailed?(.actionRefused(action: action, title: work.title, code: Self.code(failure)))
         case .unknown:
-            if current { dropQueue(echo: .unknown) } else { echoCleared(.unknown, through: through) }
+            if current { dropBehind(.unknown) } else { echoCleared(.unknown, through: through) }
         }
         if current { pump() }
     }
@@ -2559,6 +2563,13 @@ public final class TerminalStream {
         dropQueue(echo: .stopped)
         // Nobody will hear how the write that is out ends.
         if inFlight, textIsOut { onInputDropped?() }
+    }
+
+    /// What was typed behind input that is lost, or arrived in part, never goes without it: the
+    /// queue, and what the fence holds.
+    private func dropBehind(_ reason: EchoClearReason) {
+        dropQueue(echo: reason)
+        fence.dropHeld()
     }
 
     /// Empties the queue. Input that goes once or not at all is told that it never left. Every
@@ -2617,7 +2628,7 @@ public final class TerminalStream {
     /// one request in flight, so what is typed meanwhile stays behind it. `still` is asked
     /// right before the write: false drops it, unsent. `settle` is waited out after the write, in
     /// the same turn: after an Esc, so a key typed right behind it is not read as Alt and that
-    /// key. Like every server call bound to a key, it holds typing back for `actionHold` at most.
+    /// key. Typing waits behind it until it is answered, as behind any text.
     @discardableResult
     public func sendOnce(text: String, within limit: Duration = .seconds(4),
                          hold: (@MainActor () -> Duration)? = nil, still: (@MainActor () -> Bool)? = nil,
@@ -2723,5 +2734,27 @@ public final class TerminalStream {
 
     public func release() async {
         _ = try? await link.call("session.disown_block", ["session_id": sessionID, "block_ids": [blockID]])
+    }
+}
+
+/// What typed input was meant for: the screen and the connection of one moment
+/// (`TerminalStream.inputStamp`). Compared before the input is written: with another stamp it
+/// would reach a program state the user did not see.
+public struct InputStamp: Equatable, Sendable {
+    /// How many fences went up.
+    var raises: Int
+    /// The fence was up.
+    var fenced: Bool
+    /// How often the control connection connected, and whether it was up.
+    var connection: Int
+    public internal(set) var connected: Bool
+    /// Moves when the stream stops, parks or changes sessions.
+    var input: Int
+
+    /// The same moment but for the fence, which may have come down since: it judged what it held.
+    public func isSameBehindFence(as other: InputStamp) -> Bool {
+        var other = other
+        other.fenced = fenced
+        return self == other
     }
 }

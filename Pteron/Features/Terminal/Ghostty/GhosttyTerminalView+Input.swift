@@ -119,9 +119,10 @@ extension GhosttyTerminalView {
     /// Compose's message as the program takes a paste: bracketed when it asked for bracketed
     /// paste, so an agent takes it whole and the Return after it as Return. The view returns to
     /// the newest line, as for any input; the caller writes the bytes (`TerminalHost.sendCompose`).
-    func messageBytes(_ s: String) -> [UInt8] {
+    /// `bracketed`: how the program takes a paste, read once with whether to ask about this one.
+    func messageBytes(_ s: String, bracketed: Bool) -> [UInt8] {
         resetInputDocument()
-        let bytes = core.input.paste(s)
+        let bytes = GhosttyInputMirror.paste(s, bracketed: bracketed)
         if !bytes.isEmpty { scrollToBottomForInput() }
         return bytes
     }
@@ -144,6 +145,10 @@ extension GhosttyTerminalView {
     /// host asks the user first.
     func pasteNeedsConfirmation(_ s: String) -> Bool { core.input.pasteNeedsConfirmation(s) }
 
+    /// How the program takes a paste now. It may change on another thread at any moment: whoever
+    /// asks about a paste and then makes its bytes reads this once.
+    var bracketedPaste: Bool { core.input.modes.bracketedPaste }
+
     /// Who may let the program write the pasteboard (OSC 52): asked on the main actor for each
     /// write; a refused write is dropped.
     func setProgramClipboardGate(_ gate: @escaping @MainActor () -> Bool) { core.clipboard.setGate(gate) }
@@ -153,7 +158,7 @@ extension GhosttyTerminalView {
 
 extension GhosttyTerminalView {
     /// Not under a cover (the agent board, the app's lock): a covered pane takes no keyboard.
-    override var canBecomeFirstResponder: Bool { !takesNothing }
+    override var canBecomeFirstResponder: Bool { !covered && !locked }
 
     override func becomeFirstResponder() -> Bool {
         let was = isFirstResponder

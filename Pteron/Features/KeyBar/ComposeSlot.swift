@@ -33,15 +33,17 @@ final class ComposeSlot {
     private(set) var unsent: [ComposeDraft] = [] {
         didSet { if unsent != oldValue { changed() } }
     }
-    /// Messages that were sent and wait to leave (behind other input, or for a connection).
+    /// Replies from notifications, on their way.
     private var waiting: [ComposeDraft] = [] {
         didSet { if waiting != oldValue { table?.changed(self) } }
     }
-    /// Messages that left and whose fate isn't known yet. Not on disk any more; their files stay
-    /// until it is, as the server may still refuse them.
-    private var left: [ComposeDraft] = [] {
-        didSet { if left != oldValue { table?.changed(self) } }
+    /// Messages sent from here, until it is known what became of them. Not in the draft any more, but
+    /// on disk, as ones that may be in the pane already: the app may end at any moment.
+    private var sending: [ComposeDraft] = [] {
+        didSet { if sending != oldValue { table?.changed(self) } }
     }
+    /// The pane, its session or its computer is gone, and this with it: nothing comes back here.
+    fileprivate(set) var dropped = false
     /// The comments on the changes in the pane's folder: with the slot, so they go where it goes.
     let review = ChangesReview()
     /// What was shared from another app, on its way into the draft: not shown and not to be sent
@@ -69,6 +71,7 @@ final class ComposeSlot {
             next.text = newValue
             next.edited = Date()
             if newValue.isEmpty { next.recipient = nil }
+            if next.isEmpty { next.maybeTyped = nil }
             draft = next
         }
     }
@@ -88,10 +91,15 @@ final class ComposeSlot {
         return true
     }
 
-    func remove(file id: UUID) { draft.files.removeAll { $0.id == id } }
+    func remove(file id: UUID) {
+        var next = draft
+        next.files.removeAll { $0.id == id }
+        if next.isEmpty { next.maybeTyped = nil }
+        draft = next
+    }
 
     /// Every file it still needs, those of messages on their way too.
-    var files: [DraftFile] { draft.files + (unsent + waiting + left + arriving).flatMap(\.files) }
+    var files: [DraftFile] { draft.files + (unsent + waiting + sending + arriving).flatMap(\.files) }
 
     /// Something shared is to be written to disk, and then `arrived`.
     func arrive(_ shared: ComposeDraft) { arriving.append(shared) }
@@ -115,12 +123,20 @@ final class ComposeSlot {
         return true
     }
 
-    /// The draft goes out as `message`; `sendLeaves` and `sendEnded` say how it goes on.
+    /// The draft goes out as `message`, once `secure` says that it is on disk. `sendEnded` says what
+    /// became of it.
     func startSend() -> ComposeDraft {
         let message = draft
-        waiting.append(message)
+        sending.append(message)
         draft = ComposeDraft()
         return message
+    }
+
+    /// Whether what is sent from here is on disk now, as one that may be in the pane already. Where
+    /// nothing is kept there is nothing to wait for.
+    func secure() async -> Bool {
+        guard kept, let secure = table?.secure else { return true }
+        return await secure()
     }
 
     /// A reply from a notification goes out beside the draft. It stays on disk as unsent until it
@@ -139,41 +155,35 @@ final class ComposeSlot {
     }
 
     /// One of the draft's files goes by itself (`PaneFiles.insert`), as a message of its own with
-    /// the same fate: `sendLeaves`, then `sendEnded`. Nil when it isn't in the draft any more.
+    /// the same fate (`sendEnded`). Nil when it isn't in the draft any more.
     func startSend(file id: UUID) -> ComposeDraft? {
         guard let file = draft.files.first(where: { $0.id == id }) else { return nil }
         var message = ComposeDraft()
         message.files = [file]
         message.edited = Date()
-        waiting.append(message)
+        message.maybeTyped = draft.maybeTyped
+        sending.append(message)
         remove(file: id)
         return message
     }
 
-    /// The first byte of `message` is about to leave. From here on it may have been sent, so it
-    /// is neither in memory nor offered from disk any more (`DraftStore.leaves`).
-    func sendLeaves(_ message: ComposeDraft) {
-        if kept { table?.leaves?(message) }
-        left.append(message)
-        waiting.removeAll { $0.id == message.id }
-    }
-
-    /// What became of a message sent from here. Only one of which nothing arrived comes back
-    /// (true: into the draft), as a new draft: the old one may be marked as sent on disk. A file
-    /// that went by itself is one of the draft's files again.
+    /// What became of a message sent from here. One of which nothing arrived comes back (true: into
+    /// the draft). One that may have arrived, or did in part, comes back too, and says so in Compose
+    /// (`ComposeDraft.maybeTyped`); false, as Compose doesn't open for it. `joins`: a file that went by
+    /// itself is one of the draft's files again, unless only one of the two may be in the pane.
     func sendEnded(_ message: ComposeDraft, _ delivery: TerminalStream.Delivery, joins: Bool = false) -> Bool {
-        if kept { table?.ended?(message.id) }
         // Last: its files are needed until they are the draft's again.
-        defer {
-            waiting.removeAll { $0.id == message.id }
-            left.removeAll { $0.id == message.id }
-        }
+        defer { sending.removeAll { $0.id == message.id } }
+        guard !dropped else { return false }
+        var back = message
         switch delivery {
-        case .delivered, .unknown, .partial: return false
+        case .delivered: return false
+        case .unknown, .partial:
+            back.maybeTyped = true
+            putBack(back)
+            return false
         case .unsent, .refused:
-            var back = message
-            back.id = UUID()
-            guard joins, !draft.isEmpty else { return putBack(back) }
+            guard joins, !draft.isEmpty, draft.maybeTyped == back.maybeTyped else { return putBack(back) }
             draft.files += back.files
             return true
         }
@@ -199,11 +209,20 @@ final class ComposeSlot {
         if text == message, draft.files.isEmpty { draft = ComposeDraft() }
     }
 
-    /// What goes to disk, the draft first. A message that waits to leave is still unsent there.
-    fileprivate var saved: [ComposeDraft] { ([draft] + unsent + waiting + arriving).filter { !$0.isEmpty } }
+    /// What waits here for the person, the draft first.
+    fileprivate var drafts: [ComposeDraft] { ([draft] + unsent + waiting + arriving).filter { !$0.isEmpty } }
 
-    /// Those of them the person hasn't seen in Compose.
-    fileprivate var unopened: Set<UUID> { Set(saved.map(\.id).filter { $0 != opened }) }
+    /// What goes to disk. Read by another launch, a message on its way may have arrived.
+    fileprivate var saved: [ComposeDraft] {
+        drafts + sending.map {
+            var message = $0
+            message.maybeTyped = true
+            return message
+        }
+    }
+
+    /// Those of the drafts the person hasn't seen in Compose.
+    fileprivate var unopened: Set<UUID> { Set(drafts.map(\.id).filter { $0 != opened }) }
 
     /// Those of `replies` the person hasn't seen, and whether one is still on its way.
     fileprivate func unseen(_ replies: Set<UUID>) -> (ended: [ComposeDraft], onItsWay: Bool) {
@@ -276,9 +295,8 @@ final class ComposeSlots {
 
     /// A draft, or where it belongs, changed.
     var changed: (() -> Void)?
-    /// A message of a kept draft is about to leave, and what became of it is known.
-    var leaves: ((ComposeDraft) -> Void)?
-    var ended: ((UUID) -> Void)?
+    /// Writes what isn't on disk yet, and says whether all is (`ComposeIntake.secure`).
+    var secure: (@MainActor () async -> Bool)?
     /// Compose showed a draft on screen.
     var opened: (() -> Void)?
 
@@ -343,7 +361,8 @@ final class ComposeSlots {
     }
 
     private func drop(_ key: TerminalHostPool.Key) {
-        guard slots.removeValue(forKey: key) != nil else { return }
+        guard let slot = slots.removeValue(forKey: key) else { return }
+        slot.dropped = true
         removeTemporary()
         changed?()
     }
@@ -360,7 +379,7 @@ final class ComposeSlots {
         slots.reduce(into: []) { if $1.key.server == server { $0.formUnion($1.value.unopened) } }
     }
 
-    var ids: Set<UUID> { Set(slots.values.flatMap(\.saved).map(\.id)) }
+    var ids: Set<UUID> { Set(slots.values.flatMap(\.drafts).map(\.id)) }
 
     /// The drafts and the comments to keep on disk. The sample computer's never are.
     var saved: [SavedDrafts.Entry] {
