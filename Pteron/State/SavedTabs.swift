@@ -43,7 +43,8 @@ final class SavedTabs {
 
     enum Step: Equatable { case stay, go, swap }
 
-    /// `live`, `closed`: the active pane's own terminal. `reading`: a finger is on the text.
+    /// `live`: the active pane shows its newest screen, itself or as an early picture. `closed`: that pane.
+    /// `reading`: a finger is on the text.
     nonisolated static func step(_ tab: SavedTab, _ f: Facts, live: Bool, closed: Bool, reading: Bool) -> Step {
         // No tab yet: a launch waits for its computer.
         guard f.kept, !f.gone, f.selection == nil || f.selection == tab.selection else { return .go }
@@ -106,7 +107,7 @@ final class SavedTabs {
 
     private func step(_ tab: SavedTab, _ f: Facts) -> Step {
         let host = host(tab)
-        return Self.step(tab, f, live: host?.hasLiveScreen == true, closed: host?.paneClosed == true,
+        return Self.step(tab, f, live: host?.hasLiveScreen == true || host?.showsPicture == true, closed: host?.paneClosed == true,
                          reading: readers.allObjects.contains { $0.inUse })
     }
 
@@ -115,13 +116,16 @@ final class SavedTabs {
     }
 
     /// The live pane is current: the view goes in the frame after that pane has drawn, if all of it is
-    /// still so.
+    /// still so. An early picture is laid out already, and the terminal under it may have nothing to draw:
+    /// the view goes in this turn.
     private func swap(_ saved: WindowModel.SavedView) {
-        host(saved.tab)?.term.afterNextFrame { [weak self] in
+        guard let host = host(saved.tab) else { return }
+        let go: @MainActor () -> Void = { [weak self] in
             guard let self, let now = self.appWindow.saved, now.id == saved.id, self.step(now.tab, self.facts) == .swap else { return }
             self.appWindow.saved = nil
             self.settle(card: false)
         }
+        if host.showsPicture { go() } else { host.term.afterNextFrame(go) }
     }
 
     // MARK: At a launch
@@ -142,12 +146,13 @@ final class SavedTabs {
         showOffered()
     }
 
-    /// Once: the tab is the one the launch opens, no other has been shown, and its pane has no screen.
+    /// Once: the tab is the one the launch opens, no other has been shown, and its pane shows no
+    /// screen, nor an early picture.
     private func showOffered() {
         guard splashOpen, let tab = offered else { return }
         offered = nil
         guard !appWindow.later, appWindow.saved == nil, app.launchTab(for: appWindow).last == tab.selection,
-              appWindow.selection == nil || appWindow.selection == tab.selection, host(tab)?.hasScreen != true else { return }
+              appWindow.selection == nil || appWindow.selection == tab.selection, host(tab).map({ $0.hasScreen || $0.showsPicture }) != true else { return }
         settle(card: false)
         appWindow.saved = .init(tab: tab)
         // Its computer may have been read without it, or be another by now.

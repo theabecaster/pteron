@@ -98,7 +98,8 @@ final class WindowPanes {
         for host in all { host.setUnderSaved(on, keyboard: keyboard) }
     }
 
-    /// A pane has news of its screen: it is current, or it closed. The saved text over it may go.
+    /// A pane has news of its screen: it is current, shows an early picture, or closed. The saved text
+    /// over it may go.
     func screenNews() {
         guard underSaved else { return }
         // Not in the stream's own turn.

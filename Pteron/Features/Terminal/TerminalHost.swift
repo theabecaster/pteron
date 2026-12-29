@@ -387,7 +387,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The pane takes no key, text or paste: the app is locked (`setLocked`), or the tab's saved text
     /// lies over it (`setUnderSaved`).
     private(set) var locked = false
-    private var appLocked = false
+    private(set) var appLocked = false
     /// The tab's saved text lies over the pane.
     private(set) var underSaved = false
     /// The grid the pane keeps while the saved text takes the keyboard from it, and the width it is for.

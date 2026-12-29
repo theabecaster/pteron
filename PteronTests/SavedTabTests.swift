@@ -77,7 +77,7 @@ final class SavedTabTests: XCTestCase {
             SavedTabs.step(tab, f, live: live, closed: closed, reading: reading)
         }
         XCTAssertEqual(step(), .stay, "a stream that fails and tries again")
-        XCTAssertEqual(step(live: true), .swap)
+        XCTAssertEqual(step(live: true), .swap, "its own screen, or an early picture of it")
         XCTAssertEqual(step(live: true, reading: true), .stay, "not under the finger")
         XCTAssertEqual(step(closed: true, reading: true), .go, "the pane is gone")
         f.offline = true

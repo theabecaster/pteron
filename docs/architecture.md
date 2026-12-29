@@ -888,18 +888,23 @@ disk, until the computer answers.
 - **`SavedTabs`** (one for each window) decides. `look()` runs when a fact it reads changes, when a
   pane is current or closes, and when a finger lifts; `step` is the rule. The view goes at once when
   another tab or pane is shown, the pane closed, the computer was removed or its address changed, or
-  its synced list lacks the tab (a session in the list whose own read failed says nothing). It goes for the live pane when the computer is back, that pane has a
-  live screen (`TerminalHost.hasLiveScreen`), and no finger is on the text: in the frame after the
-  pane has drawn, with everything asked again, and with no fade. A stream that fails and tries again
-  leaves it up.
+  its synced list lacks the tab (a session in the list whose own read failed says nothing). It goes
+  for the live pane when the computer is back, no finger is on the text, and that pane has a live
+  screen (`TerminalHost.hasLiveScreen`): in the frame after the pane has drawn, with everything asked
+  again, and with no fade. A stream that fails and tries again leaves it up.
+- **On a slow link it goes for the early picture** (docs/terminal.md, The early picture), by the same
+  rule, in the turn the picture is found on show: that is laid out, so nothing empty shows between.
+  Input stays refused until the live screen. The text doesn't come back when the picture goes early: the
+  pane then shows its own old screen or the loader, and with its computer out of reach what any
+  tab shows then.
 - **Taking the text** is off the main thread, one pane after the other, once for each drop or change
   of tab. The active pane's own terminal decides whether there is any: with none, if it fails, or once
   the pane has closed, the offline screen shows and nothing is locked. All of it is asked again when
   the text is there.
 - **At a launch** (`offer`, `splashOpens`) it shows once, when the splash starts to open and the file has
   been read, whichever is later: in the app's first window, if the tab is the one the launch opens
-  (`LaunchTab.last`), its computer is still at that address, no other tab was opened, and its pane has
-  no screen. So a launch that is ready under the splash pays one read of a file and makes no second
+  (`LaunchTab.last`), its computer is still at that address, no other tab was opened, and its pane shows
+  no screen and no early picture. So a launch that is ready under the splash pays one read of a file and makes no second
   terminal. With no tab picked yet the view waits; what the launch opens is `LaunchTab`'s to say, as
   without a file, and no request changes.
 - **Layout** (`SavedTabLayout`). In the area and with the font the text was saved with, every pane is

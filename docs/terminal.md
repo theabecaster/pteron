@@ -50,9 +50,11 @@ as one still image (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is d
 timer.
 
 - **None is made** when more than 256 KB came in that second (the rest will be here soon), for a
-  READY part over 1 MB, off screen, under the agent board or the lock, with VoiceOver on (it can't
+  READY part over 1 MB, off screen, under the agent board or the app's lock, with VoiceOver on (it can't
   read a picture), or while the user reads an old screen: scrolled up, selecting, finding, a finger
   down on it. The same is asked again before it shows. There is one try per snapshot.
+- **Under the tab's saved text** one is made too, and the text goes for it (docs/architecture.md, Last
+  tab), unless a finger is on the text: then as it lifts. Nothing can be typed at either.
 - **Place.** An opaque view over the whole pane, above the loader and below the status chip. The
   screen lies in it at its own grid, made narrower to fit the pane and never larger: at the top, or
   with its last row above the keyboard or a sheet, as far as the cursor's row stays in view. The
