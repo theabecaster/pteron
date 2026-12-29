@@ -231,7 +231,7 @@ import Testing
             let world = AppLockTests.World()
             let lock = AppLock(on: true, parts: world.parts)
             lock.unlock()
-            await world.settle()
+            await world.question()
             world.answer(.passed)
             await world.settle()
             #expect(lock.state == .open)
