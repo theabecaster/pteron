@@ -15,6 +15,12 @@
 use crate::desk::{Process, Reading};
 use crate::platform::{Birth, Invocation};
 
+/// The shortest of the times since each kind of input, or None when none of them is a time.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn latest(seconds: impl IntoIterator<Item = f64>) -> Option<f64> {
+    seconds.into_iter().filter(|s| s.is_finite() && *s >= 0.0).reduce(f64::min)
+}
+
 /// The readings Beacon takes, so tests can stand in for the computer.
 pub trait Sense: Send + Sync {
     fn read(&self) -> Reading;
@@ -225,7 +231,6 @@ mod mac {
     type IONotificationPortRef = *mut c_void;
 
     const UTF8: u32 = 0x0800_0100;
-    const SINT64: isize = 4;
     // iokit_common_msg(…): sys_iokit | sub_iokit_common | message.
     const CAN_SYSTEM_SLEEP: u32 = 0xE000_0270;
     const SYSTEM_WILL_SLEEP: u32 = 0xE000_0280;
@@ -236,23 +241,14 @@ mod mac {
         fn CFStringCreateWithCString(alloc: CFTypeRef, s: *const c_char, encoding: u32) -> CFTypeRef;
         fn CFDictionaryGetValue(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
         fn CFGetTypeID(cf: CFTypeRef) -> usize;
-        fn CFNumberGetTypeID() -> usize;
         fn CFBooleanGetTypeID() -> usize;
-        fn CFDataGetTypeID() -> usize;
-        fn CFNumberGetValue(n: CFTypeRef, kind: isize, out: *mut c_void) -> u8;
         fn CFBooleanGetValue(b: CFTypeRef) -> u8;
-        fn CFDataGetLength(d: CFTypeRef) -> isize;
-        fn CFDataGetBytePtr(d: CFTypeRef) -> *const u8;
         fn CFRelease(cf: CFTypeRef);
         fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
     }
 
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
-        fn IOServiceMatching(name: *const c_char) -> CFTypeRef;
-        fn IOServiceGetMatchingService(main_port: u32, matching: CFTypeRef) -> u32;
-        fn IORegistryEntryCreateCFProperty(entry: u32, key: CFTypeRef, alloc: CFTypeRef, options: u32) -> CFTypeRef;
-        fn IOObjectRelease(object: u32) -> i32;
         fn IORegisterForSystemPower(
             refcon: *mut c_void,
             port: *mut IONotificationPortRef,
@@ -282,6 +278,7 @@ mod mac {
         fn CGSessionCopyCurrentDictionary() -> CFTypeRef;
         fn CGMainDisplayID() -> u32;
         fn CGDisplayIsAsleep(display: u32) -> u32;
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
     }
 
     // libSystem.
@@ -318,38 +315,16 @@ mod mac {
         unsafe { (!v.is_null() && CFGetTypeID(v) == CFBooleanGetTypeID()).then(|| CFBooleanGetValue(v) != 0) }
     }
 
-    /// Seconds since the last input: IOHIDSystem's `HIDIdleTime`, in nanoseconds.
+    /// Seconds since the last key, click, scroll or drag. A mere move of the pointer doesn't count: the apps that
+    /// keep a Mac awake make one every minute or two, and `HIDIdleTime` counts those, so that with
+    /// such an app someone would be at the desk day and night.
     fn idle() -> Option<f64> {
-        // Safe: each object is checked for null, its type checked before it is read, and
-        // released (IOObjectRelease, `Owned`). IOServiceGetMatchingService consumes `matching`.
-        unsafe {
-            let matching = IOServiceMatching(c"IOHIDSystem".as_ptr());
-            if matching.is_null() {
-                return None;
-            }
-            let service = IOServiceGetMatchingService(0, matching);
-            if service == 0 {
-                return None;
-            }
-            let key = cf_string(c"HIDIdleTime");
-            let value = key.and_then(|k| Owned::new(IORegistryEntryCreateCFProperty(service, k.0, std::ptr::null(), 0)));
-            IOObjectRelease(service);
-            let value = value?;
-            let id = CFGetTypeID(value.0);
-            let mut ns: i64 = 0;
-            if id == CFNumberGetTypeID() {
-                if CFNumberGetValue(value.0, SINT64, (&mut ns as *mut i64).cast()) == 0 {
-                    return None;
-                }
-            } else if id == CFDataGetTypeID() && CFDataGetLength(value.0) == 8 {
-                let mut b = [0u8; 8];
-                std::ptr::copy_nonoverlapping(CFDataGetBytePtr(value.0), b.as_mut_ptr(), 8);
-                ns = i64::from_ne_bytes(b);
-            } else {
-                return None;
-            }
-            (ns >= 0).then(|| ns as f64 / 1e9)
-        }
+        // kCGEventLeftMouseDown, RightMouseDown, LeftMouseDragged, RightMouseDragged, KeyDown, FlagsChanged,
+        // ScrollWheel, OtherMouseDown, OtherMouseDragged.
+        const PRESSES: [u32; 9] = [1, 3, 6, 7, 10, 12, 22, 25, 27];
+        const HID_SYSTEM_STATE: i32 = 1;
+        // Safe: a plain call on two numbers.
+        super::latest(PRESSES.map(|kind| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, kind) }))
     }
 
     /// The login session: locked, and whether this user has the console. None when the window
@@ -505,6 +480,14 @@ mod tests {
     use super::*;
 
     /// This computer's own, whatever it is: read, and never changed.
+    #[test]
+    fn the_latest_input_counts_and_no_time_is_none() {
+        assert_eq!(latest([97.0, 3.5, 40.0]), Some(3.5));
+        assert_eq!(latest([f64::NAN, -1.0, f64::INFINITY, 12.0]), Some(12.0));
+        assert_eq!(latest([f64::NAN, -1.0]), None);
+        assert_eq!(latest([]), None);
+    }
+
     #[test]
     fn the_supply_and_the_load_can_be_read() {
         let began = std::time::Instant::now();
