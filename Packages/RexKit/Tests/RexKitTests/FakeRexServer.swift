@@ -150,6 +150,9 @@ final class FakeRexServer: @unchecked Sendable {
 
     // MARK: Script
 
+    /// False: a data connection is taken and never answered. Set before `start()`.
+    var answersData = true
+
     /// The revision the next welcome names: the server was updated or downgraded.
     func play(revision: Int?, serverRevision: Int? = nil) {
         queue.sync { self.revision = revision; self.serverRevision = serverRevision }
@@ -284,6 +287,7 @@ final class FakeRexServer: @unchecked Sendable {
     /// A data connection: any ticket is welcome, and the empty message after a file's bytes is
     /// answered with the close that says the file is in place. False for a control connection.
     private func takesUpload(_ c: NWConnection, _ data: Data) -> Bool {
+        guard answersData else { return false }
         if uploads.contains(where: { $0 === c }) {
             if data.isEmpty {
                 uploads.removeAll { $0 === c }
