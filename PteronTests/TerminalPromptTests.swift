@@ -1,5 +1,5 @@
-import RexKit
 import XCTest
+@testable import RexKit
 @testable import Pteron
 
 @MainActor
@@ -186,6 +186,11 @@ final class TerminalPromptTests: XCTestCase {
 
     func testTheHostAsksBeforeAMultiLinePasteIntoAPlainShell() {
         let (host, spy) = makeHost()
+        var stamp = InputStamp(raises: 1, fenced: false, connection: 1, connected: true, input: 1)
+        host.inputStamp = { stamp }
+        // Asked about, it is a message of its own.
+        var written: [(bytes: [UInt8], then: [UInt8])] = []
+        host.composeWrite = { bytes, then, _, _ in written.append((bytes, then)) }
         var asked: [String] = []
         var answers: [@MainActor (Bool) -> Void] = []
         host.confirmPaste = { text, answer in
@@ -199,13 +204,23 @@ final class TerminalPromptTests: XCTestCase {
 
         host.paste("rm -rf build\nmake\n")
         XCTAssertEqual(asked, ["rm -rf build\nmake\n"])
-        XCTAssertEqual(spy.sent.count, 1, "nothing is sent before the answer")
+        XCTAssertTrue(written.isEmpty, "nothing is sent before the answer")
         answers.removeLast()(false)
-        XCTAssertEqual(spy.sent.count, 1, "Cancel pastes nothing")
+        XCTAssertTrue(written.isEmpty, "Cancel pastes nothing")
+
+        // The screen it was meant for is gone.
+        host.paste("rm -rf build\nmake\n")
+        stamp.raises += 1
+        answers.removeLast()(true)
+        XCTAssertTrue(written.isEmpty)
+        XCTAssertEqual(Notice.shared.message, Messages.paneChanged)
+        Notice.shared.dismiss()
 
         host.paste("rm -rf build\nmake\n")
         answers.removeLast()(true)
-        XCTAssertEqual(spy.sent.last, Array("rm -rf build\rmake\r".utf8), "Paste sends it as before")
+        XCTAssertEqual(written.map(\.bytes), [Array("rm -rf build\rmake\r".utf8)])
+        XCTAssertEqual(written.map(\.then), [[]], "without a Return of its own")
+        XCTAssertEqual(spy.sent.count, 1)
     }
 
     func testABracketedPasteGoesStraightThrough() {

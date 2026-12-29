@@ -1,6 +1,6 @@
 import Testing
 import UIKit
-import RexKit
+@testable import RexKit
 @testable import Pteron
 
 @MainActor
@@ -21,6 +21,8 @@ struct ComposeTests {
         /// Asks whether the newest write may leave, and says what became of it, as the stream does.
         var still: (@MainActor () -> Bool)?
         var end: (@MainActor (TerminalStream.Delivery) -> Void)?
+        /// What the host takes for its stream's moment: a connected stream that is up to date.
+        var stamp = InputStamp(raises: 1, fenced: false, connection: 1, connected: true, input: 1)
         /// The table of the host's slot, which only the app holds.
         var slots: ComposeSlots?
     }
@@ -39,6 +41,7 @@ struct ComposeTests {
             writes.still = still
             writes.end = ended
         }
+        host.inputStamp = { writes.stamp }
         let spy = Spy()
         host.term.engineDelegate = spy
         return (host, writes, spy)
@@ -316,6 +319,107 @@ struct ComposeTests {
         #expect(spy.sent.count == 1)
     }
 
+    /// What can happen to a pane between the tap and the write.
+    enum Since: CaseIterable { case fenceDown, fenceUp, reconnected, stopped, otherProgram, locked, board, offScreen }
+
+    /// Does it, and gives what undoes it.
+    private func happens(_ since: Since, _ host: TerminalHost, _ writes: Writes) -> () -> Void {
+        switch since {
+        case .fenceDown: writes.stamp.fenced = false
+        case .fenceUp:
+            writes.stamp.raises += 1
+            writes.stamp.fenced = true
+        case .reconnected: writes.stamp.connection += 1
+        case .stopped: writes.stamp.input += 1
+        case .otherProgram:
+            host.files?.server.meta["b"]?.foreground = "vim"
+            return { host.files?.server.meta["b"]?.foreground = "zsh" }
+        case .locked:
+            host.setLocked(true)
+            return { host.setLocked(false) }
+        case .board:
+            host.setCovered(true)
+            return { host.setCovered(false) }
+        case .offScreen:
+            let view = host.superview
+            host.removeFromSuperview()
+            return { view?.addSubview(host) }
+        }
+        return {}
+    }
+
+    /// The pane changes while a message is being saved: it isn't sent, and is in Compose. The same
+    /// for a paste whose question is up.
+    @Test(arguments: Since.allCases) func aMessageGoesOnlyToThePaneThePersonSaw(_ since: Since) async throws {
+        let (host, writes, model) = try fileHost(program: "zsh")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 800))
+        window.addSubview(host)
+        let disk = Disk(), slots = ComposeSlots(keptIn: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        slots.secure = { await disk.write() }
+        host.composeSlot = slots.slot(for: .init(server: UUID(), session: "s", block: "b"))
+        writes.slots = slots
+        writes.stamp.fenced = since == .fenceDown
+        type(host, "message")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        var undo = happens(since, host, writes)
+        disk.end()
+        #expect(await eventually { host.composeSlot.text == "message" })
+        #expect(writes.all.isEmpty && host.composeSlot.draft.maybeTyped == nil)
+        #expect(Notice.shared.message == (since == .otherProgram ? Messages.otherProgram : Messages.paneChanged))
+        undo()
+
+        guard since != .offScreen else { return }
+        writes.stamp.fenced = since == .fenceDown
+        var answer: (@MainActor (Bool) -> Void)?
+        host.confirmPaste = { answer = $1 }
+        host.paste("one\ntwo")
+        undo = happens(since, host, writes)
+        answer?(true)
+        #expect(writes.all.isEmpty && disk.asked == 1)
+        #expect(Notice.shared.message == (since == .otherProgram ? Messages.otherProgram : Messages.paneChanged))
+        undo()
+    }
+
+    /// The question about the message itself, and the same turn's check as its writes leave.
+    @Test func aMessageIsCheckedAgainAsEachWriteLeaves() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        var answer: (@MainActor (Bool) -> Void)?
+        host.confirmPaste = { answer = $1 }
+        type(host, "one\ntwo")
+        host.sendCompose()
+        writes.stamp.connection += 1
+        answer?(true)
+        #expect(writes.all.isEmpty && host.composeSlot.text == "one\ntwo" && Notice.shared.message == Messages.paneChanged)
+
+        // The fence that was up holds it, and comes down over the same screen: it goes.
+        writes.stamp.fenced = true
+        host.sendCompose()
+        answer?(true)
+        #expect(writes.all.count == 1)
+        writes.stamp.fenced = false
+        #expect(writes.still?() == true)
+        // Its text was answered; the connection was another before the Return.
+        writes.stamp.connection += 1
+        #expect(writes.still?() == false)
+        writes.end?(.partial)
+        #expect(host.composeSlot.draft.maybeTyped == true && Notice.shared.message == Messages.messagePartly)
+    }
+
+    /// Without a connection the text stays where it is.
+    @Test func sendWithoutAConnectionIsRefusedAtOnce() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        writes.stamp.connected = false
+        host.openCompose()
+        type(host, "message")
+        host.sendCompose()
+        #expect(writes.all.isEmpty && host.composeSlot.open && host.keyBar.compose.field.text == "message")
+        #expect(Notice.shared.message == Messages.stillReconnecting)
+    }
+
     /// It couldn't be written: it isn't sent, and is the draft again.
     @Test func aMessageThatCantBeSavedIsNotSent() async {
         let (host, writes, _, disk) = keptHost()
@@ -373,6 +477,11 @@ struct ComposeTests {
         host.stream.start()
         defer { host.stream.stop() }
         #expect(host.stream.isFenced)
+        host.inputStamp = { [stream = host.stream] in
+            var stamp = stream.inputStamp
+            stamp.connected = true
+            return stamp
+        }
         host.openCompose()
         type(host, "keep me")
         host.sendCompose()

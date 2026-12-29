@@ -504,6 +504,20 @@ final class PaneFilesTests: XCTestCase {
         files.insert(path: "/home/dev/project/src/kernel.c", cwd: "/home/dev/project", home: "/home/dev")
         answer?(true)
         XCTAssertEqual(written(), ["src/kernel.c "])
+        // The pane notes what it shows as the question comes up, and decides after the answer.
+        var shown = 0, confirmed: [String] = []
+        files.insertAfterQuestion = {
+            shown += 1
+            return { confirmed.append($0) }
+        }
+        files.insert(path: "/home/dev/project/src/kernel.c", cwd: "/home/dev/project", home: "/home/dev")
+        files.insertSent(["/tmp/a"], done: "Sent a")
+        XCTAssertEqual(shown, 2)
+        XCTAssertEqual(confirmed, [])
+        answer?(true)
+        XCTAssertEqual(confirmed, ["/tmp/a "])
+        XCTAssertEqual(written(), ["src/kernel.c "])
+        Notice.shared.dismiss()
         // No foreground known: asked too.
         let (unknown, _, w) = offlinePane(foreground: nil)
         var count = 0

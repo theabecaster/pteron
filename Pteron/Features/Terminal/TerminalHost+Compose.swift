@@ -222,8 +222,9 @@ extension TerminalHost {
         guard !draft.isEmpty, !covered, !term.saving else { return }
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
-        // What the person sees in front as they tap.
-        let seen = files?.programShown
+        // What the person sees as they tap.
+        let stamp = stampNow(), seen = stamp.program
+        guard stamp.input.connected else { return Self.refused(draft, Messages.stillReconnecting) }
         let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision
@@ -245,8 +246,8 @@ extension TerminalHost {
         let deliver: @MainActor () -> Void = { [weak self] in
             // What was added while the question was up was not part of the answer.
             guard let self, self.composeSlot.draft == draft else { return }
-            // Nor was another program.
-            if let why = refusal() { return Self.refused(draft, why) }
+            // Nor was another program or screen.
+            if let why = refusal() ?? self.changed(since: stamp) { return Self.refused(draft, why) }
             guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return self.showDraft() }
             // The slot outlives the pane's view, and so does what has to be said.
             let slot = self.composeSlot, message = slot.startSend(), shown = self.window != nil
@@ -257,10 +258,10 @@ extension TerminalHost {
             }
             let write: @MainActor (Bool) -> Void = { [weak self] saved in
                 guard saved else { return stays(Messages.messageNotSaved) }
-                guard let self, self.composeSlot === slot, self.window != nil || !shown, !self.term.takesNothing else {
+                guard let self, self.composeSlot === slot, self.window != nil || !shown else {
                     return stays(Messages.paneChanged)
                 }
-                if let why = refusal() { return stays(why) }
+                if let why = refusal() ?? self.changed(since: stamp) { return stays(why) }
                 guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return stays(nil) }
                 let bracketed = self.term.bracketedPaste
                 guard asks || !GhosttyInputMirror.pasteNeedsConfirmation(text, bracketed: bracketed) else { return stays(Messages.paneChanged) }
@@ -273,7 +274,7 @@ extension TerminalHost {
                 // It may wait behind other input or the fence: asked again as it leaves.
                 let turned = TurnedDown()
                 self.composeWrite(bytes, [0x0d], { [weak self] in
-                    turned.why = refusal()
+                    turned.why = refusal() ?? self?.overtaken(stamp)
                     guard turned.why == nil else { return false }
                     note.leaves(bracketedPaste: self?.term.bracketedPaste == true)
                     return true

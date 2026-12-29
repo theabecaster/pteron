@@ -115,6 +115,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.installDrop(on: self)
             files?.onSupportChanged = { [weak self] in self?.refreshFiles() }
             files?.insertText = { [weak self] text in self?.insertPath(text) }
+            files?.insertAfterQuestion = { [weak self] in
+                let stamp = self?.stampNow()
+                return { [weak self] text in
+                    guard let self, let stamp else { return }
+                    guard !self.stream.isFenced else { return self.stream.noteFenceDrop() }
+                    self.write(confirmed: text, since: stamp)
+                }
+            }
             files?.whenCurrent = { [weak self] body in
                 guard let self else { return body() }
                 self.stream.whenCurrent(body)
@@ -300,6 +308,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         guard let self else { return ended(.unsent) }
         self.stream.send(bytes, thenAlone: then, still: still, ended: ended)
     }
+    /// The stream's moment (`stampNow`). Tests put their own here.
+    lazy var inputStamp: () -> InputStamp = { [stream] in stream.inputStamp }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
     private var userActs = 0 { didSet { used() } }
@@ -3155,8 +3165,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// paste is asked about first (`PasteConfirmation`), with a preview and the line count.
     func paste(_ s: String) {
         guard term.pasteNeedsConfirmation(s) else { return term.pasteText(s) }
+        let stamp = stampNow()
         let answer: @MainActor (Bool) -> Void = { [weak self] yes in
-            if yes { self?.term.pasteText(s) }
+            if yes { self?.write(confirmed: s, since: stamp) }
         }
         if let confirmPaste {
             confirmPaste(s, answer)
@@ -3164,6 +3175,47 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             TerminalPrompt.ask(over: self, title: PasteConfirmation.title(s), message: PasteConfirmation.message(s),
                                confirm: "Paste", answer: answer)
         }
+    }
+
+    /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only
+    /// while the pane is still the one they were asked about, also when it waits behind other input.
+    private func write(confirmed s: String, since stamp: PaneStamp) {
+        if let why = changed(since: stamp) { return Notice.shared.show(why, style: .neutral) }
+        let bytes = term.messageBytes(s, bracketed: term.bracketedPaste)
+        guard !bytes.isEmpty else { return }
+        keyBar.consumedModifiers()
+        let turned = TurnedDown()
+        composeWrite(bytes, [], { [weak self] in
+            turned.why = if let self { self.overtaken(stamp) } else { Messages.paneChanged }
+            return turned.why == nil
+        }, { delivery in
+            switch delivery {
+            case .unknown: Notice.shared.show(Messages.sentUnknown)
+            case .partial: Notice.shared.show(Messages.sentPartly)
+            case .unsent: if let why = turned.why { Notice.shared.show(why, style: .neutral) }
+            case .delivered, .refused: break
+            }
+        })
+        used()
+    }
+
+    /// What input made now is meant for. Taken before a question or a wait.
+    func stampNow() -> PaneStamp { PaneStamp(input: inputStamp(), program: files?.programShown) }
+
+    /// Why input meant for `stamp` can't be written now, for a notice; nil while it can. A fence that
+    /// was up then and came down since judged nothing about this input, so that counts too.
+    func changed(since stamp: PaneStamp) -> String? {
+        let now = inputStamp()
+        guard now.connected else { return Messages.stillReconnecting }
+        guard now == stamp.input, !covered, !term.takesNothing else { return Messages.paneChanged }
+        return stamp.program.flatMap { files?.refusal($0, withFiles: false) }
+    }
+
+    /// The same for input the stream has, as its turn to leave comes: it was held by the fence that
+    /// came down.
+    func overtaken(_ stamp: PaneStamp) -> String? {
+        guard inputStamp().isSameBehindFence(as: stamp.input) else { return Messages.paneChanged }
+        return stamp.program.flatMap { files?.refusal($0, withFiles: false) }
     }
 
     func sendKey(_ bytes: [UInt8]) { stream.send(bytes) }
@@ -3190,4 +3242,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The computer may be back, or say for the first time how it takes files.
         if !composeSlot.draft.files.isEmpty { showDraft() }
     }
+}
+
+/// What input that waits for an answer or the disk was meant for: the stream's moment, and the
+/// program the person saw in front.
+struct PaneStamp {
+    var input: InputStamp
+    /// Nil where the pane has no server (a replay).
+    var program: FrontProgram?
 }

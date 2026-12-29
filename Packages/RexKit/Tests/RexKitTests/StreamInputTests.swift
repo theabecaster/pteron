@@ -244,6 +244,20 @@ final class StreamInputTests: XCTestCase {
         }
     }
 
+    /// A paste that was asked about is a message without a Return: asked for as it leaves, and told.
+    func testAMessageWithoutAReturnIsOneWrite() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        s.send(Array("a\rb".utf8), thenAlone: [], still: { true }, ended: { ends.append($0) })
+        s.send(Array("no".utf8), thenAlone: [], still: { false }, ended: { ends.append($0) })
+        s.send([], thenAlone: [], ended: { ends.append($0) })
+        let told = await eventually { ends.count == 3 }
+        XCTAssertTrue(told)
+        XCTAssertEqual(ends, [.unsent, .delivered, .unsent])
+        XCTAssertEqual(link.written, ["a\rb"])
+    }
+
     /// The connection drops and returns between the text's answer and the Return: it was meant for
     /// the screen before that (`InputStamp`).
     func testAReturnNeverCrossesALostConnection() async {

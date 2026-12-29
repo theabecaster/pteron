@@ -2183,9 +2183,9 @@ public final class TerminalStream {
         return true
     }
 
-    /// Types `bytes`, then `after` as a write of its own: it leaves once the write before it has
+    /// Types `bytes`, then `after`, if there is any, as a write of its own: it leaves once the write before it has
     /// been answered, and is never joined with it or with what is typed around them. Compose's
-    /// message and its Return, so a program reads the two apart. Behind the fence both are held
+    /// message and its Return, so a program reads the two apart, or a paste that was asked about. Behind the fence both are held
     /// together, as typed keys are, and go as one write only if the screen was exact. Returns
     /// false when they were dropped.
     ///
@@ -2201,7 +2201,7 @@ public final class TerminalStream {
     @discardableResult
     public func send(_ bytes: [UInt8], thenAlone after: [UInt8], still: (@MainActor () -> Bool)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
-        guard !stopped, let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
+        guard !stopped, !(bytes.isEmpty && after.isEmpty), let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
             ended(.unsent)
             return false
@@ -2217,7 +2217,7 @@ public final class TerminalStream {
         message.add(still: still, ended: ended)
         // Both are queued before anything leaves: the first answer may come at once.
         if !text.isEmpty { inputQueue.append(.text(text, through: noteInput(EchoInputClassifier.classify(bytes)), of: message)) }
-        inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message))
+        if !tail.isEmpty { inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message)) }
         pump()
         return true
     }
@@ -2747,7 +2747,7 @@ public struct InputStamp: Equatable, Sendable {
     var fenced: Bool
     /// How often the control connection connected, and whether it was up.
     var connection: Int
-    var connected: Bool
+    public internal(set) var connected: Bool
     /// Moves when the stream stops, parks or changes sessions.
     var input: Int
 

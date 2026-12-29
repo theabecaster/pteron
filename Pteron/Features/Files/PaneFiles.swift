@@ -84,6 +84,9 @@ final class PaneFiles {
     var onSupportChanged: (() -> Void)?
     /// Writes text into the pane as a paste does (`TerminalHost.paste`).
     var insertText: ((String) -> Void)?
+    /// Called as a question about text is shown. What it returns writes the text after a yes, only
+    /// while the pane is still the one the person was asked about.
+    var insertAfterQuestion: (() -> (String) -> Void)?
     /// Runs its argument once the pane's stream has caught up: at once when it is current.
     var whenCurrent: ((@escaping @MainActor () -> Void) -> Void)?
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
@@ -546,7 +549,8 @@ final class PaneFiles {
         Notice.shared.show(done, style: .neutral)
         if case .ask(let program) = decision {
             let title = PathInsert.question(program: program)
-            let answer: @MainActor (Bool) -> Void = { [weak self] yes in if yes { self?.insertText?(text) } }
+            let insert = insertAfterQuestion?() ?? insertText
+            let answer: @MainActor (Bool) -> Void = { yes in if yes { insert?(text) } }
             if let confirmInsert {
                 confirmInsert(title, text, answer)
             } else if let view {
@@ -838,23 +842,24 @@ final class PaneFiles {
         case .failure(let refusal):
             Notice.shared.show(refusal.message)
         case .success(let text):
-            let write: @MainActor () -> Void = { [weak self] in
+            let write: @MainActor (((String) -> Void)?) -> Void = { [weak self] insert in
                 guard let self else { return }
-                self.insertText?(text)
+                insert?(text)
                 let prefs = self.server.prefs
                 prefs.pathRecents = PathRecents.adding(path, key: self.recentsKey, to: prefs.pathRecents,
                                                        servers: prefs.servers.map(\.id))
             }
             if case .ask(let program) = decision {
                 let title = PathInsert.question(program: program)
-                let answer: @MainActor (Bool) -> Void = { yes in if yes { write() } }
+                let insert = insertAfterQuestion?() ?? insertText
+                let answer: @MainActor (Bool) -> Void = { yes in if yes { write(insert) } }
                 if let confirmInsert {
                     confirmInsert(title, text, answer)
                 } else if let view {
                     TerminalPrompt.ask(over: view, title: title, message: text, confirm: "Insert", answer: answer)
                 }
             } else {
-                write()
+                write(insertText)
             }
         }
     }

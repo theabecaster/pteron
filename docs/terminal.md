@@ -1004,6 +1004,14 @@ and paths stay as typed. Only a tap on ✎ opens it.
   - a piece arrived and a later one was refused or dropped: nothing further of it goes, above all
     not the Return, which would answer whatever is on screen. It comes back in the same way, and the notice
     says that only a part was sent (the fence's "Nothing was sent" is left out).
+- **One moment.** `TerminalHost.stampNow` notes at the tap what the message is meant for: how many
+  fences went up, the connection, and whether the stream stopped or parked (`TerminalStream.InputStamp`),
+  with the program in front. The stamp is compared after a question, after the disk, and in the turn each write
+  would leave, the Return too. When it changed nothing more leaves, and the message is a draft
+  again. So a Send without a connection is refused at once: the text stays in the field. A paste
+  that was asked about (Paste, Insert Path) is a message without a Return, under the same stamp. A program that
+  shows another prompt while its question is up isn't noticed: the alert takes the keyboard, which
+  changes the pane's size, so the screens can't be compared.
 - **One program.** A message goes to the program the person saw in front at the tap (its process
   and name, `FrontProgram`) and to no other. It is looked at again, by the newest word of it, in the
   turn each write of the message would leave (`TerminalStream.send(_:thenAlone:still:…)`), however
