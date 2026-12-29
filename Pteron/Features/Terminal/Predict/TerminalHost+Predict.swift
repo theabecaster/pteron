@@ -145,8 +145,10 @@ extension ServerConnection {
     /// What `TerminalHost.echoContext` reads: the newest report, which the pane's row may show only
     /// later. No guess may be made for a program that is known to be gone.
     func echoContext(_ blockID: String) -> (agent: AgentKind?, inFront: Bool, foreground: String?) {
-        let meta = currentMeta(blockID)
-        return (agent: meta?.agentKind, inFront: TypingAids.agentInFront(foreground: meta?.foreground, statusApp: meta?.topStatus?.app),
-                foreground: meta?.foreground)
+        guard let meta = currentMeta(blockID) else { return (nil, false, nil) }
+        let agent = meta.agentKind
+        // Without an agent nobody asks which program is in front of it, and this runs for every typed key.
+        let inFront = agent != nil && TypingAids.agentInFront(foreground: meta.foreground, statusApp: meta.topStatus?.app)
+        return (agent, inFront, meta.foreground)
     }
 }

@@ -108,8 +108,16 @@ public struct EchoInputMode: Equatable, Sendable {
 public enum EchoForeground {
     public static let shells: Set<String> = ["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu", "ssh"]
 
+    /// Small ASCII letters, digits and inner hyphens only (`zsh`, `cursor-agent`), which is what the server
+    /// sends as a rule: no path, no extension, nothing to trim or lowercase.
+    static func isPlain(_ name: String) -> Bool {
+        guard let first = name.utf8.first, first != UInt8(ascii: "-") else { return false }
+        return name.utf8.allSatisfy { 97...122 ~= $0 || 48...57 ~= $0 || $0 == UInt8(ascii: "-") }
+    }
+
     /// The last path component, a login shell's leading `-` removed, lowercased.
     public static func normalize(_ name: String?) -> String? {
+        if let name, isPlain(name) { return name }
         guard var n = name?.split(separator: "/").last.map(String.init), !n.isEmpty else { return nil }
         if n.hasPrefix("-") { n.removeFirst() }
         return n.isEmpty ? nil : n.lowercased()
