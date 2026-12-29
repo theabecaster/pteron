@@ -221,6 +221,11 @@ final class WindowOriginTests: XCTestCase {
         let rig = try await rig(), one = rig.model.front, two = second(rig.model)
         defer { rig.stop() }
         UserDefaults.standard.removeObject(forKey: "focus")
+        // Closed: an open one is a drawer over the pane in the narrow window, and a pane under the drawer
+        // gives a software keyboard up until the drawer goes. A simulator with a hardware keyboard shows
+        // the software one for a moment, so a slow machine is in that moment and a fast one isn't.
+        UserDefaults.standard.set("closed", forKey: "sidebar")
+        defer { UserDefaults.standard.removeObject(forKey: "sidebar") }
         try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
         one.used()
         let a = show(rig.model, one)

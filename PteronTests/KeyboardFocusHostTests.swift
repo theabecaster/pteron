@@ -328,6 +328,32 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(a.term.isFirstResponder)
     }
 
+    /// The same stall in the middle of a move to another place, as a slow layout after a fold is.
+    func testAStallAsThePaneMovesDoesNotCostItItsKeyboard() async throws {
+        hardware = false
+        let a = makeHost()
+        a.isActive = true
+        a.focusKeyboard()
+        try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
+        let place = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        window.rootViewController?.view.addSubview(place)
+        a.removeFromSuperview()
+        XCTAssertFalse(a.term.isFirstResponder)
+        stall()
+        place.addSubview(a)
+        try await settle(until: a.term.isFirstResponder)
+        XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
+
+        // The user hides the keyboard: the same move brings nothing up.
+        a.hideKeyboard()
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.removeFromSuperview()
+        stall()
+        window.rootViewController?.view.addSubview(a)
+        try await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
+    }
+
     /// The same stall as the drawer closes: on the same tab the keyboard comes back; with another
     /// tab picked it stays down, in the pane that was left and in the one that shows.
     func testAStallAsTheDrawerClosesKeepsWhatTheDrawerDecided() async throws {

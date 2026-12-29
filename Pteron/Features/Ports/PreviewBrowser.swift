@@ -1232,20 +1232,32 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                   completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
+        completionHandler(place(for: ObjectIdentifier(download), named: suggestedFilename))
+    }
+
+    func downloadDidFinish(_ download: WKDownload) { finished(ObjectIdentifier(download)) }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) { failed(ObjectIdentifier(download)) }
+
+    // What the three do. They take the download's identity, because nothing but WebKit can make a download:
+    // a test that is not about WebKit's part hands its file over here.
+
+    /// Where the file goes: a folder of its own.
+    func place(for download: ObjectIdentifier, named suggestedFilename: String) -> URL? {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString)", isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
             say(Messages.downloadFailed)
-            return completionHandler(nil)
+            return nil
         }
         let name = (suggestedFilename as NSString).lastPathComponent
         let file = folder.appendingPathComponent(name.isEmpty ? "download" : name)
-        downloads[ObjectIdentifier(download)] = file
-        completionHandler(file)
+        downloads[download] = file
+        return file
     }
 
     /// The file goes to the share sheet, and leaves the phone's temporary folder with it.
-    func downloadDidFinish(_ download: WKDownload) {
-        guard let file = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+    func finished(_ download: ObjectIdentifier) {
+        guard let file = downloads.removeValue(forKey: download) else { return }
         guard !closed else { return Self.remove(file) }
         files.append(SharedFile(file))
         showNext()
@@ -1255,8 +1267,8 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
-    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) { Self.remove(file) }
+    func failed(_ download: ObjectIdentifier) {
+        if let file = downloads.removeValue(forKey: download) { Self.remove(file) }
         guard !closed else { return }
         say(Messages.downloadFailed)
     }

@@ -190,7 +190,14 @@ final class TapClickHostTests: XCTestCase {
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false),
                        .programClickThenKeyboard)
         XCTAssertTrue(p.host.keyboardQuiet, "not before the click is with the program")
-        try await wait("the click and then the key bar", after: trace.giveBack) { self.clicks(p) == 1 && !p.host.keyboardQuiet }
+        // It fails rarely and only on crowded machines, so a failure says all it saw.
+        if try await !eventually(after: trace.giveBack, { self.clicks(p) == 1 && !p.host.keyboardQuiet }) {
+            XCTFail("""
+                timed out waiting for the click and then the key bar: clicks \(clicks(p)), writes \(p.written.count), \
+                quiet \(p.host.keyboardQuiet), front \(p.host.isFrontPane), fenced \(p.stream.isFenced), \
+                pending \(p.stream.hasPendingInput); \(trace.report(p.host))
+                """)
+        }
         XCTAssertTrue(p.host.term.isFirstResponder)
         XCTAssertFalse(p.host.userHidKeyboard)
     }

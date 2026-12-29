@@ -400,7 +400,8 @@ final class PortForwardTests: XCTestCase {
         _ = try await f.open(target, on: server)
         let local = StubLocal()
         listener.accept?(local)
-        await settle { local.writes == [Data("ok".utf8)] }
+        // The stand-in answers before it has read: the answer says nothing of the request.
+        await settle { local.writes == [Data("ok".utf8)] && server.sockets.last?.sent.isEmpty == false }
         XCTAssertEqual(server.nextBlock, 2, "a new block for the retry")
         XCTAssertEqual(server.sockets.last?.sent.first, Data("GET / HTTP/1.1\r\n\r\n".utf8), "the request goes once more, whole")
         XCTAssertEqual(local.resets, 0)
@@ -425,7 +426,7 @@ final class PortForwardTests: XCTestCase {
         _ = try await f.open(target, on: server)
         let local = StubLocal()
         listener.accept?(local)
-        await settle { local.writes == [Data("ok".utf8)] }
+        await settle { local.writes == [Data("ok".utf8)] && server.sockets.last?.sent.isEmpty == false }
         XCTAssertEqual(server.sockets.first?.sent, [], "the first send failed")
         XCTAssertEqual(server.nextBlock, 2, "a new block for the retry")
         XCTAssertEqual(server.sockets.last?.sent.first, Data("GET / HTTP/1.1\r\n\r\n".utf8), "the request goes once more, whole")

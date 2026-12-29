@@ -243,6 +243,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// It takes the keyboard back only if it lands again within a second.
     private var movedWithKeyboardAt: CFTimeInterval = -10
     private var hadKeyboard: Bool { CACurrentMediaTime() - movedWithKeyboardAt < 1 }
+    /// The pane is being moved with its keyboard, in this turn of the main queue.
+    private var movesWithKeyboard = false
     /// Whether the app is in front, so a pane may take the keyboard. A test can say.
     var appInFront: () -> Bool = { UIApplication.shared.applicationState == .active }
     /// A cover went and gave the pane its keyboard back while the app was not in front (a sheet on
@@ -1622,6 +1624,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func keyboardFocusChanged(_ focused: Bool) {
         if focused {
             movedWithKeyboardAt = -10
+            movesWithKeyboard = false
             resignedUnderCover = false
             keyboardWaitsForApp = false
             // Compose is open: its field takes the keyboard, once the bar is shown.
@@ -1922,7 +1925,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func noteKeyboardBeforeMove() {
         let now = CACurrentMediaTime()
         let field = noteFindFieldBeforeMove(now: now)
-        if term.isFirstResponder || now - lostKeyboardAt < 0.05 || field { movedWithKeyboardAt = now }
+        guard term.isFirstResponder || now - lostKeyboardAt < 0.05 || field else { return }
+        movedWithKeyboardAt = now
+        guard !movesWithKeyboard else { return }
+        movesWithKeyboard = true
+        DispatchQueue.main.async { [weak self] in self?.movesWithKeyboard = false }
     }
 
     /// The key bar's hide key, or the vertical bar's Hide Keyboard in its place
@@ -2225,6 +2232,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             lastBounds = .zero
             setNeedsLayout()
             yieldContentSwipeBack()
+            // The second a moved pane has to take its keyboard back starts where it lands: laying out the
+            // new place can take longer than that by itself.
+            if movesWithKeyboard { movedWithKeyboardAt = CACurrentMediaTime() }
             // Moved by a fold or unfold while it had the keyboard, or a hardware keyboard is attached.
             reclaimKeyboard(afterMove: true)
             ports?.watch()
