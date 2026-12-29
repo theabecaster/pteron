@@ -74,6 +74,8 @@ struct StripRoutes {
     func run(_ action: TabChip.Action, tab: String, session: String, server: ServerConnection) {
         let ids = server.orderedWindowIDs(session)
         guard let window = server.views[session]?.window(tab) else { return }
+        // Its saved text shows: nothing changes a tab nobody sees.
+        guard appWindow.saved?.tab.selection != Selection(serverID: server.id, sessionID: session, windowID: tab) else { return Haptic.bump() }
         let target = SidebarActions.Target(server: server, sessionID: session, windowID: tab, label: window.label)
         switch action {
         case .rename, .close, .closeOthers:

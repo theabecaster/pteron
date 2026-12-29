@@ -1,4 +1,14 @@
 import CoreGraphics
+import RexKit
+
+extension WindowInfo {
+    /// Splits as the Mac lays them out would show in `canvas`: every pane keeps a legible grid, and none
+    /// is zoomed in Rex.
+    func splitsFit(_ canvas: CGSize, fontSize: Double) -> Bool {
+        guard let layout, pageBlockIDs.count > 1, !isZoomed else { return false }
+        return SplitGeometry.legible(layout.leaves.map(\.rect), canvas: canvas, fontSize: fontSize)
+    }
+}
 
 /// Where a split's divider sits on the canvas and how a drag changes its ratio.
 /// `rect` is the split's normalized rect from Rex's layout; `canvas` is the size it is drawn at.

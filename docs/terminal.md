@@ -423,6 +423,41 @@ is not a cold start.
   being kept. A pane let go
   stops: status 1000, claim released.
 
+## Saved text
+
+What a pane showed can be read while its computer doesn't answer. It is drawn from text, never from
+the live terminal, which goes on as it is underneath.
+
+- **The text** (`GhosttyCore.savedText`): the last 500 rows with the screen among them, as VT text.
+  Soft-wrapped rows are one line, so Copy gives a command as it was typed and another width reflows
+  it. Blank rows at the bottom and the cursor's place are kept, so a replay puts every row where it
+  was. Over 256 KB it takes half the rows, then the screen alone, then nothing. Text and grid come
+  from one `termLock` section, off the main thread.
+- **The view** (`SavedPaneView`): a `GhosttyTerminalView` with no delegate and `locked` set. It
+  scrolls, selects and copies as a pane does; its menu is Copy and Select All. Nothing in it can
+  reach a program. It draws the same pixels as the live pane does at the same grid.
+- **How old it is** (`TerminalHost.lastCurrent`): the moment the pane's fence went up, it parked, or
+  the app left with it. Nil while the pane is current. Coming back from a park changes nothing.
+- **When the pane is live again** (`TerminalHost.hasLiveScreen`): a live stream, no fence, a screen,
+  and the pane not closed. `GhosttyTerminalView.afterNextFrame` says when a frame begun after the
+  question is on its way to the screen.
+
+### Under the saved text
+
+While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane is locked
+(`TerminalHost.setUnderSaved`), and besides:
+
+- The program hears nothing of its focus. When the text goes, it is told once where it is, by the
+  modes it has then.
+- No mouse, wheel or tap report leaves (`engineSendReport`). A drag or flick that was scrolling the
+  program ends as the text comes, and doesn't go on when it goes.
+- A paste, Insert Path and files are refused with a notice; files keep Try Again. A send of
+  files is asked as its upload starts, after every wait and question, and once more before the computer
+  is told that the last file is whole (`FileSender.underSaved`): only that makes it type.
+- A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
+  grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
+  for nothing. The hold ends with a new width or font, or 0.4 s after the text went.
+
 ## Fit and mirror
 
 - Fit: after layout settles (120 ms), `session.own_block` (take), then `terminal.resize` to the
@@ -1396,6 +1431,8 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Cancel** cuts off the file on its way; the server deletes the batch's earlier files and types
   nothing. Between files, when the server may hold finished files and nothing is on its way, the
   next file is reserved and cut off at once to the same effect (`FileUploader.abort`).
+- **Try Again** owns the files its notice would send (`SendHold`): a tap hands them to the new send, and
+  a notice that goes untapped removes the copies and ends the picker's access.
 - **Folders and several items** (`SendRoute`, `FileSender.sendTree`). Where the pane's computer
   has an fs block (Rex at revision 24, the pane on the computer's own host, not Windows), a
   folder, two or more items, or a file over 100 MiB go as one archive in one stream; a single

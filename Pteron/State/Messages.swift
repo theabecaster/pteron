@@ -69,6 +69,9 @@ enum Messages {
     /// A file whose path the computer would type into a program that runs somewhere else.
     static func cantInsert(into program: String) -> String { "Can't insert a file while \(program) is in front. Nothing was sent." }
 
+    /// A close of the tab whose saved text shows: nobody sees what runs in it now.
+    static let notClosed = "Not closed: the tab is still loading. Try again in a moment."
+
     /// The pane on screen closed.
     static let thisPaneClosed = "This pane closed."
     /// A pane that isn't on screen, or that the user acted on a moment ago, closed.

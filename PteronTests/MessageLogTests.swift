@@ -298,7 +298,8 @@ struct MessageLogTests {
         let launch = try suite(), prefs = Prefs(defaults: try suite())
         for (key, value) in arguments { launch.set(value, forKey: key) }
         prefs.sampleComputer = true
-        let model = AppModel(prefs: prefs, connect: true, files: LaunchFiles(defaults: launch, testHost: false, drafts: folder, results: results, actions: { glance }))
+        let model = AppModel(prefs: prefs, connect: true, files: LaunchFiles(defaults: launch, testHost: false, drafts: folder, results: results,
+                                                                                 lastTab: folder.appendingPathComponent("LastTab"), actions: { glance }))
         model.startServer = { _ in }
         model.sceneVisible()
         await model.compose.flush()

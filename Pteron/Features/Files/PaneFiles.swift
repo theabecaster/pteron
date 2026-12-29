@@ -94,6 +94,8 @@ final class PaneFiles {
     private var closes = 0
     /// Runs its argument once the pane's stream has caught up: at once when it is current.
     var whenCurrent: ((@escaping @MainActor () -> Void) -> Void)?
+    /// The tab's saved text lies over the pane (`TerminalHost.underSaved`): nothing is sent to it.
+    var underSaved: () -> Bool = { false } { didSet { sender.underSaved = underSaved } }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -530,6 +532,11 @@ final class PaneFiles {
         // The user picked files, not a place on the screen: they go once the pane is current.
         let go: @MainActor () -> Void = { [weak self] in
             guard let self else { return Outgoing.release(items) }
+            guard !self.underSaved() else {
+                return self.sayNotSent(items) { [weak self] items in
+                    if let self { self.sendTree(items) } else { Outgoing.release(items) }
+                }
+            }
             self.sender.sendTree(items, over: self.view) { [weak self] paths, done in
                 self?.insertSent(paths, done: done)
             }
@@ -604,10 +611,13 @@ final class PaneFiles {
     private func notSent() {
         guard let (_, files) = waiting else { return }
         waiting = nil
-        let retry = Notice.Action(title: "Try Again") { [weak self] in
-            if let self { self.send(files) } else { FileStaging.discard(files) }
+        sayNotSent(files.map(Outgoing.init)) { [weak self] items in
+            if let self { self.send(files) } else { Outgoing.release(items) }
         }
-        Notice.shared.show(Self.notSentText(files.map(\.name)), style: .neutral, action: retry)
+    }
+
+    private func sayNotSent(_ items: [Outgoing], again: @escaping @MainActor ([Outgoing]) -> Void) {
+        Notice.shared.show(Self.notSentText(items.map(\.name)), style: .neutral, action: .tryAgain(items, send: again))
     }
 
     static func notSentText(_ names: [String]) -> String {

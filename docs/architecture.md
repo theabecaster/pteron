@@ -265,6 +265,7 @@ A launch opens no connection until the app is on its way to the screen.
 - The app reads no other launch state. `UIApplication.applicationState` is not usable for this:
   SwiftUI runs `App.init` before `UIApplicationMain`, where it reads as active, and
   `didFinishLaunching` reports background for an ordinary launch too.
+- Until the computer answers, the tab last on screen shows as it was (Last tab, below).
 - A Debug build logs one `SCENE_VISIBLE servers=<n>` line when the servers are started.
 - The first body makes the Metal pipelines in the background: the launch peel's
   (`StickerPeel.prewarm`) and the terminal's (`GhosttyMetal.warm`), so the first pane's first
@@ -695,8 +696,9 @@ writer.
   hold at once, and a hold that runs out shows the offline screen. A server already offline when
   the app left keeps its screen.
 - `Features/Offline`: `OfflineScreen` takes over the tab area only when no server is up (one down
-  server among several is a line in the sidebar). Over a tab whose server dropped, it dims the
-  stale tab and blocks touches. `SignalStatic` is Core Animation only (one noise texture,
+  server among several is a line in the sidebar). Over a tab whose server dropped, the tab's text
+  shows to read, with the problem in one line (Last tab, below); the screen comes over the stale
+  tab, dimmed, where there is no text, or with a tap on that line. `SignalStatic` is Core Animation only (one noise texture,
   discrete `contentsRect` jumps, looping keyframes), off while not in a window, still with Reduce
   Motion.
 - A `*.ts.net` server out of reach while this iPhone has no Tailscale address says "Tailscale
@@ -864,6 +866,63 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   is read (`synced`), so about S / 4 round trips later. Showing the tab on screen once its own
   session is read is not built: it needs a second state beside `synced` checked by every reader,
   and a sync replaces the views whole, so a tab shown early could be taken away by the same sync.
+
+## Last tab
+
+A tab whose computer doesn't answer shows its text as it was last seen, to scroll, select and copy
+(`SavedTabView`), over the live tab, which goes on under it. It comes when the computer of the tab
+on screen goes out of reach (`showsOffline`), from the text the live panes hold; and at a launch, from
+disk, until the computer answers.
+
+- **One value, two effects.** `WindowModel.saved` holds what shows, or nil. Setting it shows the
+  view and locks the live tab (`WindowPanes.setUnderSaved`); clearing it removes and unlocks in the
+  same turn. Nothing else locks for it, so the tab is never locked with nothing over it.
+- **Locked, not covered.** The panes under it are in the state of the app's lock: no key, text or
+  paste, no keyboard, no focus; their streams, sizes and drawing go on, so the live screen is ready
+  when the view goes (docs/terminal.md, Under the saved text).
+- **What else is off.** A tab's commands but the ones that lead to another place
+  (`RexCommand.runsOverSavedTab`, asked in `WindowModel.takes`, also while no tab is open yet); the
+  pane menu, dots, Unzoom, floats and New Tab, in the bar and the strip; the target of an open
+  palette; what a chip's menu does to this tab. A close of this tab is refused where every route to
+  one meets (`ServerConnection.mayClose`). Other tabs, sessions and computers stay a tap away.
+- **`SavedTabs`** (one for each window) decides. `look()` runs when a fact it reads changes, when a
+  pane is current or closes, and when a finger lifts; `step` is the rule. The view goes at once when
+  another tab or pane is shown, the pane closed, the computer was removed or its address changed, or
+  its synced list lacks the tab (a session in the list whose own read failed says nothing). It goes for the live pane when the computer is back, that pane has a
+  live screen (`TerminalHost.hasLiveScreen`), and no finger is on the text: in the frame after the
+  pane has drawn, with everything asked again, and with no fade. A stream that fails and tries again
+  leaves it up.
+- **Taking the text** is off the main thread, one pane after the other, once for each drop or change
+  of tab. The active pane's own terminal decides whether there is any: with none, if it fails, or once
+  the pane has closed, the offline screen shows and nothing is locked. All of it is asked again when
+  the text is there.
+- **At a launch** (`offer`, `splashOpens`) it shows once, when the splash starts to open and the file has
+  been read, whichever is later: in the app's first window, if the tab is the one the launch opens
+  (`LaunchTab.last`), its computer is still at that address, no other tab was opened, and its pane has
+  no screen. So a launch that is ready under the splash pays one read of a file and makes no second
+  terminal. With no tab picked yet the view waits; what the launch opens is `LaunchTab`'s to say, as
+  without a file, and no request changes.
+- **Layout** (`SavedTabLayout`). In the area and with the font the text was saved with, every pane is
+  where it was, at its grid: the swap moves nothing. Otherwise the active pane alone fills the area
+  and its text reflows. `WindowScreen` writes only the area it measured
+  (`WindowModel.paneArea`); where the panes stand in it with the keyboard down is worked out as the text
+  is taken (`PaneArea.places`), so drawing a tab costs nothing for it. A tab with a floating window on screen is always the second case.
+- **The line** (`OfflineBar`) has the offline screen's title and one button: what helps where trying
+  again can't (`OfflineAction.instead`), else Try Again. "Last seen 5 min ago" counts from when the
+  pane was last current (`TerminalHost.lastCurrent`).
+- **The file** is `Application Support/LastTab/tab.json`: the tab, and the names of each computer's
+  sessions and tabs, for the sidebar ([sidebar.md](sidebar.md), Collapse and expand). `LastTabFile` calls and `LastTabStore`, an actor, reads the terminals and the file.
+  - Read when the first scene shows, or at a return if the phone was locked then. Written when
+    the app goes to the background, by the window in front. A tab without a live screen, or whose saved
+    text shows, writes nothing newer; a computer that isn't in sync keeps its names. Both keep their date.
+  - A part goes 7 days after its own date, looked at as the app opens and at every return: in the file,
+    in the names the sidebar holds, and on the screen, where the offline screen takes the text's place,
+    also for text the panes still hold. It goes when its computer is removed, and when its address changes.
+    Every call carries the computers of the app and a count, so a save under way brings nothing back.
+  - Left out of backups, and closed while the phone is locked (`completeFileProtectionUnlessOpen`: a
+    save can come just after the lock). A file of another version or a damaged one is deleted; one that
+    can't be read now is left alone.
+  - Never the sample computer, and nothing in a test launch (`LaunchFiles`).
 
 ## First run
 

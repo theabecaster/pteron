@@ -120,17 +120,21 @@ struct SessionsList: View {
         // doesn't re-render the row's contents.
         switch row.kind {
         case .machine(let id):
-            MachineRow(server: server, sessionCount: server.sessions.count,
-                       windows: server.sessions.flatMap { server.views[$0.id]?.windows ?? [] },
-                       collapsed: collapsed.contains(SidebarCollapse.machine(id)),
-                       topGap: row.first ? 4 : machineGap, theme: theme, actions: actions)
-                .equatable()
-                .modifier(SidebarStackRow(theme: theme))
-                .modifier(SidebarSwipe(id: row.id, leading: [
-                    SwipeAction(title: "New Session", symbol: "plus", tint: theme.accent) { actions.newSession(server) },
-                ], trailing: server.offersReconnect ? [
-                    SwipeAction(title: "Reconnect", symbol: "arrow.clockwise", tint: theme.chrome.working) { server.reconnect() },
-                ] : [], fullLeading: true, state: swipe, ink: theme.onTint))
+            let closed = collapsed.contains(SidebarCollapse.machine(id))
+            VStack(spacing: 0) {
+                MachineRow(server: server, sessionCount: server.sessions.count,
+                           windows: server.sessions.flatMap { server.views[$0.id]?.windows ?? [] },
+                           collapsed: closed,
+                           topGap: row.first ? 4 : machineGap, theme: theme, actions: actions)
+                    .equatable()
+                    .modifier(SidebarStackRow(theme: theme))
+                    .modifier(SidebarSwipe(id: row.id, leading: [
+                        SwipeAction(title: "New Session", symbol: "plus", tint: theme.accent) { actions.newSession(server) },
+                    ], trailing: server.offersReconnect ? [
+                        SwipeAction(title: "Reconnect", symbol: "arrow.clockwise", tint: theme.chrome.working) { server.reconnect() },
+                    ] : [], fullLeading: true, state: swipe, ink: theme.onTint))
+                if !closed { SavedTitlesRows(server: server, theme: theme, gap: sessionGap) }
+            }
         case .session(let id, let sid):
             if let entry = server.sessions.first(where: { $0.id == sid }) {
                 let target = SidebarActions.Target(server: server, sessionID: sid, label: entry.label)
@@ -690,6 +694,42 @@ enum SidebarRowKeys {
 
     static func windows(_ ws: [WindowInfo]) -> [Window] {
         ws.map { Window(id: $0.id, label: $0.label, focused: $0.focusedBlockID, blocks: $0.allBlocks.map(\.id)) }
+    }
+}
+
+/// The names of the sessions and tabs a computer had when the app was left, until it says which it has
+/// now (`LastTabFile`). Text only: no row of the outline, so nothing opens, moves, closes or finds them.
+struct SavedTitlesRows: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let server: ServerConnection
+    let theme: TermTheme
+    let gap: CGFloat
+
+    var body: some View {
+        let sessions = model.lastTab.sessions(of: server)
+        if !sessions.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(sessions.enumerated()), id: \.element.id) { i, session in
+                    Text(session.title.isEmpty ? "session" : session.title)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 36, alignment: .leading)
+                        .padding(.leading, SidebarMetrics.sessionLeading)
+                        .padding(.top, i == 0 ? 0 : gap)
+                    ForEach(Array(session.tabs.enumerated()), id: \.offset) { _, tab in
+                        Text(tab)
+                            .font(.subheadline)
+                            .frame(minHeight: 36, alignment: .leading)
+                            .padding(.leading, SidebarMetrics.tabLeading + 8)
+                    }
+                }
+            }
+            .lineLimit(SidebarMetrics.lines(typeSize))
+            .foregroundStyle(theme.chrome.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, SidebarMetrics.pad)
+            .modifier(SidebarStackRow(theme: theme))
+        }
     }
 }
 

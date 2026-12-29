@@ -202,7 +202,7 @@ extension GhosttyTerminalView {
     /// catching up) is made up for by the next call: the host calls this when the stream is
     /// current again. A focus report isn't typing: it doesn't scroll the view.
     func sayFocus(_ moment: ProgramFocus.Moment) {
-        guard let gained = programFocus.due(at: moment) else { return }
+        guard !focusUntold, let gained = programFocus.due(at: moment) else { return }
         let report = core.input.focusReport(gained: gained)
         guard !report.isEmpty else {
             // A program that doesn't ask is told nothing, now or later for this change.

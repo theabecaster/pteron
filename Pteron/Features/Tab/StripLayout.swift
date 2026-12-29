@@ -22,6 +22,8 @@ struct StripLayout: Equatable {
         var bar = false
         /// A session is on screen: its chips and New Tab show. Without one, the session chip alone.
         var hasSession = true
+        /// New Tab shows with the session.
+        var hasNewTab = true
         /// A pane is on screen: the dots, Unzoom and the pane menu have something to act on.
         var hasPane = true
         /// The tab is zoomed on the phone.
@@ -150,7 +152,7 @@ struct StripLayout: Equatable {
         if i.waiting > 0 { widths[.waiting] = Self.waitingWidth(i.waiting) }
         // Unzoom and the pane menu are in the vertical bar where there is one.
         if i.hasPane, i.zoomed, !i.bar, !compact { widths[.unzoom] = Self.hit }
-        if i.hasSession, !compact { widths[.newTab] = Self.hit }
+        if i.hasSession, i.hasNewTab, !compact { widths[.newTab] = Self.hit }
         if i.hasFloatsControl { widths[.floats] = Self.hit }
         if i.hasPane, !i.bar { widths[.paneMenu] = Self.hit }
 

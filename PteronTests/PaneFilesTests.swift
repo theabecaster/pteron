@@ -245,6 +245,49 @@ final class PaneFilesTests: XCTestCase {
         Notice.shared.dismiss()
     }
 
+    /// The pane is current again under the tab's saved text: the files that waited stay on the phone.
+    func testASendWhoseTurnComesUnderTheSavedTextDoesNotGo() async throws {
+        let (rig, files, wake) = try await waitingPane()
+        defer { rig.stop(); wake(); Notice.shared.dismiss() }
+        var current: (@MainActor () -> Void)?
+        files.whenCurrent = { current = $0 }
+        files.underSaved = { true }
+        files.send([stagedFile()])
+        XCTAssertNil(Notice.shared.message)
+        current?()
+        let said = await eventually { Notice.shared.message == PaneFiles.notSentText(["notes.txt"]) }
+        XCTAssertTrue(said)
+        XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+        XCTAssertEqual(rig.fake.count(Self.upload), 0)
+        // The same files go once the saved text has gone.
+        files.underSaved = { false }
+        Notice.shared.runAction()
+        let went = await eventually { rig.fake.count(Self.upload) == 1 }
+        XCTAssertTrue(went)
+        files.cancel()
+    }
+
+    /// The copies a Try Again would send are its own: gone with a notice nobody tapped, and still there
+    /// for the send that a tap starts.
+    func testFilesOfATryAgainNobodyTapsAreRemoved() async throws {
+        func there(_ f: StagedFile) -> Bool { FileManager.default.fileExists(atPath: f.url.path) }
+        let left = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        let notice = Notice()
+        notice.show("Not sent.", action: .tryAgain([Outgoing(left)]) { _ in })
+        XCTAssertTrue(there(left))
+        notice.show("Something else.")
+        XCTAssertFalse(there(left))
+
+        let tapped = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        var sent: [Outgoing] = []
+        notice.show("Not sent.", action: .tryAgain([Outgoing(tapped)]) { sent = $0 })
+        notice.runAction()
+        XCTAssertEqual(sent, [Outgoing(tapped)])
+        XCTAssertTrue(there(tapped), "the new send's now")
+        Outgoing.release(sent)
+        XCTAssertFalse(there(tapped))
+    }
+
     /// The pane's tab moved to another session after its files were made: a send goes through the
     /// session it is in now. A draft's file that wasn't taken is back in the draft, with no Try
     /// Again beside it.
