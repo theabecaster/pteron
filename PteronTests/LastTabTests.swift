@@ -186,6 +186,21 @@ final class LastTabTests: XCTestCase {
         XCTAssertNil(w.saved)
     }
 
+    /// The list came and the session's own read failed: that is no proof that the tab closed.
+    func testASessionThatCouldNotBeReadKeepsItOnScreen() throws {
+        let l = try launch(), w = l.app.front
+        w.savedTabs.offer(l.saved)
+        w.savedTabs.splashOpens()
+        l.server.sessions = [SessionEntry(id: "work", label: "work")]
+        l.server.phase = .online
+        l.server.synced = true
+        w.savedTabs.look()
+        XCTAssertNotNil(w.saved)
+        l.server.sessions = [SessionEntry(id: "play", label: "play")]
+        w.savedTabs.look()
+        XCTAssertNil(w.saved)
+    }
+
     func testARemovedOrChangedComputerTakesItAway() throws {
         let removed = try launch()
         removed.app.front.savedTabs.offer(removed.saved)

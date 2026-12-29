@@ -71,9 +71,11 @@ final class SavedTabs {
             return f
         }
         f.offline = server.showsOffline
-        // Read, and not there; or another window of the app shows it.
-        f.gone = server.synced && server.views[tab.selection.sessionID]?.window(tab.selection.windowID) == nil
-            || (appWindow.selection == tab.selection && !appWindow.holdsTab)
+        // Read, and not there; or another window of the app shows it. A session that is in the list and
+        // couldn't be read says nothing about its tabs.
+        let session = tab.selection.sessionID
+        let there = server.views[session].map { $0.window(tab.selection.windowID) != nil } ?? server.sessions.contains { $0.id == session }
+        f.gone = server.synced && !there || (appWindow.selection == tab.selection && !appWindow.holdsTab)
         return f
     }
 
@@ -86,14 +88,19 @@ final class SavedTabs {
             case .swap: return swap(saved)
             case .go:
                 appWindow.saved = nil
+                asked = nil
                 return look()
             }
         }
-        guard f.offline, let current = appWindow.current, let active = f.active else {
-            settle(card: f.offline)
-            return
-        }
-        take(.init(server: current.server.id, session: current.view.sessionID, block: active))
+        guard f.offline, let current = appWindow.current, let active = f.active else { return settle(card: f.offline) }
+        let key = TerminalHostPool.Key(server: current.server.id, session: current.view.sessionID, block: active)
+        if hasNothingToRead(key) { settle(card: true) } else { take(key) }
+    }
+
+    /// The pane closed: its text is no screen to come back to. One that has no terminal yet may get it in
+    /// the layout that is due.
+    private func hasNothingToRead(_ key: TerminalHostPool.Key) -> Bool {
+        app.pool.host(for: key)?.paneClosed == true
     }
 
     private func step(_ tab: SavedTab, _ f: Facts) -> Step {
@@ -172,14 +179,18 @@ final class SavedTabs {
         let mine = serial
         // After the layout this change asked for: the panes of a tab that was just picked have their
         // places by then.
-        Task { [weak self] in
-            guard let self, self.serial == mine else { return }
+        Task { [weak self, weak window = appWindow] in
+            guard let self, window != nil, self.serial == mine else { return }
             guard let source = self.source(), source.tab.active == key.block else { return self.card = true }
             let tab = await self.read(source)
-            // Another tab, or the computer is back: whatever changed has been looked at.
-            guard self.serial == mine, self.appWindow.selection == source.tab.selection else { return }
+            // The window can have gone during the read, and this doesn't keep it. Another tab, or the
+            // computer is back: that has been looked at.
+            guard let window, !window.closed, self.serial == mine, window.selection == source.tab.selection else { return }
+            // What changed and nobody has said yet.
+            let f = self.facts
+            guard f.offline, f.active == key.block, !self.hasNothingToRead(key) else { return self.look() }
             guard let tab else { return self.card = true }
-            self.appWindow.saved = .init(tab: tab)
+            window.saved = .init(tab: tab)
             self.card = false
         }
     }

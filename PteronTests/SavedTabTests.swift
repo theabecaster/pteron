@@ -182,6 +182,61 @@ final class SavedTabTests: XCTestCase {
         }
     }
 
+    /// Holds a read back until it is opened.
+    private final class Gate: @unchecked Sendable {  // its state is only touched under the lock
+        private let lock = NSLock()
+        private var asked = false, isOpen = false
+        var wasAsked: Bool { lock.withLock { asked } }
+        func open() { lock.withLock { isOpen = true } }
+        func read(_ source: SavedTabSource) async -> SavedTab? {
+            lock.withLock { asked = true }
+            while !lock.withLock({ isOpen }) { try? await Task.sleep(for: .milliseconds(5)) }
+            return source.read()
+        }
+    }
+
+    /// The pane's own data can say so while its computer is out of reach. Nobody looks between that and
+    /// the end of the read.
+    func testAPaneThatClosesLeavesTheOfflineScreenAndNoLock() async throws {
+        for during in [true, false] {
+            let r = try await rig(), gate = Gate(), host = try XCTUnwrap(r.host("bw1"))
+            r.tabs.read = { await gate.read($0) }
+            drop(r)
+            let asked = await eventually { gate.wasAsked }
+            XCTAssertTrue(asked)
+            if during {
+                host.streamStatus(.ended("closed"))
+                gate.open()
+            } else {
+                gate.open()
+                let came = await eventually { r.window.saved != nil }
+                XCTAssertTrue(came)
+                host.streamStatus(.ended("closed"))
+                r.tabs.look()
+            }
+            let card = await eventually { r.tabs.card }
+            XCTAssertTrue(card, "during the read: \(during)")
+            XCTAssertNil(r.window.saved)
+            XCTAssertFalse(host.locked)
+        }
+    }
+
+    func testAWindowThatClosesDuringTheReadIsLeftAlone() async throws {
+        let r = try await rig(), gate = Gate()
+        var window: WindowModel? = WindowModel(app: r.app, later: true)
+        weak let gone = window
+        window?.selection = r.sel("w1")
+        window?.savedTabs.read = { await gate.read($0) }
+        r.server.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+        window?.savedTabs.look()
+        let asked = await eventually { gate.wasAsked }
+        XCTAssertTrue(asked)
+        window = nil
+        XCTAssertNil(gone)
+        gate.open()
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+
     // MARK: Nothing reaches the tab under it
 
     private func covered() async throws -> Rig {

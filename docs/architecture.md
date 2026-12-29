@@ -880,20 +880,21 @@ disk, until the computer answers.
   paste, no keyboard, no focus; their streams, sizes and drawing go on, so the live screen is ready
   when the view goes (docs/terminal.md, Under the saved text).
 - **What else is off.** A tab's commands but the ones that lead to another place
-  (`RexCommand.runsOverSavedTab`, asked in `WindowModel.takes`, also while no tab is open yet); the pane menu, dots, Unzoom, floats and New Tab, in the bar and
-  the strip; the target of an open palette; what a chip's menu does to this tab. A close of this tab
-  is refused where every route to one meets (`ServerConnection.mayClose`). Other tabs, sessions and
-  computers stay a tap away.
+  (`RexCommand.runsOverSavedTab`, asked in `WindowModel.takes`, also while no tab is open yet); the
+  pane menu, dots, Unzoom, floats and New Tab, in the bar and the strip; the target of an open
+  palette; what a chip's menu does to this tab. A close of this tab is refused where every route to
+  one meets (`ServerConnection.mayClose`). Other tabs, sessions and computers stay a tap away.
 - **`SavedTabs`** (one for each window) decides. `look()` runs when a fact it reads changes, when a
   pane is current or closes, and when a finger lifts; `step` is the rule. The view goes at once when
   another tab or pane is shown, the pane closed, the computer was removed or its address changed, or
-  its synced list lacks the tab. It goes for the live pane when the computer is back, that pane has a
+  its synced list lacks the tab (a session in the list whose own read failed says nothing). It goes for the live pane when the computer is back, that pane has a
   live screen (`TerminalHost.hasLiveScreen`), and no finger is on the text: in the frame after the
   pane has drawn, with everything asked again, and with no fade. A stream that fails and tries again
   leaves it up.
 - **Taking the text** is off the main thread, one pane after the other, once for each drop or change
-  of tab. The active pane's own terminal decides whether there is any: with none, or if it fails, the
-  offline screen shows and nothing is locked.
+  of tab. The active pane's own terminal decides whether there is any: with none, if it fails, or once
+  the pane has closed, the offline screen shows and nothing is locked. All of it is asked again when
+  the text is there.
 - **At a launch** (`offer`, `splashOpens`) it shows once, when the splash starts to open and the file has
   been read, whichever is later: in the app's first window, if the tab is the one the launch opens
   (`LaunchTab.last`), its computer is still at that address, no other tab was opened, and its pane has
