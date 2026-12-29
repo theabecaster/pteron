@@ -57,7 +57,8 @@ newest and nothing queues behind them (`WaitingSequenceTests`). Notices have the
 - The toast: a bell in the secondary color, the same size, place, motion, swipe and tap.
 
 `NotificationDelegate` (in `App/AppDelegate.swift`) shows no banners while the app is in front,
-except the one "Send Test Notification" asks for (thread id `rexduo-test`, `PushTest`).
+except the one "Send Test Notification" asks for (thread id `rexduo-test`, `PushTest`). Not even that one while a computer is
+being paired for root commands ([root-commands.md](root-commands.md), Setup).
 
 ## Notices
 
@@ -146,6 +147,7 @@ registration, each computer's secret and each helper's pinned key.
 | On and reachable, and Beacon has not taken this phone on this connection yet or has not said its version | on | spinner + "Connecting…" | none | Show Details, Reinstall Beacon, Remove Beacon… |
 | Off by the user | off | none | none | Show Details, Remove Beacon… |
 | Any state with a menu, where this phone may read agents' answers | as the state | as the state | as the state | Agent Access… too, after Show Details ([last-answer.md](last-answer.md)) |
+| Any state with a menu, where this phone approves root commands or can be set up to | as the state | as the state | as the state | Approve Root Commands… too, after Show Details and Agent Access… ([root-commands.md](root-commands.md)) |
 | Offline | as chosen | "Offline" (secondary) | none | none |
 | Turned off while it could not be reached, until its Beacon has heard | off | "Turns off when it's back" (secondary) | none | none |
 | Beacon not installed | off | "Turn on to install Beacon" (secondary) | none | none |
@@ -305,6 +307,7 @@ wire contract, and how to verify by hand.
 |---|---|---|
 | Agent becomes `blocked` | `AGENT_BLOCKED_ACT`; `AGENT_BLOCKED` when the push can't name the wait, or shows less than Enter would allow ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
 | An open request that can be answered from the phone | `AGENT_CHOICE` when the notification shows it whole, else `AGENT_PICK`, for an app that registered with `push_version` 4 ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
+| A command waits for root on a Linux computer | `ROOT_REQUEST`, for an app that registered with `push_version` 5: the computer's name and nothing of the command ([root-commands.md](root-commands.md)) | time-sensitive, sound |
 | Agent reports `done` or `error` | `AGENT_DONE`; `AGENT_DONE_ACT` for an app that registered with `push_version` 3 | passive |
 | Desktop notification (OSC 9 / 777) | `NOTICE` | active, sound |
 
@@ -688,6 +691,11 @@ The app's side:
     less.
 11. `helper_status` carries `keep_awake` and `load`, and `set_keep_awake {on}` turns the first
     (from Beacon 0.12.0; "The computer itself"). The app goes by the fields, never by the version.
+12. `helper_status` carries `root` on a computer that can have the root program, and `root_ask`,
+    `root_answer` and `root_pair` carry messages to it and back (Relay/README.md, step 14). A command
+    that waits is pushed to the paired phone alone (to the old and the new one while a pairing isn't
+    known to be complete), with the category `ROOT_REQUEST`, if it registered
+    with `push_version` 5. That push carries `server` and no pane, and its words are the gateway's.
 
 **What the checks separate.** The helper's per-phone checks (who may pause, resume, test,
 re-register or unregister a phone, and whose phones `other_phones` counts) tell users apart by
@@ -700,7 +708,7 @@ on a Mac from the app's own `rex-duo-notify`, so it shows as Pteron Beacon and n
 permission macOS asks for when the app is first opened; `notify-send` on Linux when installed).
 Seen ids are kept in `seen_devices.json`, so it is once per phone.
 
-Pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `window_id` and
+Other pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `window_id` and
 `block_id`, so a tap can open the pane. A question's push of the category `AGENT_BLOCKED_ACT`
 also carries `record` (the id of the status record that reports the wait, left out when the
 record has none), `fp` (the wait's
@@ -844,6 +852,8 @@ list or given another address. Beacon 0.13.0 puts it into this phone's pushes.
   computer. A **tap** then opens the one computer over SSH whose loaded sessions hold the push's `session_id`
   (`AppModel.source`); with none or several nothing opens. A **button** never looks for its computer like that.
 - Computers on Tailscale get no name, and nothing changes for them.
+- A phone that goes back from SSH to Tailscale is refused (`not_your_device`) until its registration through SSH is
+  removed at the computer: [root-commands.md](root-commands.md), Between Tailscale and SSH.
 
 `PteronTests/SSHPushTests.swift` holds this.
 
@@ -907,7 +917,7 @@ finds the server by host (as entered, or the Tailscale name it reports) or by th
 session to load, focuses the pane and sets `openRequest`; `RootView` closes any sheet and shows that
 tab. With `ask` and no `opens` in the payload, the sheet for that request opens over the pane, after the lock
 ([agent-choices.md](agent-choices.md)). `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE`, `AGENT_REPLY_KEPT`, `AGENT_PICK` and
-`QUESTION` are registered without actions; iOS groups by the payload's `thread-id`.
+`QUESTION` and `ROOT_REQUEST` are registered without actions; iOS groups by the payload's `thread-id`.
 
 ### Answering from a notification
 

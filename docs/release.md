@@ -485,6 +485,100 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
   from the app, so re-sign before then: Beacon logs a line at each check when fewer than 30 days
   are left.
 
+## The root program (Linux)
+
+Not released yet. A release needs the owner's yes, and so does each install on a computer.
+
+```sh
+gh workflow run root.yml --ref <branch>   # as root on disposable machines, about 15 minutes
+Root/package.sh                           # both programs into Root/dist; publishes nothing
+```
+
+- `Root/package.sh` builds nothing: it takes the files that the newest `root.yml` run of the checked-out
+  commit built and that all its tests started, and compares them with the SHA-256 that GitHub has. It
+  refuses if that run isn't green, if a run of the commit failed after it, and if `Root/` has changes
+  that aren't committed. GitHub keeps the files for 90 days; after that, start a new run.
+- `Root/dist` then holds the static programs for x86_64 and aarch64, `build.txt` with the commit, the run
+  and both SHA-256, and for each program the line that installs it (`Root/setup.txt` with the SHA-256
+  filled in). The app carries those two lines word for word.
+- The version is the one in `Root/Cargo.toml` and `Root/Cargo.lock`. It goes into every request, and the app
+  shows no request of a version below the oldest it takes (`RootVersion.oldest`, 1.0.0).
+- `licences.txt` has the notices of the crates, Rust's standard library and musl. Each program carries
+  it and prints it (`pteron-root --licences`). After a change of the crates or of the Rust that builds it
+  (`RUSTUP_TOOLCHAIN` in `root.yml`), that workflow fails until `Root/licences.py` has written it anew
+  with the same Rust.
+- There is no update key: a new version is installed with the same line and a new SHA-256, and the pairing
+  stays.
+- **The SHA-256 come from GitHub's build**, never from a build on a Mac. `root.yml` builds each program once,
+  tests that very file, and `Root/package.sh` hashes the file it downloaded from that run.
+- **Is the build reproducible?** Two runs of 1.0.0, 52447431676 and 52450677888, gave the same bytes:
+  x86_64 `1488bab6e4f9fd5539ca9005aa3e442b2aca494998ec9d42b9c664b2bb7797e3`, aarch64
+  `5baeb51eb87a7ad5b7b197d3f0774a8bae8354eaa9e059e952a1ae8f453d970f`. Rust and the crates are pinned, but the
+  runner's image and its `musl-tools` are not, so a later run may differ without a change in `Root/`. A build on
+  a Mac was never compared. So the published files count, and nothing is built again for a version that is out.
+
+### Releasing it, in this order
+
+For 1.0.0, Beacon 0.13.0 must be out and in `RELEASED` (`Relay/released-readers.py`), and the branch must have
+what `dev` has. All of it runs in one checkout of the branch, with nothing uncommitted.
+
+1. Test the commit that is released, and take its files. Commit nothing between the run and `package.sh`,
+   which takes a run of exactly the checked-out commit.
+
+   ```sh
+   git push origin HEAD
+   gh workflow run root.yml --ref "$(git branch --show-current)"   # wait until it is green
+   Root/package.sh
+   version="$(sed -n 's/^version //p' Root/dist/build.txt)"
+   commit="$(sed -n 's/^commit //p' Root/dist/build.txt)"
+   ```
+
+2. Deploy the gateway from this commit: `Gateway/scripts/deploy.sh`.
+3. Publish the program. Four files go up: both programs, `licences.txt` and `build.txt`. `--latest=false` keeps
+   Beacon's release as the repository's "Latest", and `helper-latest` isn't touched.
+
+   ```sh
+   git tag "root-v$version" "$commit"
+   git push origin "root-v$version"
+   (cd Root/dist && gh release create "root-v$version" --repo theabecaster/pteron --verify-tag --latest=false \
+     --title "Pteron root program $version" \
+     --notes "For Linux with systemd. The Pteron app shows the lines that install it. build.txt has the commit, the test run and the SHA-256." \
+     pteron-root-x86_64 pteron-root-aarch64 licences.txt build.txt)
+   ```
+
+4. Check what is published, from the address the app uses. Both must say `OK`, and the last line must name a
+   `helper-v` release.
+
+   ```sh
+   check="$(mktemp -d)"
+   for arch in x86_64 aarch64; do
+     curl -fL -o "$check/pteron-root-$arch" "https://github.com/theabecaster/rexduo/releases/download/root-v$version/pteron-root-$arch"
+   done
+   grep pteron-root- Root/dist/build.txt | (cd "$check" && shasum -a 256 -c)
+   rm -r "$check"
+   gh api repos/theabecaster/pteron/releases/latest --jq .tag_name
+   ```
+
+5. Put the version and both SHA-256 from `Root/dist/build.txt` into `RootProgram` (`Pteron/State/RootSetup.swift`), for 1.0.0 as
+   `static let hashes: [RootArch: String] = [.x86: "<x86_64>", .arm: "<aarch64>"]`. Run `RootSetupTests` and commit.
+6. Release Beacon (above). For 0.14.0, which changes nothing that older apps or Beacons need, with `MIN_VERSION=0.13.0`.
+7. Merge the branch into `dev` with a merge commit. That ships the app to TestFlight.
+
+What a wrong order breaks:
+
+- **The hashes in an app before the files are published** (5 and 7 before 3): the setup is offered and its download
+  ends with a 404. Nothing is installed.
+- **Hashes of other files than the published ones**: the line stops at `sha256sum`, and nothing is installed. Only a
+  new app build mends it. For the same reason never replace a file of a release that is out: raise the version.
+- **The app without the hashes** (7 before 5): What's New and the Face ID text name root commands, and the setup is
+  nowhere to be found.
+- **Beacon before the gateway** (6 before 2): the gateway refuses the push, and `pteron-sudo` says that no phone can
+  be asked.
+- **The app before Beacon** (7 before 6): the setup shows on no computer until its Beacon is updated, up to 12 hours
+  after Beacon's release.
+- **Without `--latest=false`**: GitHub shows the root program as the repository's newest release. Beacon and the app
+  go by `helper-latest` and don't notice. `gh release edit helper-v<version> --latest` puts it right.
+
 ## Push gateway
 
 ```sh

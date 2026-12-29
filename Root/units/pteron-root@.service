@@ -1,0 +1,18 @@
+[Unit]
+Description=Root command that the paired iPhone approves
+CollectMode=inactive-or-failed
+# needrestart and others must not restart it in the middle of an upgrade that it runs itself.
+RefuseManualStop=yes
+
+[Service]
+ExecStart=/opt/pteron-root/bin/pteron-root serve
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+Restart=no
+# What a command leaves running stays. While a command runs, the program ignores SIGTERM.
+KillMode=process
+TimeoutStopSec=30s
+# Otherwise systemd would stop the program because something in the command ran out of memory.
+OOMPolicy=continue
+# No sandbox options: the command would inherit them.

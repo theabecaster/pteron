@@ -34,6 +34,8 @@ enum WeakScenarios {
         var resumed: [Bool]
         var welcomed: [Double]
         var snapshots: Int
+        /// Data sockets asked for, those that never came to a stream included.
+        var dataSockets: Int
         var resumes: Int
         /// The control sockets' pings: when each left, and its pong if one came.
         var pings: [(sent: Double, pong: Double?)]
@@ -57,7 +59,7 @@ enum WeakScenarios {
     /// Runs `scenario` on a rig at rest and reads what came of it.
     static func facts(of rig: WeakRig, _ scenario: () async -> Void) async -> Facts {
         let t0 = rig.time, attempts = rig.attempts.count, drops = rig.drops.count, welcomes = rig.connected.count
-        let snapshots = rig.server.snapshots, resumes = rig.server.resumes, calls = rig.server.calls.count
+        let snapshots = rig.server.snapshots, dataSockets = rig.transport.panes.count, resumes = rig.server.resumes, calls = rig.server.calls.count
         let fences = rig.panes.map(\.fence.count), ends = rig.panes.map(\.snapshotEnds.count), said = rig.panes.map(\.statuses.count)
         await scenario()
         func since(_ p: [(sent: Double, pong: Double?)]) -> [(sent: Double, pong: Double?)] {
@@ -75,18 +77,18 @@ enum WeakScenarios {
         return Facts(drops: rig.drops.dropFirst(drops).map { $0 - t0 }, attempts: rig.attempts.dropFirst(attempts).map { $0 - t0 },
                      resumed: rig.server.welcomes.dropFirst(welcomes).map(\.resumed),
                      welcomed: rig.connected.dropFirst(welcomes).map { $0 - t0 },
-                     snapshots: rig.server.snapshots - snapshots, resumes: rig.server.resumes - resumes,
+                     snapshots: rig.server.snapshots - snapshots, dataSockets: rig.transport.panes.count - dataSockets, resumes: rig.server.resumes - resumes,
                      pings: rig.transport.controls.flatMap { since($0.pings) }, panes: panes,
                      calls: rig.server.calls.dropFirst(calls).map { ($0.method, $0.at - t0) })
     }
 
-    /// The list of what New Tab can make, 180 KB, is asked for while a pane's 300 KB of history
+    /// The list of what New Tab can make, 180 KB, is asked for while a pane's 300 KB (`history`)
     /// arrives, and the connection is pinged in the same moment.
-    static func longReply(_ c: Case, silentAfter: Double? = nil, for seconds: Double) async -> Facts {
+    static func longReply(_ c: Case, history: Int = 300_000, silentAfter: Double? = nil, for seconds: Double) async -> Facts {
         let rig = WeakRig(c.kind, c.shape, expensive: c.expensive)
         await rig.start(history: 0)
         rig.server.replyBytes["block_creator.list"] = 180_000
-        rig.server.snapshotBytes = 300_000
+        rig.server.snapshotBytes = history
         rig.pane.stream.restart()
         await rig.until(20) { rig.server.snapshots == 2 }
         let f = await facts(of: rig) {
@@ -110,6 +112,25 @@ enum WeakScenarios {
         let f = await facts(of: rig) {
             atReturn(rig)
             // The pane's view hears of the return first, then the scene.
+            rig.pane.stream.wake()
+            rig.control.wake()
+            await rig.clock.advance(by: 50)
+        }
+        await rig.stop()
+        return f
+    }
+
+    /// The same while the pane's 150 KB of history arrives.
+    static func comeBackInASnapshot(_ c: Case) async -> Facts {
+        let rig = WeakRig(c.kind, c.shape, expensive: c.expensive)
+        await rig.start(history: 0)
+        rig.server.snapshotBytes = 150_000
+        rig.pane.stream.restart()
+        await rig.until(20) { rig.server.snapshots == 2 }
+        await rig.clock.advance(by: 1)
+        rig.control.enteredBackground()
+        await rig.clock.advance(by: 1)
+        let f = await facts(of: rig) {
             rig.pane.stream.wake()
             rig.control.wake()
             await rig.clock.advance(by: 50)

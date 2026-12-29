@@ -279,6 +279,17 @@ struct NotificationTidyTests {
         #expect(!NotificationTidy.namesNothing(title: "Claude", subtitle: "", body: "An agent needs you."))
         #expect(!NotificationTidy.namesNothing(title: Brand.appName, subtitle: "api", body: "An agent needs you."))
 
+        // The gateway's words for a root command, and for nothing else.
+        let title = "A computer asks for root", body = "Open \(Brand.appName) to see the command.", root = RootRoute.category
+        #expect(NotificationTidy.namesNothing(title: title, subtitle: "", body: body, category: root))
+        #expect(!NotificationTidy.namesNothing(title: "studio asks for root", subtitle: "", body: body, category: root))
+        #expect(!NotificationTidy.namesNothing(title: title, subtitle: "studio", body: body, category: root))
+        #expect(!NotificationTidy.namesNothing(title: title, subtitle: "", body: "apt-get update", category: root))
+        #expect(!NotificationTidy.namesNothing(title: Brand.appName, subtitle: "", body: "An agent needs you.", category: root))
+        for other in ["", "NOTICE", PushAction.category, PushAction.choice] {
+            #expect(!NotificationTidy.namesNothing(title: title, subtitle: "", body: body, category: other), "\(other)")
+        }
+
         var plain = note("plain")
         plain.namesNothing = true
         let r = rig()

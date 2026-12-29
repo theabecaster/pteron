@@ -138,6 +138,9 @@ final class GhosttyTerminalView: UIView {
     /// Whether the pane is the front pane, as the host last said, and what the program was last
     /// told about it (`setProgramFocus`, `sayFocus`).
     var programFocus = ProgramFocus()
+    /// The pane's saved text lies over it (`TerminalHost.setUnderSaved`): the program is told nothing of
+    /// its focus until that has gone.
+    var focusUntold = false
     private var restoreEpoch = -1
     private var inForeground = true
     /// The app is active: not under Control Center, the app switcher or a call.
@@ -150,11 +153,16 @@ final class GhosttyTerminalView: UIView {
     var covered = false {
         didSet { if covered != oldValue { updateVisibility() } }
     }
-    /// The app is locked (`AppLock`): no key, text or paste is taken. Drawing goes on, so the
-    /// pane is there at once when the lock's cover goes.
+    /// The app is locked (`AppLock`), or the pane's saved text shows: no key, text or paste is taken.
+    /// Drawing goes on, so the pane is there at once when what lies over it goes.
     var locked = false
+    /// A message of Compose is being saved before it goes (`TerminalHost.sendCompose`), for some
+    /// milliseconds: a key taken now would overtake it. The keyboard stays.
+    var saving = false {
+        didSet { if saving { stopKeyRepeat() } }
+    }
     /// Nothing typed or pasted is this pane's.
-    var takesNothing: Bool { covered || locked }
+    var takesNothing: Bool { covered || locked || saving }
 
     /// Drawables per pane's layer. Benchmark builds take `-drawables 2` to compare.
     nonisolated static let drawableCount: Int = {
@@ -165,7 +173,8 @@ final class GhosttyTerminalView: UIView {
         return 3
     }()
 
-    init(frame: CGRect, face: TerminalFace? = nil, fontSize: CGFloat, cols: Int = 80, rows: Int = 24) {
+    init(frame: CGRect, face: TerminalFace? = nil, fontSize: CGFloat, cols: Int = 80, rows: Int = 24,
+         drawables: Int = GhosttyTerminalView.drawableCount) {
         self.fontSize = fontSize
         self.face = face
         self.cols = cols
@@ -189,7 +198,7 @@ final class GhosttyTerminalView: UIView {
         layer.framebufferOnly = true
         layer.isOpaque = true
         layer.contentsScale = displayScale
-        layer.maximumDrawableCount = Self.drawableCount
+        layer.maximumDrawableCount = drawables
         // `nextDrawable` runs on the render thread every pane shares. With the timeout it comes
         // back with nil after a second when no drawable is free; without it, it never would.
         // The renderer then leaves the pane alone for a while (`GhosttyRenderer.drawableRetryAt`).
@@ -272,6 +281,12 @@ final class GhosttyTerminalView: UIView {
     /// Calls `done` on the main thread once everything fed so far has been parsed.
     func whenParsed(_ done: @escaping @MainActor () -> Void) {
         core.enqueue { DispatchQueue.main.async { done() } }
+    }
+
+    /// Calls `done` once on the main thread when a frame begun after this call has been handed to
+    /// the GPU (`GhosttyRenderer.afterNextFrame`).
+    func afterNextFrame(_ done: @escaping @MainActor () -> Void) {
+        renderer.afterNextFrame { DispatchQueue.main.async { done() } }
     }
 
     /// The pane's stream is catching up (true) or current again: the cursor is hollow

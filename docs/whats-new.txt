@@ -1,6 +1,7 @@
 - Version 1.0.2.
 - Enter and Interrupt from the watch or an old notification no longer answer a newer question that uses the same words.
 - Compose keeps your drafts: what you haven't sent is still there after you leave the pane or the app closes.
+- A message cut off by a bad connection stays in Compose.
 - Reply: select text in an agent's pane and add it to your draft as a quote.
 - Undo after you close a pane, tab or session.
 - New tabs and splits open in the folder of the pane you're in.
@@ -36,3 +37,5 @@
 - Answer Agents: read what Codex or Claude Code asks and allow it, deny it or choose an answer, from its notification or the pane's menu. Qwen Code's commands can be answered from their notification. Needs Pteron Beacon 0.13.0.
 - Tap or answer notifications from computers added with SSH. Needs Pteron Beacon 0.13.0.
 - On a slow connection a pane shows its newest screen first, while its history loads.
+- Your last tab shows as soon as you open the app, and you can read and copy it while your computer is out of reach.
+- Approve Root Commands: agents on a Linux computer can ask to install packages or restart services, and you allow each command with Face ID. Needs a new Pteron Beacon and a one-time setup on the computer.

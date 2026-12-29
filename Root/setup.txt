@@ -1,0 +1,1 @@
+/usr/bin/sudo -k /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root ACCOUNT="$(/usr/bin/id -u)" /bin/sh -c 'trap : INT HUP TERM; umask 077; d=$(mktemp -d /root/pteron.XXXXXX) && cp "$0" $d/p && cd $d && echo "<sha256>  p" | sha256sum -c --quiet && chmod 700 p && ./p install; e=$?; rm -r $d; exit $e' "$PWD/pteron-root-<arch>"

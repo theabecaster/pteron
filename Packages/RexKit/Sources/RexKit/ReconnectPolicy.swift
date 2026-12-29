@@ -75,15 +75,39 @@ public struct ReconnectPolicy: Sendable, Equatable {
     /// How long an attempt waits for the welcome.
     public var connectDeadline: Double = 10
     public var connectDeadlineExpensive: Double = 15
+    /// While bytes come from the computer over the connection the welcome must take too
+    /// (`RexTransport.heard`: the many steps of an SSH sign-in), the wait starts again, up to
+    /// this long in all.
+    public var connectDeadlineHeard: Double = 30
     /// How long a ping waits for its pong before the connection counts as dead.
     public var pongDeadline: Double = 10
     public var pongDeadlineExpensive: Double = 20
     /// While other bytes come from the computer over the connection the pong must take too
     /// (`RexTransport.heard`), its wait is renewed, up to this long in all: the pong is behind them.
+    /// A data socket's handshake there has the same limit. So has the pong while a call that can
+    /// answer at length is out.
     public var pongDeadlineHeard: Double = 60
+    /// Where each socket has a connection of its own, bytes on the others
+    /// (`RexTransport.heardElsewhere`) and whole messages renew the pong's wait up to this long
+    /// in all: the path lives, and TCP repairs a loss by itself.
+    public var pongDeadlineElsewhere: Double = 30
+    /// How often a ping looks there whether anything came.
+    public var pongLook: Double = 2.5
+    /// The silence a ping allows there while a call that can answer at length is out
+    /// (`BlockCall.answersAtLength`): a reply on its way shows nothing until it is whole.
+    public var pongDeadlineLongCall: Double = 30
     /// The pong wait of the ping sent when the app returns to the foreground.
     public var wakePongDeadline: Double = 2.5
     public var wakePongDeadlineExpensive: Double = 5
+    /// How long that ping's wait may be renewed in all, where each socket has its own connection.
+    public var wakePongDeadlineHeard: Double = 10
+    /// Messages that come in this first time after the return don't renew it: they may have lain
+    /// in a dead socket since before the suspension. A pong does (`freshPong`).
+    public var wakeUnheard: Double = 1
+    /// A pong that came this soon after its ping says that the path lives now. A later one may
+    /// have lain in the socket through a suspension. Panes ping as the app returns, which can be
+    /// a few seconds before the control connection does.
+    public static let freshPong: Double = 5
     /// A ping goes out when nothing came in for this long.
     public var idlePing: Double = 30
     /// A request with nothing at all coming back for this long sends a ping at once.

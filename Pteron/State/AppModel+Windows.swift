@@ -33,6 +33,8 @@ extension AppModel {
 
     func windowClosed(_ w: WindowModel) {
         questions.windowClosed(w)
+        w.root.windowClosed()
+        w.rootSetup?.close()
         // Its sheet may never hear that it went.
         if let setup = w.sshSetup {
             setup.cancel()

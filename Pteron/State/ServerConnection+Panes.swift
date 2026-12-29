@@ -161,7 +161,8 @@ extension ServerConnection {
     /// Close Other Panes: closes exactly these blocks, sent in order in one turn, then one re-read
     /// and at most one notice. A block that is gone already (`not_found`) is what was asked.
     func closeBlocks(_ sid: String, _ ids: [String]) async {
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty,
+              mayClose(sid, { id in self.views[sid]?.window(id)?.allBlocks.contains { ids.contains($0.id) } == true }) else { return }
         // Several closes are several undos, so only a single one offers it.
         let undo = beginClose(sid, ids)
         let results = await control.callInOrder(ids.map { ("block.close", personsClose(["session_id": sid, "block_id": $0])) })

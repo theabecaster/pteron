@@ -28,7 +28,8 @@ from a computer stay on your device or go where you choose to share them.
 
 From version 1.0.2, a message you write for a pane and haven't sent is saved on your device, with
 its files, so that it isn't lost when the app closes. It is left out of backups, and is deleted
-when you send or clear it, when its session is gone or its computer is removed, or after 30 days.
+when you clear it or once it is known to have arrived, when its session is gone or its computer is
+removed, or after 30 days.
 Its text never reaches us, and its files go only to the pane's computer, while you have the
 message open.
 
@@ -58,6 +59,13 @@ notification. If its pane is closed by then, the app tells you once, offers to c
 sent directly from a notification is not added to the recent messages. One that was kept and that you then
 send from the app is treated like any other message there. The app also keeps a random-looking number for each of
 the last 64 replies, with the time and which result it answered, so that none is sent twice.
+
+From version 1.0.2, when you leave the app it saves the tab on screen, up to 500 lines of each of its
+panes, and the names of your sessions and tabs, so that you can read them before your computer answers.
+They can hold anything your terminal showed. They stay on your device, can't be read while it is locked,
+are left out of backups and never reach us. They are replaced when you leave the app, deleted for a
+computer when you remove it or change its address, and deleted after 7 days, the next time you open the
+app.
 
 What you share to Pteron from another app is saved on your device, left out of backups, until the app
 can put it in the message for the agent you picked. From then on it is part of that message, as above.
@@ -136,6 +144,21 @@ controls, Shortcuts, the watch and the share sheet get no names and no messages 
 unsent message instead of being sent. A control that is already
 in Control Center can keep the name of its action until you tap it.
 
+## Root commands
+
+If you set up a Linux computer to ask your phone before it runs a command as root, the command is
+encrypted on that computer for your phone alone. The push service never gets it, encrypted or not: it gets only
+that a command waits, and which computer asks. The notification says no more than that. When you open it, the
+app asks that computer for the command, and Rex and Beacon there pass it on and cannot read it. The app keeps the command in memory while it is on
+screen, and never saves or logs it. The keys for this are made in your phone's Secure Enclave and never
+leave it. **Forget** in the app deletes them, and so does removing the computer. iOS checks your face or
+fingerprint for each approval and never gives it to the app. The app gets the result, and stores a code
+from iOS that changes when a face or finger is added or removed, to tell you when you have to pair again.
+
+The computer keeps a record of its own. Its root program writes each command, the account that asked and
+how it ended into the system journal, which administrators of that computer can read. It also keeps the end
+of the output of the last four commands until the computer restarts.
+
 ## Installing Beacon
 
 When you install Beacon on a computer that asks for your account's password there, you can type it
@@ -166,7 +189,8 @@ devices. The watch gets it from your iPhone. They do not send it anywhere else.
 ## Other services
 
 - **GitHub.** When you install or update Beacon, the app reads Beacon's release information from
-  the Pteron project on GitHub, and your computer downloads Beacon and its updates from there.
+  the Pteron project on GitHub, and your computer downloads Beacon and its updates from there. It also downloads the program for
+  root commands from there, if you set those up.
   GitHub's privacy policy applies to those downloads.
 - **Tailscale and Rex.** Unless you use SSH, your devices reach your computers through Tailscale.
   Your sessions run in Rex. Their own privacy policies apply to them.

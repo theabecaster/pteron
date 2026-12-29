@@ -29,6 +29,7 @@ final class WindowModel {
             panes.appWindow = self
             panes.setAway(!onScreen)
             panes.setOtherInUse(joined && app.front !== self)
+            panes.setUnderSaved(saved != nil)
         }
     }
     /// The keyboard its palette owes a pane, which outlives the root that showed the palette.
@@ -164,6 +165,16 @@ final class WindowModel {
         return true
     }
 
+    /// `claim`, and whether the command runs: over a tab's saved text only one that leads elsewhere does.
+    func takes(_ r: CommandRequest) -> Bool {
+        guard claim(r) else { return false }
+        guard saved == nil || r.command.runsOverSavedTab else {
+            Haptic.bump()
+            return false
+        }
+        return true
+    }
+
     /// Opens, runs and closes the palette, and keeps what outlives it: the runs a server's
     /// question may belong to, the questions waiting their turn, the keyboard hold.
     @ObservationIgnored private(set) lazy var palette = GoToCenter(appWindow: self)
@@ -171,6 +182,28 @@ final class WindowModel {
     @ObservationIgnored private(set) lazy var answers = LastAnswers(appWindow: self)
     /// What an agent asks, in a sheet (docs/agent-choices.md).
     @ObservationIgnored private(set) lazy var choices = AgentChoices(appWindow: self)
+    /// A command that waits for root, in a sheet (docs/root-commands.md).
+    @ObservationIgnored private(set) lazy var root = RootApprovals(appWindow: self)
+
+    // MARK: The tab as it was last seen
+
+    struct SavedView {
+        let id = UUID()
+        let tab: SavedTab
+    }
+
+    /// Set, the tab's saved text shows and the live tab under it takes nothing; nil, neither. The one
+    /// place for both, so the tab is never locked with nothing over it (`SavedTabs`).
+    var saved: SavedView? {
+        didSet {
+            guard (saved == nil) != (oldValue == nil) else { return }
+            panes?.setUnderSaved(saved != nil)
+            if saved != nil { goTo?.dropTarget() }
+        }
+    }
+    @ObservationIgnored private(set) lazy var savedTabs = SavedTabs(appWindow: self)
+    /// The area the panes of the tab on screen have. Written by `WindowScreen`, read as they are saved.
+    @ObservationIgnored var paneArea: PaneArea?
 
     // MARK: The tab on screen
 
@@ -570,6 +603,8 @@ final class WindowModel {
     var sshStart: SSHModel.Start?
     /// Connect with SSH as it is open here, to end with the window (`AppModel.windowClosed`).
     @ObservationIgnored weak var sshSetup: SSHModel?
+    /// The setup of root commands as it is open here, to end with the window too.
+    @ObservationIgnored weak var rootSetup: RootSetup?
 
     struct PairingStart: Equatable {
         var candidate: PairingCode.Candidate

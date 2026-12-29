@@ -47,6 +47,25 @@ import Testing
         }
     }
 
+    /// The same for root commands. "Trust" is there once, about the computer that the person connects from.
+    @Test func noWordCallsARootCommandSafe() {
+        let ends: [RootEnd] = [.nothing, .notForThisPhone, .unread, .tooOld, .notPaired, .changed("Face ID"), .running, .late, .notRun, .unsure, .denied, .denyUnsure]
+        let sheet = [RootCopy.menuTitle, RootCopy.title("studio"), RootCopy.warning("studio"), RootCopy.rest, RootCopy.sent, RootCopy.unexplained,
+                     RootCopy.unreached("studio"), RootCopy.unavailable("Face ID"), RootCopy.asks("studio"), RootCopy.reason("studio")] + ends.map { $0.text("studio") }
+        let setup = RootSetupCopy.about("studio", "Face ID") + [
+            RootSetupCopy.title, RootSetupCopy.runTitle("studio"), RootSetupCopy.check, RootSetupCopy.thenPair, RootSetupCopy.tellAgents, RootSetupCopy.instructions, RootSetupCopy.tooMany,
+            RootSetupCopy.late, RootSetupCopy.another("studio"), RootSetupCopy.digits, RootSetupCopy.broke, RootSetupCopy.unheard("studio"), RootSetupCopy.lost("studio"), RootSetupCopy.silent("studio"), RootSetupCopy.other, RootSetupCopy.otherPhone, RootSetupCopy.notSaved,
+            RootSetupCopy.remove, RootSetupCopy.waiting("studio"), RootSetupCopy.answered("studio"), RootSetupCopy.question("studio"), RootSetupCopy.refused("studio"),
+            RootSetupCopy.forgetMessage("studio"), RootSetupCopy.off("studio"),
+        ]
+        for text in sheet + setup {
+            for word in ["safe", "harmless", "secure", "trust", "hook", "socket", "server", "model", "beacon", "!"] {
+                #expect(!text.localizedCaseInsensitiveContains(word), "\(text)")
+            }
+        }
+        #expect(RootSetupCopy.plainTerminal.contains("a computer you trust"))
+    }
+
     // MARK: Errors in words
 
     /// Whatever the server answered, the user reads what happened, worded by the app: never the

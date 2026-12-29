@@ -171,16 +171,19 @@ public final class FileUploader {
     /// Sends `items` as one batch, a single file included: their paths are typed together, in this
     /// order, once all arrived. `progress` gets the bytes sent and the total. A batch lost before
     /// its last file went out whole is sent again from the start under a new ID, up to
-    /// `retryLimit` times; `onRetry` hears each time. Once that last file is out, nothing is sent
-    /// again: the server may already have typed the paths. Throws a `Failure`.
-    public func send(_ items: [Item], progress: @escaping @MainActor (Int64, Int64) -> Void,
+    /// `retries` times; `onRetry` hears each time. Once that last file is out, nothing is sent
+    /// again: the server may already have typed the paths. `mayFinish` is asked in the turn that
+    /// would tell the server that the last file is whole, which is what makes it type: false cancels
+    /// the batch, and nothing is typed. Throws a `Failure`.
+    public func send(_ items: [Item], retries: Int = retryLimit, mayFinish: @escaping @MainActor () -> Bool = { true },
+                     progress: @escaping @MainActor (Int64, Int64) -> Void,
                      onRetry: @escaping @MainActor (Int) -> Void = { _ in }) async throws {
         var attempt = 0
         while true {
             do {
-                try await sendOnce(items, progress: progress)
+                try await sendOnce(items, mayFinish: mayFinish, progress: progress)
                 return
-            } catch let f as Failure where f.isRetryable && attempt < Self.retryLimit && !cancelled {
+            } catch let f as Failure where f.isRetryable && attempt < retries && !cancelled {
                 attempt += 1
                 onRetry(attempt)
                 await sleep(.seconds(1))
@@ -210,7 +213,7 @@ public final class FileUploader {
         }
     }
 
-    private func sendOnce(_ items: [Item], progress: @escaping @MainActor (Int64, Int64) -> Void) async throws {
+    private func sendOnce(_ items: [Item], mayFinish: @MainActor () -> Bool, progress: @escaping @MainActor (Int64, Int64) -> Void) async throws {
         let total = items.reduce(Int64(0)) { $0 + $1.size }
         let batch = UUID().uuidString.lowercased(), session = sessionID
         lastFileOut = false
@@ -219,7 +222,7 @@ public final class FileUploader {
         for (index, item) in items.enumerated() {
             let before = base
             do {
-                try await sendFile(item, session: session, batch: batch, index: index, count: items.count) { sent in
+                try await sendFile(item, session: session, batch: batch, index: index, count: items.count, mayFinish: mayFinish) { sent in
                     progress(before + sent, total)
                 }
             } catch Failure.cancelled where index + 1 < items.count {
@@ -246,7 +249,7 @@ public final class FileUploader {
     }
 
     private func sendFile(_ item: Item, session: String, batch: String, index: Int, count: Int,
-                          progress: @escaping @MainActor (Int64) -> Void) async throws {
+                          mayFinish: @MainActor () -> Bool, progress: @escaping @MainActor (Int64) -> Void) async throws {
         // Nothing of the batch is on the server yet. Past the first file, a cancel still reserves
         // this file and cuts it off, which makes the server drop the files before it.
         if cancelled, index == 0 { throw Failure.cancelled }
@@ -287,7 +290,10 @@ public final class FileUploader {
                 progress(sent)
             }
             if cancelled { throw Failure.cancelled }
-            if last { lastFileOut = true }
+            if last {
+                guard mayFinish() else { throw Failure.cancelled }
+                lastFileOut = true
+            }
             try await socket.send(Data())
         } catch let f as Failure {
             socket.close()
@@ -340,7 +346,7 @@ public final class FileUploader {
     private func handshake(_ socket: any StreamSocket, hello: [UInt8]) async throws {
         let answer: Data?
         do {
-            answer = try await socket.handshake(Data(hello), within: link.dataHandshakeDeadline, sleep: handshakeSleep)
+            answer = try await socket.handshake(Data(hello), within: link.dataHandshakeWait, sleep: handshakeSleep)
         } catch is HandshakeTimeout {
             throw Failure.lost("the server didn't answer")
         }
@@ -496,7 +502,7 @@ public final class FileDownloader {
         do {
             let answer: Data?
             do {
-                answer = try await socket.handshake(Data(hello), within: link.dataHandshakeDeadline, sleep: handshakeSleep)
+                answer = try await socket.handshake(Data(hello), within: link.dataHandshakeWait, sleep: handshakeSleep)
             } catch is HandshakeTimeout {
                 throw Failure.lost("the server didn't answer")
             }

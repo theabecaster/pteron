@@ -115,10 +115,29 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.installDrop(on: self)
             files?.onSupportChanged = { [weak self] in self?.refreshFiles() }
             files?.insertText = { [weak self] text in self?.insertPath(text) }
+            files?.insertAfterQuestion = { [weak self] decision in
+                let stamp = self?.stampNow()
+                return { [weak self] text in
+                    guard let self, let stamp else { return }
+                    guard !self.stream.isFenced else { return self.stream.noteFenceDrop() }
+                    // The text is in the form of the program that was asked about.
+                    self.write(confirmed: text, since: stamp) { [weak self] in
+                        self?.files?.insertDecision == decision ? nil : Messages.otherProgram
+                    }
+                }
+            }
+            files?.moment = { [weak self] in
+                guard let self else { return (false, { Messages.paneChanged }) }
+                let stamp = self.stampNow()
+                return (stamp.input.connected && !self.stream.isFenced, { [weak self] in
+                    if let self { self.changed(since: stamp) } else { Messages.paneChanged }
+                })
+            }
             files?.whenCurrent = { [weak self] body in
                 guard let self else { return body() }
                 self.stream.whenCurrent(body)
             }
+            files?.underSaved = { [weak self] in self?.underSaved == true }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
             files?.drafts.slot = { [weak self] in self?.composeSlot }
@@ -293,14 +312,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
     /// Writes a message: its bytes, then Return as a write of its own. Asks right before each
-    /// write whether it may still go, and says once that it leaves and once what became of it.
-    /// Tests put their own here.
-    lazy var composeWrite: ([UInt8], [UInt8], _ still: @escaping @MainActor () -> Bool, _ leaving: @escaping @MainActor () -> Void,
+    /// write whether it may still go, and says once what became of it. Tests put their own here.
+    lazy var composeWrite: ([UInt8], [UInt8], _ still: @escaping @MainActor () -> Bool,
                             _ ended: @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
-        [weak self] bytes, then, still, leaving, ended in
+        [weak self] bytes, then, still, ended in
         guard let self else { return ended(.unsent) }
-        self.stream.send(bytes, thenAlone: then, still: still, leaving: leaving, ended: ended)
+        self.stream.send(bytes, thenAlone: then, still: still, ended: ended)
     }
+    /// The stream's moment (`stampNow`). Tests put their own here.
+    lazy var inputStamp: () -> InputStamp = { [stream] in stream.inputStamp }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
     private var userActs = 0 { didSet { used() } }
@@ -364,8 +384,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var backgroundGraceTask: BackgroundTask?
     /// The agent board lies over the pane (`setCovered`).
     private(set) var covered = false
-    /// The app is locked (`setLocked`).
+    /// The pane takes no key, text or paste: the app is locked (`setLocked`), or the tab's saved text
+    /// lies over it (`setUnderSaved`).
     private(set) var locked = false
+    private(set) var appLocked = false
+    /// The tab's saved text lies over the pane.
+    private(set) var underSaved = false
+    /// The grid the pane keeps while the saved text takes the keyboard from it, and the width it is for.
+    private var savedHold: (grid: (cols: Int, rows: Int), width: CGFloat)?
+    private var savedHoldEnd: DispatchWorkItem?
     /// A sheet, an alert or a menu lies over the pane, as UIKit's dimmed tint last said
     /// (`coverChanged`).
     private var dimmed = false
@@ -457,6 +484,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var confirmPaste: ((String, @escaping @MainActor (Bool) -> Void) -> Void)?
 
     private var backgroundedAt: CFTimeInterval?
+    /// When the app left with this pane, until it is back: what the screen shows is as old as that.
+    private var leftAt: Date?
+    /// When the screen on show was last the program's: set as the stream falls behind (its fence
+    /// goes up) and as the pane parks. Nil while it is current.
+    private(set) var lastCurrent: Date?
     /// Transient chips wait until this time: in the background (infinity), and for the wake's grace
     /// after it, while the connection is made again (`ForegroundWake`). The title bar says so then.
     private var quietUntil: CFTimeInterval = 0
@@ -1247,7 +1279,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A held key repeats only in the active pane, on screen, while it has the keyboard and
     /// nothing covers it. (`KeyRepeater` adds the app's state, the key's own state and a limit.)
     private var mayRepeatKeys: Bool {
-        isActive && window != nil && term.isFirstResponder && !covered && !locked && !KeyboardFocusPolicy.sheetUp(in: window)
+        isActive && window != nil && term.isFirstResponder && !covered && !locked && !term.saving && !KeyboardFocusPolicy.sheetUp(in: window)
     }
 
     /// Ends every key repeat of this pane: the host's (bound keys) and the engine's.
@@ -1318,7 +1350,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
     /// Returns how many it skipped: names it doesn't know, and server actions. The person acted when
-    /// they ran the action, not now: the answer may be late.
+    /// they ran the action, not now: the answer may be late. What types is refused, with a notice of its
+    /// own, while a message is being saved, which it would overtake.
     @discardableResult
     func performQueued(_ queued: [JSONObject]) -> Int {
         runsQueued = true
@@ -1330,6 +1363,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 continue
             }
             if case .server = a { skipped += 1; continue }
+            if term.saving, a.types {
+                Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
+                continue
+            }
             ActOrigin.$byPerson.withValue(false) { perform(a, press: nil) }
         }
         return skipped
@@ -1677,6 +1714,46 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The app was locked, or opened again (`TerminalHostPool.setLocked`). Locked, the pane gives
     /// up the keyboard and takes no key, text or paste; its stream, size and drawing go on.
     func setLocked(_ on: Bool) {
+        appLocked = on
+        lockMoved()
+    }
+
+    /// The tab's saved text came over the pane, or went (`WindowPanes.setUnderSaved`). The pane is
+    /// locked under it, and while it shows the program hears nothing of its focus, once afterwards
+    /// where it is; and a keyboard that goes away meanwhile doesn't resize a program on the alternate
+    /// screen, twice for nothing: the pane keeps its grid until the keyboard has had time to be back.
+    /// `keyboard`: a pane beside it has the keyboard, whose room is this one's too.
+    func setUnderSaved(_ on: Bool, keyboard: Bool = false) {
+        guard on != underSaved else { return }
+        underSaved = on
+        savedHoldEnd?.cancel()
+        savedHoldEnd = nil
+        if on {
+            if savedHold == nil, keyboard || hasKeyboard, fitted, !isParked, let grid = claimWanted { savedHold = (grid, bounds.width) }
+            term.focusUntold = true
+            term.builtScroller?.endProgramScroll()
+        }
+        lockMoved()
+        guard !on else { return }
+        term.focusUntold = false
+        term.sayFocus(.current)
+        guard savedHold != nil else { return }
+        let end = DispatchWorkItem { [weak self] in self?.releaseSavedHold() }
+        savedHoldEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.uncoverSettle, execute: end)
+    }
+
+    /// The keyboard is this pane's: the terminal's, Compose's or find's.
+    var hasKeyboard: Bool { term.isFirstResponder || composeHoldsKeyboard || findFieldHoldingKeyboard != nil }
+
+    private func releaseSavedHold() {
+        guard savedHold != nil else { return }
+        savedHold = nil
+        relayoutAfterHold()
+    }
+
+    private func lockMoved() {
+        let on = appLocked || underSaved
         guard on != locked else { return }
         locked = on
         if !on { term.locked = false }
@@ -1890,6 +1967,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // First of all: no GPU work of a picture may follow.
         dropPicture()
         backgroundedAt = CACurrentMediaTime()
+        leftAt = Date()
         quietUntil = .infinity
         // Said when the app left the front; again here for a background that came without it.
         appActiveChanged(false)
@@ -1904,6 +1982,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The Mac's size can come while the app still runs here: the screen the user saw stays
         // on show at its own grid, never stretched to another (`AwayFrame`).
         if away.left(showing: localGrid, hasScreen: hasScreen, inWindow: window != nil) { term.holdWhileAway() }
+        // Also when an earlier absence's frame is still the one on show.
+        if away.isOn { stream.leftFront() }
     }
 
     @objc private func willForeground() {
@@ -1917,6 +1997,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             PerfProbe.active?.mounted(self, kind: .resumed)  // PERF
         } else {
             quietUntil = 0
+            // Out of its window meanwhile: its stream still waits for the return (`leftFront`).
+            if backgroundedAt != nil, started { stream.wake() }
         }
         // The kept frame stays while the stream catches up behind its fence, and goes now if
         // there is nothing to catch up.
@@ -1929,6 +2011,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             scheduleTransient(s, after: Self.statusDelay)
         }
         backgroundedAt = nil
+        leftAt = nil
         // Back inside the grace: the claim is still in place, and the layout below finds it at
         // the size that fits and sends nothing.
         endBackgroundGrace()
@@ -2041,6 +2124,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         dropPicture()
         // A new font ends find's hold: the grid that fits changes anyway.
         releaseFitHold(deferrable: false)
+        savedHold = nil
         // The server's grid at the new cell size. The terminal keeps its modes and its content;
         // fit mode then claims the grid that fits now and the program redraws itself.
         term.setFont(face: f, size: s)
@@ -2250,6 +2334,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Before the stream goes: a parked pane's program is told it lost the focus, if that
         // was not said yet. The stream may still drop it with the rest of its queue.
         refreshProgramFocus()
+        noteNotCurrent()
         stoppingStream = true
         stream.park()
         stoppingStream = false
@@ -2358,6 +2443,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         loader?.removeFromSuperview()
         loader = nil
         hasScreen = false
+        lastCurrent = nil
         cancelGraceWork()
         endBackgroundGrace()
         stopKeyRepeats()
@@ -2390,6 +2476,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         guard bounds.size != lastBounds else { return }
         // A new width ends find's hold: the grid that fits is another one.
         releaseFitHoldIfWidthChanged()
+        if let hold = savedHold, abs(hold.width - bounds.width) > 0.5 { savedHold = nil }
         lastBounds = bounds.size
         layoutTerminal()
     }
@@ -2523,6 +2610,20 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func screenArrived() {
         hasScreen = true
         if !holdsForCatchUp { endLoader() }
+        noteCurrent()
+    }
+
+    /// The pane shows what its program shows now: a live stream that has caught up, over a screen.
+    var hasLiveScreen: Bool { stream.isLive && !stream.isFenced && hasScreen && !paneClosed }
+
+    private func noteNotCurrent() {
+        if hasScreen, lastCurrent == nil { lastCurrent = leftAt ?? Date() }
+    }
+
+    private func noteCurrent() {
+        guard !stream.isFenced else { return }
+        lastCurrent = nil
+        windowPanes?.screenNews()
     }
 
     private func endLoader() {
@@ -2562,7 +2663,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// down, unless the program is on the alternate screen.
     private func fitGrid() -> (Int, Int) {
         let g = TerminalLayout.fitGrid(bounds: bounds.size, rest: restSize, alternateScreen: alternateScreen, cell: cellSize(),
-                                       held: findHold)
+                                       held: findHold ?? savedHold?.grid)
         return (g.cols, g.rows)
     }
 
@@ -2966,7 +3067,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// cursor is hollow, and the screen holds still until the catch-up can be shown as one
     /// frame. Keys typed meanwhile are held by the stream.
     func streamFence(_ up: Bool, screen: Bool) {
-        if up { fencesRaised += 1 } else { dropPicture() }
+        if up {
+            fencesRaised += 1
+            noteNotCurrent()
+        } else {
+            dropPicture()
+            // A pane that parks or stops lets its fence go too, and is no more current for it.
+            if !stoppingStream { noteCurrent() }
+        }
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         holdsForCatchUp = up
@@ -3042,6 +3150,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         PerfProbe.active?.status(status, host: self)  // PERF
         if case .ended = status { paneClosed = true } else { paneClosed = false }
         if status != .live { dropPicture() }
+        windowPanes?.screenNews()
         // A fresh start says the size again, after its snapshot: until then none is known.
         if status == .connecting { serverSizeReported = false }
         switch status {
@@ -3164,10 +3273,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// A mouse, wheel or focus report, or the keys of a tap: dropped while the stream catches
-    /// up, because the place it names may be another by now.
+    /// up, because the place it names may be another by now, and under the tab's saved text,
+    /// because the user doesn't see it.
     @discardableResult
     func engineSendReport(_ bytes: [UInt8]) -> Bool {
-        stream.send(report: bytes)
+        !underSaved && stream.send(report: bytes)
     }
 
     func engineSendFocusGained(_ bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
@@ -3177,21 +3287,21 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A click as an item of its own in the stream's queue: sent now or not at all, once.
     /// Behind the fence, without a connection, or as bytes the server can't take, it never
     /// leaves and `delivered` hears false at once. A fence that went up since the tap drops it
-    /// too: the screen it was made on is gone. Like every such item it holds typing back for
-    /// `TerminalStream.actionHold` at most, which is longer than any `hold`.
+    /// too: the screen it was made on is gone. Typing waits behind it until it is answered.
     func engineSendClick(_ bytes: [UInt8], hold: @escaping @MainActor () -> Double, still: @escaping @MainActor () -> Bool,
                          delivered: @escaping @MainActor (Bool) -> Void) {
         guard let text = String(bytes: bytes, encoding: .utf8) else { return delivered(false) }
         let fences = fencesRaised
         stream.sendOnce(text: text, hold: { .seconds(hold()) }, still: { [weak self] in
             guard let self else { return false }
-            return self.fencesRaised == fences && !self.stream.isFenced && still()
+            return self.fencesRaised == fences && !self.stream.isFenced && !self.underSaved && still()
         }, ended: { delivered($0 == .delivered) })
     }
 
     /// Insert Path: a path picked for the program on screen. Behind the fence it is dropped,
     /// and the user is told: the program may be another by now.
     func insertPath(_ text: String) {
+        guard !refusesUnderSaved() else { return }
         guard !stream.isFenced else { return stream.noteFenceDrop() }
         paste(text)
     }
@@ -3200,9 +3310,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// paste. When it didn't, every line end is the Return key and a shell runs each line: such a
     /// paste is asked about first (`PasteConfirmation`), with a preview and the line count.
     func paste(_ s: String) {
-        guard term.pasteNeedsConfirmation(s) else { return term.pasteText(s) }
+        guard !refusesUnderSaved() else { return }
+        // Read once: the program may change it at any time.
+        let bracketed = term.bracketedPaste
+        guard GhosttyInputMirror.pasteNeedsConfirmation(s, bracketed: bracketed) else { return term.pasteText(s, bracketed: bracketed) }
+        let stamp = stampNow()
         let answer: @MainActor (Bool) -> Void = { [weak self] yes in
-            if yes { self?.term.pasteText(s) }
+            if yes { self?.write(confirmed: s, since: stamp) }
         }
         if let confirmPaste {
             confirmPaste(s, answer)
@@ -3210,6 +3324,56 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             TerminalPrompt.ask(over: self, title: PasteConfirmation.title(s), message: PasteConfirmation.message(s),
                                confirm: "Paste", answer: answer)
         }
+    }
+
+    /// Nothing is pasted into a pane whose saved text shows, and a notice says so.
+    private func refusesUnderSaved() -> Bool {
+        if underSaved { Notice.shared.show(Messages.stillReconnecting, style: .neutral) }
+        return underSaved
+    }
+
+    /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only
+    /// while the pane is still the one they were asked about, also when it waits behind other input.
+    /// `refusal`: why else it can't go now; nil while it can.
+    private func write(confirmed s: String, since stamp: PaneStamp, refusal: @escaping @MainActor () -> String? = { nil }) {
+        if let why = changed(since: stamp) ?? refusal() { return Notice.shared.show(why, style: .neutral) }
+        let bytes = term.messageBytes(s, bracketed: term.bracketedPaste)
+        guard !bytes.isEmpty else { return }
+        keyBar.consumedModifiers()
+        let turned = TurnedDown()
+        composeWrite(bytes, [], { [weak self] in
+            turned.why = if let self { self.overtaken(stamp) ?? refusal() } else { Messages.paneChanged }
+            return turned.why == nil
+        }, { delivery in
+            switch delivery {
+            case .unknown: Notice.shared.show(Messages.sentUnknown)
+            case .partial: Notice.shared.show(Messages.sentPartly)
+            // Whoever knows more about why says it after this, in its place.
+            case .unsent, .refused: Notice.shared.show(turned.why ?? Messages.nothingSent, style: .neutral)
+            case .delivered: break
+            }
+        })
+        used()
+    }
+
+    /// What input made now is meant for. Taken before a question or a wait.
+    func stampNow() -> PaneStamp { PaneStamp(input: inputStamp(), program: files?.programShown) }
+
+    /// Why input meant for `stamp` can't be written now, for a notice; nil while it can. A fence that
+    /// was up then and came down since judged nothing about this input, so that counts too. Nothing
+    /// is meant for an early picture.
+    func changed(since stamp: PaneStamp) -> String? {
+        let now = inputStamp()
+        guard now.connected else { return Messages.stillReconnecting }
+        guard now == stamp.input, early.view == nil, !covered, !term.takesNothing else { return Messages.paneChanged }
+        return stamp.program.flatMap { files?.refusal($0, withFiles: false) }
+    }
+
+    /// The same for input the stream has, as its turn to leave comes: it was held by the fence that
+    /// came down.
+    func overtaken(_ stamp: PaneStamp) -> String? {
+        guard inputStamp().isSameBehindFence(as: stamp.input) else { return Messages.paneChanged }
+        return stamp.program.flatMap { files?.refusal($0, withFiles: false) }
     }
 
     func sendKey(_ bytes: [UInt8]) { stream.send(bytes) }
@@ -3236,4 +3400,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The computer may be back, or say for the first time how it takes files.
         if !composeSlot.draft.files.isEmpty { showDraft() }
     }
+}
+
+/// What input that waits for an answer or the disk was meant for: the stream's moment, and the
+/// program the person saw in front.
+struct PaneStamp {
+    var input: InputStamp
+    /// Nil where the pane has no server (a replay).
+    var program: FrontProgram?
 }

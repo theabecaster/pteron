@@ -109,11 +109,15 @@ extension TerminalHost {
         early.job = nil
     }
 
-    /// Asked before the picture is made, and again before it shows.
+    /// A picture lies over the pane, laid out. Every end of one makes this false in the same turn.
+    var showsPicture: Bool { early.view != nil }
+
+    /// Asked before the picture is made, and again before it shows. The tab's saved text forbids none: it
+    /// goes for the picture (`SavedTabs`).
     private var mayCover: Bool {
         guard let ready = early.ready, early.view == nil, ready.count <= EarlyPicture.limit, ready.serial == stream.snapshotSerial,
               stream.isLive, stream.isFenced else { return false }
-        guard window != nil, bounds.width > 20, bounds.height > 20, !isParked, !isWarm, !covered, !locked, !isAway,
+        guard window != nil, bounds.width > 20, bounds.height > 20, !isParked, !isWarm, !covered, !appLocked, !isAway,
               UIApplication.shared.applicationState != .background else { return false }
         // VoiceOver can't read a picture, and nobody's reading is covered.
         return !voiceOver() && !isScrolledBack && !(term.builtScroller?.userMoving ?? false) && !selecting && !term.hasActiveSelection && !findOpen
@@ -160,6 +164,7 @@ extension TerminalHost {
         let chip = DispatchWorkItem { [weak self] in self?.sayLoadingHistory() }
         early.chip = chip
         DispatchQueue.main.asyncAfter(deadline: .now() + early.chipDelay, execute: chip)
+        windowPanes?.screenNews()
     }
 
     /// The one end of a picture, on show or on its way. No other one is made for its snapshot.

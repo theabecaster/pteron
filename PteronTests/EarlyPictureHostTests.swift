@@ -169,6 +169,164 @@ final class EarlyPictureHostTests: XCTestCase {
         }
     }
 
+    // MARK: Under the tab's saved text
+
+    /// `p` is the pane of a tab whose saved text shows over it. The window holds its `panes` weakly, so the
+    /// test keeps them to its end.
+    private func underSavedText(_ p: Pane) throws -> (app: AppModel, server: ServerConnection, saved: SavedTab, panes: WindowPanes) {
+        let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "EarlyPictureHostTests-\(UUID().uuidString)")))
+        let app = AppModel(prefs: prefs, connect: false)
+        let s = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                 prefs: prefs, notifier: app.notifier, deviceID: "a1b2c3d4")
+        app.servers.append(s)
+        s.sessions = [SessionEntry(id: "work", label: "work")]
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"])
+        s.phase = .online
+        s.synced = true
+        app.front.select(s, session: "work", window: "w1")
+        let panes = WindowPanes()
+        app.front.panes = panes
+        let key = TerminalHostPool.Key(server: s.id, session: "work", block: "bw1")
+        app.pool.add(p.host, for: key)
+        panes.take(p.host, key: key)
+        let saved = SavedTab(selection: Selection(serverID: s.id, sessionID: "work", windowID: "w1"), address: s.config.url, active: "bw1",
+                             title: "zsh", canvas: .zero, reach: 0, look: .init(font: "", size: 12), date: Date(),
+                             panes: [.init(block: "bw1", rect: nil, text: "old", cols: 40, rows: 10)])
+        app.front.saved = .init(tab: saved)
+        XCTAssertTrue(p.host.underSaved)
+        return (app, s, saved, panes)
+    }
+
+    func testTheSavedTextGoesForThePictureAndDoesNotComeBack() async throws {
+        for (old, dropped) in [(false, false), (false, true), (true, false), (true, true)] {
+            let p = try await pane(old: old), t = try underSavedText(p), window = t.app.front
+            defer { withExtendedLifetime(t.panes) {} }
+            p.host.inputStamp = { [stream = p.stream] in
+                var stamp = stream.inputStamp
+                stamp.connected = true
+                return stamp
+            }
+            let before = p.host.stampNow()
+            begin(p)
+            let asked = await eventually { p.maker.asked.count == 1 }
+            XCTAssertTrue(asked)
+            XCTAssertNotNil(window.saved, "not before there is a picture")
+            p.maker.answer()
+            XCTAssertEqual(p.host.early.view?.frame, p.host.bounds)
+            let gone = await eventually { window.saved == nil }
+            XCTAssertTrue(gone)
+            XCTAssertTrue(p.host.showsPicture && !p.host.locked)
+            p.stream.send(text: "x\r")
+            XCTAssertEqual(p.stream.fence.heldCount, 0)
+            XCTAssertNotNil(p.host.changed(since: before))
+            XCTAssertNotNil(p.host.changed(since: p.host.stampNow()))
+            if dropped {
+                p.host.streamStatus(.reconnecting)
+                XCTAssertFalse(p.host.showsPicture)
+                XCTAssertEqual(p.host.hasScreen, old)
+                XCTAssertEqual(p.host.subviews.contains { $0 is GlideLoader }, !old, "never an empty pane")
+            } else {
+                await finish(p)
+                XCTAssertFalse(p.host.showsPicture)
+            }
+            window.savedTabs.look()
+            await pause(0.05)
+            XCTAssertNil(window.saved)
+            XCTAssertFalse(window.savedTabs.card)
+            p.host.evict()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    /// The pane has no screen of its own yet: the text is all there is to read, unless another tab was
+    /// shown since.
+    func testTheSavedTextIsBackWhenTheComputerGoesAfterThePicture() async throws {
+        for moved in [false, true] {
+            let p = try await pane(), t = try underSavedText(p), window = t.app.front
+            defer { withExtendedLifetime(t.panes) {} }
+            begin(p)
+            let asked = await eventually { p.maker.asked.count == 1 }
+            XCTAssertTrue(asked)
+            p.maker.answer()
+            let gone = await eventually { window.saved == nil }
+            XCTAssertTrue(gone)
+            p.host.streamStatus(.reconnecting)
+            window.savedTabs.look()
+            XCTAssertNil(window.saved, "only reconnecting: the loader")
+            if moved {
+                for tab in ["w2", "w1"] {
+                    window.selection = Selection(serverID: t.server.id, sessionID: "work", windowID: tab)
+                    window.savedTabs.look()
+                }
+            }
+            t.server.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+            window.savedTabs.look()
+            if moved {
+                let card = await eventually { window.savedTabs.card }
+                XCTAssertTrue(card)
+                XCTAssertNil(window.saved)
+            } else {
+                // Nor does a read of the empty pane come over it.
+                await pause(0.1)
+                XCTAssertEqual(window.saved?.tab, t.saved)
+                XCTAssertTrue(p.host.locked && !window.savedTabs.card)
+                guard case .saved(t.saved) = window.savedTabs.leaving() else { return XCTFail("the file keeps it too") }
+                t.server.phase = .online
+                window.savedTabs.look()
+                XCTAssertNotNil(window.saved, "until there is something to go for")
+            }
+            p.host.evict()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    func testTheSavedTextStaysWithoutAPictureItCanGoFor() async throws {
+        // Gone again before anyone looked.
+        let p = try await pane(), t = try underSavedText(p)
+        defer { withExtendedLifetime(t.panes) {} }
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        p.maker.answer()
+        p.host.dropPicture()
+        await pause(0.05)
+        XCTAssertNotNil(t.app.front.saved)
+        p.host.evict()
+        p.host.removeFromSuperview()
+
+        // The computer is out of reach while the pane's own data goes on; then it is back.
+        let q = try await pane(), u = try underSavedText(q)
+        u.server.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+        begin(q)
+        let made = await eventually { q.maker.asked.count == 1 }
+        XCTAssertTrue(made)
+        q.maker.answer()
+        await pause(0.05)
+        XCTAssertNotNil(u.app.front.saved)
+        u.server.phase = .online
+        u.app.front.savedTabs.look()
+        XCTAssertNil(u.app.front.saved, "in the same turn")
+        XCTAssertTrue(q.host.showsPicture)
+
+        // A launch's text that is read only now comes over no picture.
+        u.app.prefs.lastSelection = u.saved.selection
+        XCTAssertEqual(u.app.launchTab(for: u.app.front).last, u.saved.selection)
+        u.app.front.savedTabs.offer(u.saved)
+        u.app.front.savedTabs.splashOpens()
+        XCTAssertNil(u.app.front.saved)
+        q.host.evict()
+        q.host.removeFromSuperview()
+
+        // The app's lock over it.
+        let r = try await pane(), v = try underSavedText(r)
+        r.host.setLocked(true)
+        begin(r)
+        await pause(0.15)
+        XCTAssertEqual(r.maker.asked.count, 0)
+        XCTAssertNotNil(v.app.front.saved)
+        r.host.evict()
+    }
+
     // MARK: Its end
 
     private var enders: [(String, @MainActor (TerminalHost) -> Void)] {
@@ -252,6 +410,32 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertNil(p.host.early.view)
         p.stream.send(text: "x\r")
         XCTAssertEqual(p.stream.fence.heldCount, 0, "nor after it went, behind the same fence")
+    }
+
+    /// A question that was open when the picture came, and one asked under it, answered at any time.
+    func testNothingConfirmedAcrossItIsWritten() async throws {
+        let p = try await pane(old: true)
+        p.host.inputStamp = { [stream = p.stream] in
+            var stamp = stream.inputStamp
+            stamp.connected = true
+            return stamp
+        }
+        let before = p.host.stampNow()
+        XCTAssertNil(p.host.changed(since: before))
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        p.maker.answer()
+        XCTAssertNotNil(p.host.early.view)
+        XCTAssertNotNil(p.host.changed(since: before))
+        XCTAssertNotNil(p.host.overtaken(before), "nor what waited behind the fence")
+        let under = p.host.stampNow()
+        XCTAssertNotNil(p.host.changed(since: under))
+        await finish(p)
+        XCTAssertNil(p.host.early.view)
+        XCTAssertNotNil(p.host.changed(since: before))
+        XCTAssertNotNil(p.host.changed(since: under))
+        XCTAssertNil(p.host.changed(since: p.host.stampNow()))
     }
 
     func testAFingerDownOnThePaneMakesNone() async throws {

@@ -37,14 +37,27 @@ enum Messages {
     /// It left, and the connection dropped before the answer: it may have run.
     static let sentUnknown = "The connection dropped while sending. Check the pane before trying again."
 
-    /// Compose's line over a reply from a notification of which nobody knows whether it arrived.
+    /// Compose's line over a message, or a reply from a notification, of which nobody knows whether it arrived.
     static let maybeInPane = "This may already be in the pane. Check before sending."
 
     /// A long message's first part arrived and the rest was dropped or refused, its Return with it.
     static let sentPartly = "Only part of the message was sent. Check the pane before trying again."
 
+    /// The same of a message that is in Compose again.
+    static let messageUnknown = "The connection dropped while sending. Your message is still in Compose. Check the pane before sending it again."
+    static let messagePartly = "Only part of the message was sent. All of it is still in Compose. Check the pane before sending it again."
+
+    /// The phone's storage is full: what isn't saved first isn't sent.
+    static let messageNotSaved = "Not sent: the message couldn't be saved on this \(DeviceWord.current). Free up some space and try again."
+
     /// The pane was still reconnecting, so nothing was sent.
     static let stillReconnecting = "Not sent: the pane was still reconnecting. Try again in a moment."
+
+    /// A paste that was asked about didn't go, for no reason that is known here.
+    static let nothingSent = "Nothing was sent. Try again."
+
+    /// An action wanted to type while a message for the same pane was being saved.
+    static let actionBeforeMessage = "The action didn't type anything: a message was on its way to this pane. Run it again."
 
     /// The screen changed under input that was held, so nothing was sent.
     static let paneChanged = "The pane changed. Nothing was sent."
@@ -55,6 +68,9 @@ enum Messages {
     static let otherProgram = "Another program is in front now, so nothing was sent. Check the pane, then send again."
     /// A file whose path the computer would type into a program that runs somewhere else.
     static func cantInsert(into program: String) -> String { "Can't insert a file while \(program) is in front. Nothing was sent." }
+
+    /// A close of the tab whose saved text shows: nobody sees what runs in it now.
+    static let notClosed = "Not closed: the tab is still loading. Try again in a moment."
 
     /// The pane on screen closed.
     static let thisPaneClosed = "This pane closed."

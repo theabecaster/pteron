@@ -24,6 +24,9 @@ final class SSHLink: @unchecked Sendable {
     private let place: SSHPlace
     private let credential: SSHCredential
     private let gate: SignInGate
+    /// How long the computer may take to open a channel to a socket, or to say no, and to run one
+    /// of the app's scripts.
+    private let limit: HeardLimit.Time
 
     /// Grows with whatever comes from the computer (`RexTransport.heard`).
     private let heardCount = Count()
@@ -56,9 +59,11 @@ final class SSHLink: @unchecked Sendable {
     /// as one that was never answered. Sooner, the phone changed its mind.
     private static let answerTime = TimeAmount.seconds(5)
 
-    init(place: SSHPlace, credential: SSHCredential, memory: SSHMemory, permit: Permit = Permit()) {
+    init(place: SSHPlace, credential: SSHCredential, memory: SSHMemory, permit: Permit = Permit(),
+         limit: HeardLimit.Time = .standard) {
         self.place = place
         self.credential = credential
+        self.limit = limit
         gate = SignInGate(place: place, memory: memory, permit: permit)
         // Process-wide loops that are never shut down: a link then has nothing to free. A link
         // and its channels stay on one of them.
@@ -130,7 +135,7 @@ final class SSHLink: @unchecked Sendable {
         } catch {
             made.fail(error)
         }
-        let limit = loop.scheduleTask(in: Self.openTime) {
+        let limit = startLimit {
             door.value.isShut = true
             answer.fail(URLError(.timedOut))
         }
@@ -143,16 +148,15 @@ final class SSHLink: @unchecked Sendable {
 
     private func findRex(on parent: any Channel) -> EventLoopFuture<RexFinder> {
         if let finding { return finding }
-        let new = RexFinder.look().run(on: parent, within: Self.commandTime).map(RexFinder.init)
+        let new = RexFinder.look().run(on: parent, limit: startLimit).map(RexFinder.init)
         finding = new
         return new
     }
 
-    /// A command's limit: the finder's own question to Rex takes up to 3 s.
-    private static let commandTime = TimeAmount.seconds(8)
-
-    /// How long the computer may take to open a channel to a socket, or to say no.
-    private static let openTime = TimeAmount.seconds(8)
+    /// Starts the wait for one answer. Called on `loop`.
+    private func startLimit(_ passed: @escaping @Sendable () -> Void) -> HeardLimit {
+        HeardLimit(limit, on: loop, heard: { [heardCount] in heardCount.value }, passed: passed)
+    }
 
     /// Runs one of the app's scripts, once the sign-in is done.
     func run(_ command: SSHCommand) -> EventLoopFuture<[String]> {
@@ -160,7 +164,7 @@ final class SSHLink: @unchecked Sendable {
         loop.execute { [self] in
             whenOpen { result in
                 switch result {
-                case .success(let parent): answer.completeWith(command.run(on: parent, within: Self.commandTime))
+                case .success(let parent): answer.completeWith(command.run(on: parent, limit: self.startLimit))
                 case .failure(let e): answer.fail(e)
                 }
             }

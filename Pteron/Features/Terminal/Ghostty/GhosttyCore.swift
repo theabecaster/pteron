@@ -879,8 +879,9 @@ final class GhosttyCore: @unchecked Sendable {
                 catchUpGrid = (cols, rows)
                 catchUpGridChanged = false
                 // The screen the user sees from now on until the hold ends: keys typed meanwhile
-                // were typed at it.
-                catchUpPrint = terminal.flatMap { GhosttyScreenPrint.of($0) }
+                // were typed at it. Inside the program's own hold the frame on show is an older one
+                // than what is parsed, and no print of it can be had: no key goes by comparison.
+                catchUpPrint = held ? nil : terminal.flatMap { GhosttyScreenPrint.of($0) }
             }
             catchUpHeld = true
             catchUpLimited = limited

@@ -26,8 +26,8 @@ protocol StreamLink: AnyObject {
     /// Returns when the control connection answers a ping; throws when it isn't connected or
     /// fails first. An upload measures the queue it adds with it (`UploadPacer`).
     func ping() async throws
-    /// How long a data socket may wait for the answer to its handshake, in seconds.
-    var dataHandshakeDeadline: Double { get }
+    /// How long a data socket may wait for the answer to its handshake.
+    var dataHandshakeWait: ProgressWait { get }
     /// The largest request the server takes (`RexControl.maxMessageBytes`).
     var maxMessageBytes: Int { get }
     /// See `RexControl.clientGeneration`: what was welcomed under an earlier count is gone.
@@ -57,7 +57,7 @@ enum PaceSample: Equatable, Sendable {
 }
 
 extension StreamLink {
-    var dataHandshakeDeadline: Double { ReconnectPolicy.standard.connectDeadline }
+    var dataHandshakeWait: ProgressWait { ProgressWait(seconds: ReconnectPolicy.standard.connectDeadline) }
     /// A link with no server behind it (a replay, a test) takes what Rex takes by default.
     var maxMessageBytes: Int { 1 << 20 }
 
@@ -85,13 +85,13 @@ final class HandshakeClock {
     private var task: Task<Void, Never>?
     private let expire: @MainActor () -> Void
 
-    /// Starts the one wait: after `seconds`, `expire` runs, unless `end()` came first. `expire`
+    /// Starts the one wait: when `wait` is over, `expire` runs, unless `end()` came first. `expire`
     /// must end the socket's wait (`abort()` or `close()`), which is how the waiting side wakes.
-    init(seconds: Double, sleep: @escaping @MainActor (Duration) async -> Void,
+    init(_ wait: ProgressWait, sleep: @escaping @MainActor (Duration) async -> Void,
          expire: @escaping @MainActor () -> Void) {
         self.expire = expire
         task = Task { @MainActor [weak self] in
-            await sleep(.milliseconds(Int64((seconds * 1000).rounded())))
+            await wait.run { await sleep(.milliseconds(Int64(($0 * 1000).rounded()))) }
             guard !Task.isCancelled, let self, self.task != nil else { return }
             self.task = nil
             self.expired = true
@@ -115,12 +115,12 @@ final class HandshakeClock {
 }
 
 extension StreamSocket {
-    /// Sends `hello` and returns the answer, both within `seconds`. No answer by then: the
+    /// Sends `hello` and returns the answer, both within `wait`. No answer by then: the
     /// socket is dropped with no close frame, and `HandshakeTimeout` is thrown. For a socket
     /// that carries a file's bytes, which has no stream to keep.
-    func handshake(_ hello: Data, within seconds: Double,
+    func handshake(_ hello: Data, within wait: ProgressWait,
                    sleep: @escaping @MainActor (Duration) async -> Void) async throws -> Data? {
-        let deadline = HandshakeClock(seconds: seconds, sleep: sleep) { [weak self] in self?.abort() }
+        let deadline = HandshakeClock(wait, sleep: sleep) { [weak self] in self?.abort() }
         defer { deadline.end() }
         do {
             try await send(hello)
@@ -142,11 +142,19 @@ public protocol StreamSocket: AnyObject {
     func close()
     /// Returns when the server answers a ping; throws when the socket fails first.
     func ping() async throws
+    /// As `ping()`, but the answer counts only once every message that came before it was
+    /// received and the next `receive` was called: a pane that asks this has used all of them.
+    func pingBehindMessages() async throws
     /// Drops the connection without a status 1000 close, so the server keeps the stream for a RESUME.
     /// A `receive` that is waiting throws.
     func abort()
     /// The server's close status, or 0 if there is none (yet).
     var closeCode: Int { get }
+}
+
+extension StreamSocket {
+    /// For a socket whose pong keeps its place behind the messages, as URLSession's does.
+    public func pingBehindMessages() async throws { try await ping() }
 }
 
 extension RexControl: StreamLink {
@@ -181,17 +189,23 @@ extension RexControl: StreamLink {
 @MainActor
 final class URLSessionStreamSocket: StreamSocket {
     let task: URLSessionWebSocketTask
+    private let arrivals: ArrivalCount
 
-    init(_ task: URLSessionWebSocketTask) { self.task = task }
+    /// `arrivals` counts each message and pong (`RexTransport.heardElsewhere`).
+    init(_ task: URLSessionWebSocketTask, arrivals: ArrivalCount) {
+        self.task = task
+        self.arrivals = arrivals
+    }
 
     func send(_ data: Data) async throws { try await task.send(.data(data)) }
 
     func receive() async throws -> Data? {
-        let task = self.task
+        let task = self.task, arrivals = self.arrivals
         return try await withCheckedThrowingContinuation { c in
             // Once only, as the pong handler (`ResumeOnce`): the same task calls both back.
             let once = ResumeOnce(c)
             task.receive { result in
+                if case .success = result { arrivals.message() }
                 switch result {
                 case .success(.data(let d)): once.resume(returning: d)
                 case .success: once.resume(returning: nil)
@@ -203,7 +217,11 @@ final class URLSessionStreamSocket: StreamSocket {
 
     func close() { task.cancel(with: .normalClosure, reason: nil) }
 
-    func ping() async throws { try await task.awaitPong() }
+    func ping() async throws {
+        let left = ContinuousClock.now
+        try await task.awaitPong()
+        arrivals.pong(after: .now - left)
+    }
 
     func abort() { task.cancel() }
 

@@ -17,6 +17,9 @@ final class FileSender {
     var target: () -> String = { "this computer" }
     /// The pane's computer by name, for what Rex there can't do.
     var computer: () -> String = { "this computer" }
+    /// The tab's saved text lies over the pane (`TerminalHost.underSaved`). Asked as an upload starts,
+    /// and before the computer is told that the last file is whole, which makes it type the paths.
+    var underSaved: () -> Bool = { false }
     private let notice: Notice
     private var uploader: FileUploader?
     /// The tree send under way (its block may still be being made).
@@ -47,7 +50,7 @@ final class FileSender {
         let what: String
         var uploader: FsUploader?
         var background: BackgroundTask?
-        var retry: Notice.Action?
+        var retry: (() -> Notice.Action)?
         var cancelled = false
         /// Out of background time: what it holds is kept for Try Again.
         var cutOff = false
@@ -57,13 +60,13 @@ final class FileSender {
 
     /// Whose files a send is for, told how it goes on as the sender of a message is
     /// (`TerminalStream.send(_:thenAlone:)`). It has the files itself, so its copies go when the
-    /// send ends in any way, and no notice offers Try Again.
+    /// send ends in any way, nothing is tried again, and no notice offers it.
     struct Owner {
-        /// Why the files can't go into the pane now, for a notice; nil while they can. Asked as
-        /// the send starts, after every wait and question, and until its last byte leaves.
+        /// Why the files can't go into the pane now, for a notice; nil while they can. The first is
+        /// asked once, as the upload starts after every wait and question. The second then too, and until
+        /// the computer is told that the last file is whole, which makes it type the paths.
+        var starts: @MainActor () -> String? = { nil }
         var refusal: @MainActor () -> String? = { nil }
-        /// The first byte is about to leave.
-        var leaves: @MainActor () -> Void
         /// Once, always.
         var ended: @MainActor (TerminalStream.Delivery) -> Void
     }
@@ -129,7 +132,7 @@ final class FileSender {
         run.cutOff = cutOff
         run.uploader?.cancel()
         if cutOff {
-            notice.show("Sending \(run.what) stopped in the background.", action: run.retry)
+            notice.show("Sending \(run.what) stopped in the background.", action: run.retry?())
         } else {
             let note = "Didn't send \(run.what)."
             cancelNote = note
@@ -148,12 +151,6 @@ final class FileSender {
             FileStaging.discard(files)
             owner?.ended(.unsent)
             return
-        }
-        if let why = owner?.refusal() {
-            claimed = false
-            FileStaging.discard(files)
-            owner?.ended(.unsent)
-            return notice.show(why, style: .neutral)
         }
         let names = files.map(\.name)
         let to = target()
@@ -176,7 +173,6 @@ final class FileSender {
         #if DEBUG
         Self.logDigests(files)
         #endif
-        owner?.leaves()
         let turned = TurnedDown()
         Task { @MainActor in
             defer {
@@ -185,7 +181,12 @@ final class FileSender {
                 self.endBackground()
             }
             do {
-                try await up.send(items, progress: { sent, total in
+                turned.why = owner?.starts() ?? self.refusal(owner)
+                guard turned.why == nil else { throw FileUploader.Failure.cancelled }
+                try await up.send(items, retries: owner == nil ? FileUploader.retryLimit : 0, mayFinish: {
+                    turned.why = self.refusal(owner)
+                    return turned.why == nil
+                }, progress: { sent, total in
                     self.progress(names, to: to, sent: sent, total: total, cancel: cancel)
                     // The computer types the paths once the last byte is there: none has been yet.
                     guard sent < total, turned.why == nil, let why = owner?.refusal() else { return }
@@ -196,12 +197,30 @@ final class FileSender {
                 owner?.ended(.delivered)
                 self.notice.show(SendTarget.done(names, to: to), style: .neutral)
                 UIAccessibility.announce(SendTarget.done(names, to: to))
+            } catch FileUploader.Failure.cancelled where owner == nil && turned.why != nil {
+                self.notSent(files, over: view)
             } catch let f as FileUploader.Failure {
-                self.failed(f, files: files, to: to, over: view, for: owner)
+                self.failed(f, files: files, to: to, over: view, for: owner, turnedDown: turned.why != nil)
                 if f == .cancelled, let why = turned.why { self.notice.show(why, style: .neutral) }
             } catch {
                 self.failed(.lost(error.localizedDescription), files: files, to: to, over: view, for: owner)
             }
+        }
+    }
+
+    /// Why nothing may be typed into the pane now, for a notice; nil while it may.
+    private func refusal(_ owner: Owner?) -> String? {
+        underSaved() ? Messages.stillReconnecting : owner?.refusal()
+    }
+
+    /// The pane's saved text shows: the files stay for Try Again.
+    private func notSent(_ files: [StagedFile], over view: UIView?) {
+        notice.show(PaneFiles.notSentText(files.map(\.name)), style: .neutral, action: tryAgain(files, over: view))
+    }
+
+    private func tryAgain(_ files: [StagedFile], over view: UIView?) -> Notice.Action {
+        .tryAgain(files.map(Outgoing.init)) { [weak self, weak view] items in
+            if let self { self.send(files, over: view) } else { Outgoing.release(items) }
         }
     }
 
@@ -214,20 +233,20 @@ final class FileSender {
     }
 
     private func failed(_ f: FileUploader.Failure, files: [StagedFile], to: String, over view: UIView?,
-                        for owner: Owner?) {
+                        for owner: Owner?, turnedDown: Bool = false) {
         let what = SendTarget.what(files.map(\.name))
-        var retry: Notice.Action? = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view) }
+        let retry = { owner == nil ? self.tryAgain(files, over: view) : nil }
         var f = f
         if let owner {
-            // Stopped after the last byte: the computer may have typed the path all the same.
-            if f == .cancelled, shownPercent == 100 { f = .unconfirmed }
+            // Stopped after the last byte: the computer may have typed the path all the same. Not
+            // when it was never told that this was the last.
+            if f == .cancelled, shownPercent == 100, !turnedDown { f = .unconfirmed }
             FileStaging.discard(files)
-            retry = nil
             owner.ended(f == .unconfirmed ? .unknown : .refused)
         }
         switch f {
         case .cancelled where cutOff:
-            self.notice.show("Sending \(what) stopped in the background.", action: retry)
+            self.notice.show("Sending \(what) stopped in the background.", action: retry())
         case .cancelled:
             FileStaging.discard(files)
             self.notice.show("Didn't send \(what).", style: .neutral)
@@ -241,13 +260,13 @@ final class FileSender {
             FileStaging.discard(files)
             self.notice.show(SendTarget.tooLarge(what))
         case .brokeRule:
-            self.notice.show("Couldn't send \(what): it changed while it was read.", action: retry)
+            self.notice.show("Couldn't send \(what): it changed while it was read.", action: retry())
         case .refused:
-            self.notice.show("\(Messages.capitalized(computer())) refused \(what).", action: retry)
+            self.notice.show("\(Messages.capitalized(computer())) refused \(what).", action: retry())
         case .unreadable(let name):
-            self.notice.show("Couldn't read \(name) on this \(DeviceWord.current).", action: retry)
+            self.notice.show("Couldn't read \(name) on this \(DeviceWord.current).", action: retry())
         case .lost:
-            self.notice.show("Couldn't send \(what). \(Messages.notSent(computer()))", action: retry)
+            self.notice.show("Couldn't send \(what). \(Messages.notSent(computer()))", action: retry())
         }
     }
 
@@ -290,7 +309,7 @@ final class FileSender {
                     self.notice.show("Didn't send \(what).", style: .neutral)
                 case .unreadable(let name)?:
                     // The notice holds this for a few seconds only.
-                    let retry = Notice.Action(title: "Try Again") { self.sendTree(items, over: view, onSent: onSent) }
+                    let retry = Notice.Action.tryAgain(items) { self.sendTree($0, over: view, onSent: onSent) }
                     self.notice.show("Couldn't read \(name) on this \(DeviceWord.current).", action: retry)
                 default:
                     Outgoing.release(items)
@@ -345,7 +364,7 @@ final class FileSender {
         let run = TreeRun(what: what)
         treeRun = run
         shownPercent = -1
-        run.retry = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.sendTree(items, over: view, onSent: onSent) }
+        run.retry = { [weak self, weak view] in Self.tryAgain(items, by: self, over: view, onSent: onSent) }
         // Out of background time: stop cleanly instead of being killed mid-file.
         run.background = BackgroundTask(name: "Send files") { [weak self] in self?.cancel(run, cutOff: true) }
         let cancel: @MainActor () -> Void = { [weak self] in self?.cancel() }
@@ -405,9 +424,16 @@ final class FileSender {
         self.notice.showProgress(Self.treeProgress(what, to: to, fraction: fraction), fraction: fraction, cancel: cancel)
     }
 
+    private static func tryAgain(_ items: [Outgoing], by sender: FileSender?, over view: UIView?,
+                                 onSent: @escaping @MainActor ([String], String) -> Void) -> Notice.Action {
+        .tryAgain(items) { [weak sender, weak view] items in
+            if let sender { sender.sendTree(items, over: view, onSent: onSent) } else { Outgoing.release(items) }
+        }
+    }
+
     private func treeFailed(_ error: Error, items: [Outgoing], what: String, to: String, over view: UIView?,
                             onSent: @escaping @MainActor ([String], String) -> Void) {
-        let retry = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.sendTree(items, over: view, onSent: onSent) }
+        let retry = { Self.tryAgain(items, by: self, over: view, onSent: onSent) }
         let computer = Messages.capitalized(self.computer())
         guard let f = error as? FsUploader.Failure else {
             // The fs block couldn't be made: the connection, or a server that changed.
@@ -415,7 +441,7 @@ final class FileSender {
                 Outgoing.release(items)
                 return self.notice.show(Messages.updateRex(self.computer(), to: "send folders"))
             }
-            return self.notice.show("Couldn't send \(what). \(Messages.notSent(self.computer()))", action: retry)
+            return self.notice.show("Couldn't send \(what). \(Messages.notSent(self.computer()))", action: retry())
         }
         switch f {
         case .cancelled:
@@ -428,13 +454,13 @@ final class FileSender {
             Outgoing.release(items)
             self.notice.show("Sent \(what), but \(to) didn't confirm it. \(Messages.sentUnknown)")
         case .changed(let name):
-            self.notice.show("Couldn't send \(what): \(name) changed while it was read.", action: retry)
+            self.notice.show("Couldn't send \(what): \(name) changed while it was read.", action: retry())
         case .unreadable(let name):
-            self.notice.show("Couldn't read \(name) on this \(DeviceWord.current).", action: retry)
+            self.notice.show("Couldn't read \(name) on this \(DeviceWord.current).", action: retry())
         case .refused, .brokeRule:
-            self.notice.show("\(computer) refused \(what).", action: retry)
+            self.notice.show("\(computer) refused \(what).", action: retry())
         case .lost:
-            self.notice.show("Couldn't send \(what). \(Messages.notSent(self.computer()))", action: retry)
+            self.notice.show("Couldn't send \(what). \(Messages.notSent(self.computer()))", action: retry())
         }
     }
 

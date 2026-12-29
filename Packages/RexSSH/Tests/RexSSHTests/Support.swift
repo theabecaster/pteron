@@ -57,8 +57,8 @@ struct Rig {
         SSHTransport(place: place(port: port), key: { [key = key ?? SSHKey(self.key)] in key }, memory: memory ?? self.memory)
     }
 
-    func link(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHLink {
-        SSHLink(place: place(port: port), credential: credential ?? .key(SSHKey(key)), memory: memory)
+    func link(_ credential: SSHCredential? = nil, port: Int? = nil, limit: HeardLimit.Time = .standard) -> SSHLink {
+        SSHLink(place: place(port: port), credential: credential ?? .key(SSHKey(key)), memory: memory, limit: limit)
     }
 
     /// A data socket on a link of its own, opening.

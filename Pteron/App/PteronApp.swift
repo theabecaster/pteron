@@ -166,7 +166,7 @@ private struct WindowRoot: View {
         if window.later {
             RootView()
         } else {
-            RootView(launchHold: window.launchHold).launchTransition()
+            RootView(launchHold: window.launchHold).launchTransition { window.savedTabs.splashOpens() }
         }
     }
 
