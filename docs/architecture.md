@@ -894,9 +894,10 @@ disk, until the computer answers.
   again, and with no fade. A stream that fails and tries again leaves it up.
 - **On a slow link it goes for the early picture** (docs/terminal.md, The early picture), by the same
   rule, in the turn the picture is found on show: that is laid out, so nothing empty shows between.
-  Input stays refused until the live screen. The text doesn't come back when the picture goes early: the
-  pane then shows its own old screen or the loader, and with its computer out of reach what any
-  tab shows then.
+  Input stays refused until the live screen. When the picture goes early the pane shows its own old
+  screen or the loader. If the computer then goes out of reach and the pane still has no screen of its
+  own, the text that went is back (`SavedTabs.behindPicture`), with its date, and stays as at a launch; it is
+  forgotten once another tab was shown.
 - **Taking the text** is off the main thread, one pane after the other, once for each drop or change
   of tab. The active pane's own terminal decides whether there is any: with none, if it fails, or once
   the pane has closed, the offline screen shows and nothing is locked. All of it is asked again when

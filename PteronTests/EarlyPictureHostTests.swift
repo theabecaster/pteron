@@ -236,6 +236,47 @@ final class EarlyPictureHostTests: XCTestCase {
         }
     }
 
+    /// The pane has no screen of its own yet: the text is all there is to read, unless another tab was
+    /// shown since.
+    func testTheSavedTextIsBackWhenTheComputerGoesAfterThePicture() async throws {
+        for moved in [false, true] {
+            let p = try await pane(), t = try underSavedText(p), window = t.app.front
+            begin(p)
+            let asked = await eventually { p.maker.asked.count == 1 }
+            XCTAssertTrue(asked)
+            p.maker.answer()
+            let gone = await eventually { window.saved == nil }
+            XCTAssertTrue(gone)
+            p.host.streamStatus(.reconnecting)
+            window.savedTabs.look()
+            XCTAssertNil(window.saved, "only reconnecting: the loader")
+            if moved {
+                for tab in ["w2", "w1"] {
+                    window.selection = Selection(serverID: t.server.id, sessionID: "work", windowID: tab)
+                    window.savedTabs.look()
+                }
+            }
+            t.server.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+            window.savedTabs.look()
+            if moved {
+                let card = await eventually { window.savedTabs.card }
+                XCTAssertTrue(card)
+                XCTAssertNil(window.saved)
+            } else {
+                // Nor does a read of the empty pane come over it.
+                await pause(0.1)
+                XCTAssertEqual(window.saved?.tab, t.saved)
+                XCTAssertTrue(p.host.locked && !window.savedTabs.card)
+                guard case .saved(t.saved) = window.savedTabs.leaving() else { return XCTFail("the file keeps it too") }
+                t.server.phase = .online
+                window.savedTabs.look()
+                XCTAssertNotNil(window.saved, "until there is something to go for")
+            }
+            p.host.evict()
+            p.host.removeFromSuperview()
+        }
+    }
+
     func testTheSavedTextStaysWithoutAPictureItCanGoFor() async throws {
         // Gone again before anyone looked.
         let p = try await pane(), t = try underSavedText(p)
