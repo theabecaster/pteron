@@ -71,7 +71,7 @@ extension GhosttyCore {
             let current = echo.level.want(level, pending: echo.predictor?.hasPending ?? false)
             if current != .off, echo.predictor == nil {
                 echo.predictor = EchoPredictor(level: current, lastSeq: ack.lastSeq, answeredThrough: ack.answeredThrough,
-                                               settled: ack.settled)
+                                               settled: ack.settled, at: echo.now)
                 echo.updates = EchoUpdates()
                 echo.created.add(1, ordering: .relaxed)
             }

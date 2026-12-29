@@ -54,8 +54,6 @@ final class EchoHostTests: XCTestCase {
         let stream = link.stream(control: control, sessionID: "s", blockID: "b", echoGate: gate)
         let settles = Settles()
         stream.sleep = settles.sleep
-        // In an agent's field a line starts only this long after the last answer.
-        if agent != nil { stream.echoNow = { EchoClock.now - EchoPredictor.overdue } }
         let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
         if context { host.echoContext = { (agent: agent, inFront: inFront, foreground: foreground) } }
         stream.start()
@@ -65,6 +63,13 @@ final class EchoHostTests: XCTestCase {
         let p = Pane(settles: settles, host: host, stream: stream, link: link, gate: gate)
         panes.append(p)
         if settled, stream.writeObserver != nil { await settle(p) }
+        if agent != nil, let level {
+            // What was typed before a predictor was there keeps a line from starting in an agent's field for
+            // 10 s: one that knows that nothing was.
+            p.core.setEchoLevel(.off, ack: (lastSeq: 0, answeredThrough: 0, settled: true))
+            p.core.setEchoLevel(level, ack: (lastSeq: 0, answeredThrough: 0, settled: true))
+            p.core.sync()
+        }
         return p
     }
 

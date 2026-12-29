@@ -67,6 +67,7 @@ final class EchoHostGateTests: XCTestCase {
             guard case .boundary = edit(other) else { return XCTFail(other) }
         }
         XCTAssertEqual(edit("ab\r"), .boundary(newLine: true))
+        XCTAssertEqual(edit("a\rb"), .boundary(newLine: true, more: true))
         XCTAssertEqual(EchoInputClassifier.classify(Array("\u{7f}\u{7f}he".utf8)), .boundary(newLine: false), "a paste of the same bytes")
     }
 }

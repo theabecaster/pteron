@@ -13,11 +13,12 @@ public enum EchoInputKind: Equatable, Sendable {
     case edit(backspaces: Int, text: [UInt8])
     /// Anything else: control bytes, escape sequences, several bytes in one call (a paste, a long
     /// dictation), reports, server actions. `newLine` marks the end of the prompt's input: Enter,
-    /// Ctrl-C, Ctrl-D, Ctrl-Z, and every server action, whose effect is unknown.
-    case boundary(newLine: Bool)
+    /// Ctrl-C, Ctrl-D, Ctrl-Z, and every server action, whose effect is unknown. `more`: something was
+    /// typed behind it in the same call.
+    case boundary(newLine: Bool, more: Bool = false)
 
     public var isNewLine: Bool {
-        if case .boundary(true) = self { return true }
+        if case .boundary(true, _) = self { return true }
         return false
     }
 }
@@ -52,7 +53,12 @@ public enum EchoInputClassifier {
     /// `bytes` as a boundary, whatever they hold: a report, keys the fence held or released,
     /// input sent once.
     public static func boundary(_ bytes: some Sequence<UInt8>) -> EchoInputKind {
-        .boundary(newLine: bytes.contains { $0 == 0x0d || $0 == 0x0a || $0 == 0x03 || $0 == 0x04 || $0 == 0x1a })
+        var newLine = false, last = false
+        for b in bytes {
+            last = b == 0x0d || b == 0x0a || b == 0x03 || b == 0x04 || b == 0x1a
+            newLine = newLine || last
+        }
+        return .boundary(newLine: newLine, more: newLine && !last)
     }
 }
 

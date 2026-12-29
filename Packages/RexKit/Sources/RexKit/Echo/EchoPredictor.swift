@@ -170,6 +170,8 @@ public final class EchoPredictor {
     /// Rows above the cursor's in which a line that ended is looked for: a field at the bottom of
     /// the screen grows upward.
     static let climb = 4
+    /// How long a key typed unguessed in an agent's field may still show, from its answer (s).
+    public static let memory = max(cap, 10)
     /// Cells at a row's end that stay free in an agent's field.
     static let fieldMargin = 2
     /// Cells of a hint that tell it apart.
@@ -296,13 +298,19 @@ public final class EchoPredictor {
 
     /// A key in an agent's field that is no guess, or no longer one: the screen may still owe it.
     private struct Owed {
-        /// Nil for all that is no character: Backspace, an arrow, a paste, Return.
+        /// Nil for all that is no character, and may show any: Backspace, an arrow, a completion, a paste,
+        /// Return.
         var letter: UInt32?
         var seq: Int
-        var answeredAt: Double?
+        /// When it was answered, until then when it was typed.
+        var at: Double
     }
-    /// In typing order, since a line was last proven.
+    /// The last `memory` seconds, whatever was answered or shown since.
     private var owed: [Owed] = []
+    /// The last key in a field, guessed or not, when it was a character.
+    private var lastLetter: UInt32?
+    /// The Return typed last, if an empty field after it can only be its work.
+    private var returned: Int?
 
     /// `.on` draws guesses unmarked, `.slow` underlined.
     public var level: EchoLevel
@@ -339,12 +347,14 @@ public final class EchoPredictor {
     private var slowWanted = false
 
     /// `lastSeq` and `answeredThrough` describe the stream when the predictor is made; `settled`
-    /// says whether its last answer is 50 ms old.
-    public init(level: EchoLevel, lastSeq: Int = 0, answeredThrough: Int = 0, settled: Bool = true) {
+    /// says whether its last answer is 50 ms old. `now` is when, for what was typed before.
+    public init(level: EchoLevel, lastSeq: Int = 0, answeredThrough: Int = 0, settled: Bool = true, at now: Double = 0) {
         self.level = level
         self.lastSeq = lastSeq
         self.answeredThrough = answeredThrough
         settledAtStart = settled
+        // A stream that was typed into, or that is only now listened to: nobody knows what was typed.
+        if !settled || lastSeq > 0 { owed = [Owed(letter: nil, seq: lastSeq, at: now)] }
     }
 
     /// A key is tracked and not confirmed yet (drawn or not). A line whose keys are all
@@ -389,11 +399,14 @@ public final class EchoPredictor {
                 owes(ops, seq: seq, now: now)
                 endEpoch(newLine: false)
             }
+            lastLetter = ops.last.flatMap(Self.letter)
             return publish(grid: grid, now: now)
         }
         switch kind {
-        case .boundary(let newLine):
+        case .boundary(let newLine, let more):
+            returned = newLine && !more && onlyReturnEmpties(place, grid, now: now) ? seq : nil
             owes([.backspace], seq: seq, now: now)
+            lastLetter = nil
             boundary(newLine: newLine, seq: seq)
         case .edit:
             boundary(newLine: false, seq: seq)
@@ -540,6 +553,7 @@ public final class EchoPredictor {
     /// The stream answered the item holding input through `seq`. Runs after every byte the app
     /// received before the answer.
     public func answered(through seq: Int, at time: Double, now: Double, grid: some EchoGrid) {
+        for i in owed.indices where owed[i].seq > answeredThrough && owed[i].seq <= seq { owed[i].at = time }
         answeredThrough = max(answeredThrough, seq)
         lastAnswerAt = time
         if let s = newLineSeq, seq >= s {
@@ -550,7 +564,6 @@ public final class EchoPredictor {
             for i in e.keys.indices where e.keys[i].seq <= seq && e.keys[i].answeredAt == nil { e.keys[i].answeredAt = time }
             epoch = e
         }
-        for i in owed.indices where owed[i].seq <= seq && owed[i].answeredAt == nil { owed[i].answeredAt = time }
         // An echo that arrived before its answer is confirmed here, if the grid still shows it.
         judge(grid: grid, now: now, batch: false)
         publish(grid: grid, now: now)
@@ -562,8 +575,6 @@ public final class EchoPredictor {
     public func settled(after answer: Double) {
         guard let last = lastAnswerAt else {
             settledAtStart = true
-            // Anything may have been typed before the predictor was there.
-            owed.insert(Owed(letter: nil, seq: 0, answeredAt: answer), at: 0)
             return
         }
         if answer == last { settledAt = answer }
@@ -963,36 +974,35 @@ extension EchoPredictor {
         return true
     }
 
+    private static func letter(_ op: Op) -> UInt32? {
+        if case .char(let b) = op { return UInt32(b) }
+        return nil
+    }
+
     private func owes(_ ops: [Op], seq: Int, now: Double) {
-        owed.removeAll { $0.answeredAt.map { now - $0 >= Self.cap } ?? false }
-        owed += ops.map { op in
-            if case .char(let b) = op { return Owed(letter: UInt32(b), seq: seq) }
-            return Owed(letter: nil, seq: seq)
-        }
+        owed.removeAll { now - $0.at >= Self.memory }
+        owed += ops.map { Owed(letter: Self.letter($0), seq: seq, at: now) }
     }
 
     /// The pending keys of a line that goes are owed like any other.
     private func owes(_ e: Epoch) {
         guard e.field != nil else { return }
-        let keys = e.keys[e.confirmed...].map { key in
-            if case .char(let b) = key.op { return Owed(letter: UInt32(b), seq: key.seq, answeredAt: key.answeredAt) }
-            return Owed(letter: nil, seq: key.seq, answeredAt: key.answeredAt)
-        }
-        owed.insert(contentsOf: keys, at: owed.firstIndex { $0.seq > keys.last?.seq ?? 0 } ?? owed.count)
+        owed += e.keys[e.confirmed...].map { Owed(letter: Self.letter($0.op), seq: $0.seq, at: $0.answeredAt ?? $0.typedAt) }
     }
 
-    /// A line that starts at column `x` with `first` can be proven by its own echo only. An answer may be
-    /// here long before its echo, and a line that starts before the screen has all earlier keys stands in
-    /// the wrong column. The echo of an equal letter would prove it there, so such a letter opens no line.
-    /// What a key that is no character shows isn't known: it gets `overdue` to show it.
-    private func isOwn(_ first: UInt32, at x: Int, _ grid: some EchoGrid, now: Double) -> Bool {
-        if let last = owed.last?.letter, Self.norm(grid.cell(x - 1, grid.cursorY).scalar) != Self.norm(last) { return false }
-        // Dropped input is never answered: it counts from here.
-        for i in owed.indices where owed[i].answeredAt == nil { owed[i].answeredAt = now }
-        return !owed.contains { key in
-            let age = now - (key.answeredAt ?? now)
-            return key.letter == nil ? age < Self.overdue : key.letter == first && age < Self.cap
-        }
+    /// A line that starts with `first` can be proven by its own echo only. An answer may be here long before
+    /// its echo, and a line that starts before the screen has all earlier keys stands in the wrong column.
+    /// The echo of an equal letter would prove it there, so such a letter opens no line.
+    private func isOwn(_ first: UInt32, now: Double) -> Bool {
+        !owed.contains { ($0.letter ?? first) == first && now - $0.at < Self.memory }
+    }
+
+    /// The field shows text, and nothing on its way but a Return can take it away.
+    private func onlyReturnEmpties(_ place: EchoPlace, _ grid: some EchoGrid, now: Double) -> Bool {
+        guard case .field(let program) = place, grid.updates.isFinished,
+              !owed.contains(where: { $0.letter == nil && now - $0.at < Self.memory }),
+              !(epoch.map { $0.keys[$0.confirmed...].contains { $0.op == .backspace } } ?? false) else { return false }
+        return grid.field(program)?.first != nil
     }
 
     /// Text that opens a line another way than as a message.
@@ -1003,7 +1013,13 @@ extension EchoPredictor {
         guard case .char(let b)? = ops.first, !ops.contains(.backspace), acknowledged(before: seq),
               grid.updates.isFinished, grid.fieldAllows, EchoFieldProgram.cursor(program, grid) != nil,
               !grid.pendingWrap, x > 0, x + ops.count <= grid.cols - Self.fieldMargin,
-              isOwn(UInt32(b), at: x, grid, now: now), let field = grid.field(program),
+              lastLetter.map({ Self.norm(grid.cell(x - 1, y).scalar) == Self.norm($0) }) ?? true,
+              returned != nil || isOwn(UInt32(b), now: now), let field = grid.field(program) else { return false }
+        // All earlier keys are answered, the Return too. Only this look can find the field empty: from now on
+        // it has this key.
+        if let returned, field.first == nil { owed.removeAll { $0.seq <= returned } }
+        returned = nil
+        guard isOwn(UInt32(b), now: now),
               !Self.commands.contains(field.first ?? UInt32(b)),
               field.hinted || (x..<grid.cols).allSatisfy({ grid.cell($0, y).isBlank }) else { return false }
         var line = Line(cursor: x), states = [line]
@@ -1093,7 +1109,7 @@ extension EchoPredictor {
         let answered = e.keys.prefix { $0.seq <= answeredThrough }.count
         guard let seen else {
             // Emptied, with the cursor back at its start: what stands there now is the field's hint.
-            if e.closed, answered == e.keys.count, e.states[answered].cursor == e.start, grid.cursorX == e.start, isPlace(y, of: e, f, grid) {
+            if e.closed, !e.tentative, answered == e.keys.count, e.states[answered].cursor == e.start, grid.cursorX == e.start, isPlace(y, of: e, f, grid) {
                 counters.confirmed += answered - e.confirmed
                 for _ in e.confirmed..<answered { note(true) }
                 epoch = nil
@@ -1123,11 +1139,12 @@ extension EchoPredictor {
         e.field = f
 
         let before = e.confirmed
-        if e.closed, answered == e.keys.count, shows(seen.text, e, answered) {
+        if e.closed, !e.tentative, answered == e.keys.count, shows(seen.text, e, answered),
+           !Self.sameView(e.states[e.confirmed], e.states[answered], start: e.start) {
             e.confirmed = answered
         } else if !e.tentative || grid.updates.ended > f.endedBefore {
-            // A part of the call that opens the line proves nothing, though a later key leaves the same.
-            let opening = e.tentative ? e.keys.prefix { $0.seq == e.keys[0].seq }.count : 0
+            // The first proof has all that the call that opens the line typed, still as it was typed.
+            let opening = e.tentative ? e.states[e.keys.prefix { $0.seq == e.keys[0].seq }.count].cells : []
             // The keys of one call are proven together. The screen may be ahead of the answers: what it
             // shows proves every key before it too, and of those the answered ones are confirmed.
             for j in (e.confirmed + 1)..<(e.keys.count + 1) where j == e.keys.count || e.keys[j].seq != e.keys[j - 1].seq {
@@ -1136,7 +1153,7 @@ extension EchoPredictor {
                 guard shows(seen.text, e, j),
                       e.states[j].cursor == grid.cursorX && y == seen.row || e.closed && !e.tentative,
                       !Self.sameView(e.states[e.confirmed], e.states[j], start: e.start),
-                      !e.states[..<opening].contains(where: { Self.sameView($0, e.states[j], start: e.start) }) else { continue }
+                      e.states[j].cells.starts(with: opening) else { continue }
                 e.confirmed = max(before, min(j, answered))
                 break
             }
@@ -1145,8 +1162,6 @@ extension EchoPredictor {
             // The first key changed vim's mode, and what shows is the next one. Or the field isn't the main
             // one now that it has text.
             guard grid.field(f.program)?.inserts == f.inserts else { return drop() }
-            // The screen has caught up with all that was typed before the line.
-            owed.removeAll { $0.seq < line.keys[0].seq }
         }
         counters.confirmed += e.confirmed - before
         for _ in before..<e.confirmed { note(true) }

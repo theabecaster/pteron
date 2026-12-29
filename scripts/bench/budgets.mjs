@@ -49,8 +49,8 @@ export const scenarios = {
   // every frame is a test's to say (`EchoScriptTests`).
   'predict-agent': { 'echo.firstVisibleGuessedMedianMs': 17, 'echo.mismatched': 0, 'echo.vanished': 0,
                      'echo.mainKeyUs.median': 50, 'echo.feedKeyUs.median': 40, 'echo.feedFinishedUs.median': 40 },
-  // Words typed to either agent on a full 60×50 screen, each a line of its own. Finding the field reads
-  // the whole screen on the feed queue under the terminal lock, once per line: 300 µs.
+  // Words typed to either agent on a full 60×50 screen, each a message of its own. The field is read on the
+  // feed queue under the terminal lock when a line starts, at its proof and at its Return: 300 µs.
   'predict-field-claude': { 'echo.mismatched': 0, 'echo.vanished': 0, 'echo.feedFinishedUs.median': 40, 'echo.feedFieldUs.median': 300 },
   'predict-field-codex': { 'echo.mismatched': 0, 'echo.vanished': 0, 'echo.feedFinishedUs.median': 40, 'echo.feedFieldUs.median': 300 },
   // The same pane, script and link with no gate: the baseline for what predictions add.

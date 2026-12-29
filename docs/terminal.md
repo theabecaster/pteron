@@ -1324,9 +1324,14 @@ other program on the alternate screen draw no guess, typed ahead or not.
   read. A line that starts with `/`, `!`, `#` or `?` is a command and gets no guesses, and an emptied
   field needs a new proof.
 - **Only its own echo proves a line.** A key that is no guess may show long after its answer
-  (`EchoPredictor.owed`). A line starts only right behind the letter typed last, not with a letter
-  that was typed unguessed and answered less than 1.5 s ago, and 0.3 s after the answer to a key that
-  is no letter (Backspace, a paste, Return). A part of a swiped word on screen proves nothing.
+  (`EchoPredictor.owed`). So a line starts only right behind the letter typed last, and never with a
+  letter that was typed unguessed in the last 10 s (from its answer), whatever was answered or shown
+  since. What is no letter (Backspace, an arrow, history, a completion, a paste) counts as every
+  letter, and so does what was typed before predictions came on: 10 s without a new line. Only a
+  Return ends this sooner, when the field had text, nothing else on its way could take that away, and
+  the field is seen empty after the Return's answer. The first proof is the opening text whole, as it
+  was typed: a part of a swiped word, or what later keys made of it, proves nothing, and neither does
+  a screen that looks as it did before the line.
 - **The cursor** (`EchoFieldProgram`). Codex shows the terminal's cursor. Claude Code hides it and
   paints an inverse cell: that cell is covered and one like it is drawn after the last guess, so one
   cursor is on screen at any time. If the cursor is neither, or stands on text or would, nothing is

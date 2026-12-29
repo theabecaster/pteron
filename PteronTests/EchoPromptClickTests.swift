@@ -67,7 +67,7 @@ final class EchoPromptClickTests: XCTestCase {
         pane.core.echoForegroundChanged()
         pane.place = .field(.codex)
         pane.server(AgentScreens.codex(""))
-        pane.clock.advance(EchoPredictor.overdue)
+        pane.clock.advance(EchoPredictor.memory)
         guess(AgentScreens.codex("a"))
         XCTAssertNil(pane.core.echoTapFacts(viewportCol: 2, row: 0))
     }

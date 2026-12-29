@@ -127,9 +127,10 @@ final class EchoScript {
     /// Where the keys are typed.
     var place = EchoPlace.prompt
 
-    init(level: EchoLevel = .slow, cols: Int = 80, rows: Int = 24) {
+    /// `listened`: the predictor was there from the pane's first key on.
+    init(level: EchoLevel = .slow, cols: Int = 80, rows: Int = 24, listened: Bool = true) {
         grid = FakeEchoGrid(cols: cols, rows: rows)
-        p = EchoPredictor(level: level)
+        p = EchoPredictor(level: level, settled: listened, at: now)
     }
 
     var overlay: EchoOverlay? { p.overlay }

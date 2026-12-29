@@ -12,8 +12,8 @@ final class EchoFieldTests: XCTestCase {
         var row: Int
         var text: String
 
-        init(_ agent: AgentKind = .codex, text: String = "", row: Int = 10, cols: Int = 40, level: EchoLevel = .slow) {
-            s = EchoScript(level: level, cols: cols)
+        init(_ agent: AgentKind = .codex, text: String = "", row: Int = 10, cols: Int = 40, level: EchoLevel = .slow, listened: Bool = true) {
+            s = EchoScript(level: level, cols: cols, listened: listened)
             s.place = .field(agent)
             self.agent = agent
             self.row = row
@@ -52,6 +52,19 @@ final class EchoFieldTests: XCTestCase {
             s.type(first)
             show(text + first)
             s.answerAll()
+        }
+
+        /// Types `keys` where no line can start, each answered at once while the screen stands still, and
+        /// lets `late` seconds pass (0.2 or more: then only these keys are in the way of a line).
+        func unguessed(_ keys: String, late: Double = 0.2) {
+            _ = s.boundary()
+            s.answerAll()
+            s.advance(EchoPredictor.memory - 0.2)
+            let placed = c.placed
+            for seq in s.type(keys) { s.answer(seq) }
+            s.settle()
+            s.advance(late)
+            XCTAssertEqual(c.placed, placed)
         }
 
         func edit(_ text: String) { s.key(EchoInputClassifier.classify(edit: Array(text.utf8))) }
@@ -214,7 +227,7 @@ final class EchoFieldTests: XCTestCase {
         p.show("xy")
         p.s.answerAll()
         XCTAssertNil(p.s.overlay)
-        p.s.advance(EchoPredictor.overdue)
+        p.s.advance(EchoPredictor.memory)
         p.s.tick()
         p.s.type("z")
         XCTAssertEqual(p.c.placed, placed + 1)
@@ -473,7 +486,7 @@ final class EchoFieldTests: XCTestCase {
             q.s.type("s")
             q.show("s")
             q.s.answerAll()
-            q.s.advance(EchoPredictor.overdue)
+            q.s.advance(EchoPredictor.memory)
             q.s.type("t")
             XCTAssertEqual(q.c.placed, 2, end)
             XCTAssertEqual(q.c.mismatched, 0)
@@ -557,13 +570,10 @@ final class EchoFieldTests: XCTestCase {
             // Two writes answered while the screen stands still.
             ("s", "ne", "ne", ["sn", "sne", "snen"]), ("s", "ee", "e", ["se", "see", "seee"]),
         ] {
-            for late in [0.0, 0.3, 1] {
+            for late in [0.2, 2, 9] {
                 for answerFirst in [true, false] {
                     let p = Pane(text: text)
-                    _ = p.s.boundary()
-                    for seq in p.s.type(before) { p.s.answer(seq) }
-                    p.s.settle()
-                    p.s.advance(late)
+                    p.unguessed(before, late: late)
                     p.s.type(keys)
                     for screen in screens {
                         if answerFirst { p.s.answerAll() }
@@ -581,10 +591,7 @@ final class EchoFieldTests: XCTestCase {
     /// Any other letter opens one, as soon as the letter typed last is on the screen.
     func testAnotherLetterOpensALineBehindTheLetterTypedLast() {
         let p = Pane(text: "s")
-        _ = p.s.boundary()
-        p.s.type("ee")
-        p.s.answerAll()
-        p.s.advance(EchoPredictor.overdue)
+        p.unguessed("ee")
         p.s.type("n")
         XCTAssertEqual(p.c.placed, 0)
         p.show("seen")
@@ -594,7 +601,107 @@ final class EchoFieldTests: XCTestCase {
         p.show("seen!")
         p.s.answerAll()
         p.s.type("e")
-        XCTAssertEqual(p.line, "> seen!e", "nothing is owed behind a proven line")
+        XCTAssertEqual(p.line, "> seen!e")
+    }
+
+    /// Whatever was answered or shown since: the old letter may still be on its way.
+    func testNothingButTimeForgetsALetter() {
+        // An unchanged screen, a line that was cancelled on it, a line that was proven and went.
+        for between in ["", "x\u{7f}", "x"] {
+            // "ban" ends as "an" does, so the letter typed last seems to be there.
+            let p = Pane(text: "ban")
+            p.unguessed("an")
+            p.s.type(between)
+            p.show(between == "x" ? "banx" : "ban")
+            p.s.answerAll()
+            p.s.p.reset()
+            let base = p.text
+            p.s.type("as")
+            p.show(base + "a")
+            p.s.answerAll()
+            XCTAssertNil(p.s.overlay, "after '\(between)': \(p.line)")
+            XCTAssertEqual(p.c.mismatched, 0)
+        }
+        let p = Pane(text: "ban")
+        p.unguessed("an")
+        p.s.advance(EchoPredictor.memory)
+        p.s.type("as")
+        p.show("bana")
+        p.s.answerAll()
+        XCTAssertEqual(p.line, "> banas")
+    }
+
+    /// The screen a cancelled line leaves is the one from before it.
+    func testACancelledLineIsNotShownByAnUnchangedScreen() {
+        for hinted in [false, true] {
+            let p = Pane(text: hinted ? "" : "ban")
+            func still(_ g: inout FakeEchoGrid) {
+                guard hinted else { return }
+                for (i, u) in "Ask Codex".unicodeScalars.enumerated() { g.cells[10][2 + i].scalar = u.value }
+                g.fieldFound = EchoField(markRow: 10, hinted: true)
+            }
+            p.show(p.text, change: still)
+            p.s.type("x\u{7f}")
+            p.s.answerAll()
+            p.show(p.text, change: still)
+            XCTAssertEqual(p.c.confirmed, 0)
+            p.s.advance(EchoPredictor.cap)
+            p.s.tick()
+            p.s.type("xy")
+            p.show(p.text + "x")
+            p.s.answerAll()
+            XCTAssertNil(p.s.overlay, p.line)
+        }
+        // Nor what a proven line took back before it ended.
+        let p = Pane()
+        p.proven("a")
+        p.s.type("x\u{7f}")
+        _ = p.s.boundary()
+        p.show("a")
+        p.s.answerAll()
+        XCTAssertEqual(p.c.confirmed, 1)
+    }
+
+    /// What was typed before the predictor was there is not known. The write that turned it on is answered
+    /// before it can hear of it.
+    func testWhatWasTypedBeforeOpensNoLine() {
+        let p = Pane(text: "w", listened: false)
+        p.s.answer(0)
+        p.s.settle()
+        p.show("w")
+        p.s.type("ek")
+        p.show("we")
+        p.s.answerAll()
+        XCTAssertNil(p.s.overlay, p.line)
+        XCTAssertEqual(p.c.placed, 0)
+        p.show("week")
+        p.s.advance(EchoPredictor.memory)
+        p.s.type("e")
+        XCTAssertEqual(p.c.placed, 1)
+    }
+
+    /// A Return that empties the field takes all with it that was typed before.
+    func testAnEmptyFieldAfterItsReturnForgetsWhatWasTyped() {
+        let enter = EchoInputKind.boundary(newLine: true)
+        func opens(_ text: String, _ typed: String, _ end: EchoInputKind, after: String = "") -> Bool {
+            let p = Pane(text: text)
+            p.unguessed("h", late: 0.3)
+            p.s.type(typed)
+            p.s.key(end)
+            p.s.answerAll()
+            p.show(after)
+            p.s.advance(EchoPredictor.patience)
+            p.s.tick()
+            let placed = p.c.placed
+            p.s.type("h")
+            return p.c.placed > placed
+        }
+        XCTAssertTrue(opens("oh", "", enter))
+        XCTAssertFalse(opens("oh", "", enter, after: "oh"), "it is not empty yet")
+        XCTAssertFalse(opens("", "", enter), "it was empty before, so this may be the screen from then")
+        XCTAssertFalse(opens("h", "\u{7f}", enter), "the Backspace may have emptied it")
+        XCTAssertFalse(opens("oh", "", .boundary(newLine: true, more: true)), "more was typed behind it")
+        XCTAssertFalse(opens("oh", "", .boundary(newLine: false)))
     }
 
     /// The keys of a line that went are owed too, and dropped input stands in no way for long.
@@ -614,13 +721,13 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertEqual(p.c.placed, 4)
     }
 
-    /// What is no letter may show one: a line waits `overdue` for it.
-    func testALineWaitsForWhatIsNoLetter() {
+    /// What is no letter may show any.
+    func testWhatIsNoLetterOpensNoLineEither() {
         for (text, before, key, screens) in [("ss", "\u{7f}", "s", ["s", "ss", "sss"]), ("@fil", "\t", "e", ["@file", "@filee"])] {
             let p = Pane(text: text)
             p.s.type(before)
             p.s.answerAll()
-            p.s.advance(0.2)
+            p.s.advance(1)
             p.s.type(key)
             for screen in screens {
                 p.show(screen)
@@ -693,6 +800,22 @@ final class EchoFieldTests: XCTestCase {
         p.show("read")
         XCTAssertEqual(p.line, "> reax")
         XCTAssertEqual(p.c.confirmed, 4)
+    }
+
+    /// Nor is what later keys made of it: the word never stood there as it was typed.
+    func testASwipedWordThatWasChangedIsNoProof() {
+        for ended in [false, true] {
+            let p = Pane()
+            p.edit("read")
+            p.s.type("\u{7f}\u{7f}xy")
+            if ended { _ = p.s.boundary() }
+            p.s.answer(1)
+            p.show("rex")
+            XCTAssertNil(p.s.overlay, p.line)
+            p.s.answerAll()
+            p.show("rexy")
+            XCTAssertEqual(p.c.confirmed, 0)
+        }
     }
 
     func testEditBeforeTheLine() {

@@ -516,7 +516,7 @@ predictions on: the gate turns them on during the first pass, as on a real slow 
 `predict-off` is the same with no gate. `predict-agent` is a sentence typed to Claude Code at 100
 columns, recorded and played at a 1 s round trip, twice. `predict-field-claude` and
 `predict-field-codex` are words typed to either agent below a transcript that fills the 60×50 screen,
-each word a line of its own (`gen.mjs`). `predict-fast` and `predict-fast-off` are
+each word a message of its own (`gen.mjs`). `predict-fast` and `predict-fast-off` are
 the pair on a 5 ms link, where the gate is there and stays off.
 
 | Number (median of 3 runs) | Budget |
@@ -526,7 +526,7 @@ the pair on a 5 ms link, where the gate is there and stays off.
 | a key on the main thread, prediction's part, gate on | 50 µs |
 | a key on the feed queue | 40 µs |
 | an agent's field: a finished screen while a line is pending | 40 µs |
-| an agent's field: finding it on a 60×50 screen, once per line | 300 µs |
+| an agent's field: finding it on a 60×50 screen, two or three times per line | 300 µs |
 | main busy, more than with no gate | 15 ms |
 | gate present and off: predictors made, keys through prediction code | 0; 0 |
 | gate present and off: a key's send, against the same with no gate | 1.05 times |
