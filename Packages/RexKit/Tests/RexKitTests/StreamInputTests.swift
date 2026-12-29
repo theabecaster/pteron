@@ -906,6 +906,7 @@ final class StreamInputTests: XCTestCase {
     func testSendOnceThatWaitedTooLongIsDroppedNotSentLate() async {
         let link = FakeLink()
         let (s, _) = stream(link)
+        s.now = { .now }
         link.held = [Self.write]
         s.send(text: "a")
         _ = await eventually { link.waitingCount == 1 }
