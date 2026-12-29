@@ -344,6 +344,8 @@ struct ComposeTests {
             #expect(host.performQueued([["action": page]]) == 0)
             #expect(Notice.shared.message == (alternate ? Messages.actionBeforeMessage : nil), "\(page)")
         }
+        // The program went to the alternate screen right after the page action was let through.
+        host.term.scrollPage(up: true, onAlternateScreen: false)
         host.paste("x")
         #expect(Notice.shared.message == Messages.messageGoesFirst)
         host.insertPath("/tmp/a ")
@@ -362,6 +364,27 @@ struct ComposeTests {
         host.term.scrollPage(up: true)
         #expect(spy.sent.count == (alternate ? 1 : 0))
         #expect(host.engineSendReport(b("\u{1b}[<0;1;1M")), "as ever once the message went")
+    }
+
+    /// An action's answer comes late, under the tab's saved text: what it types would reach a program
+    /// nobody sees. A page that scrolls the pane's own history is nothing typed.
+    @Test(arguments: [true, false]) func aLateActionTypesNothingUnderTheSavedText(alternate: Bool) {
+        let (host, _, spy, _) = keptHost()
+        defer { Notice.shared.dismiss() }
+        if alternate {
+            host.term.feed(text: "\u{1b}[?1049h")
+            host.term.core.sync()
+        }
+        host.setUnderSaved(true)
+        let key: [JSONObject] = [["action": "pane.send_key", "args": ["key": "enter"] as JSONObject]]
+        host.performQueued(key)
+        #expect(spy.sent.isEmpty && Notice.shared.message == Messages.stillReconnecting)
+        Notice.shared.dismiss()
+        host.performQueued([["action": "client.scroll.page_up"]])
+        #expect(spy.sent.isEmpty && Notice.shared.message == (alternate ? Messages.stillReconnecting : nil))
+        host.setUnderSaved(false)
+        host.performQueued(key)
+        #expect(spy.sent.count == 1)
     }
 
     /// A folder's upload ends while a message is being saved: its paths would be part of the command.

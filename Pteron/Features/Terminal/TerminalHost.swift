@@ -1299,8 +1299,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     private func perform(_ action: AppAction, press: KeyInput.Press?) {
         used()
-        if messageGoesFirst, action.types(onAlternateScreen: term.core.input.modes.alternateScreen) {
-            return Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
+        // Read once: the program may switch screens before a page turns.
+        let alternate = term.core.input.modes.alternateScreen
+        if action.types(onAlternateScreen: alternate) {
+            // Under the saved text nobody sees what a late answer would type.
+            if underSaved { return Notice.shared.show(Messages.stillReconnecting, style: .neutral) }
+            if messageGoesFirst { return Notice.shared.show(Messages.actionBeforeMessage, style: .neutral) }
         }
         guard !readsScreen(action) || uncoverOldScreen() else { return }
         switch action {
@@ -1325,9 +1329,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             selectionUI.selectAll(showsMenu: false)  // SELECTION UI: with handles
             updateJumpButton()
         case .pageUp:
-            term.scrollPage(up: true)
+            term.scrollPage(up: true, onAlternateScreen: alternate)
         case .pageDown:
-            term.scrollPage(up: false)
+            term.scrollPage(up: false, onAlternateScreen: alternate)
         case .promptPrevious:
             term.scrollToPrompt(next: false)
         case .promptNext:
