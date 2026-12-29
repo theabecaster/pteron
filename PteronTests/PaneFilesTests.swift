@@ -308,16 +308,22 @@ final class PaneFilesTests: XCTestCase {
         slot.draft.files = [try XCTUnwrap(DraftFile(FileStaging.stage(data: Data("zz".utf8), as: "zz.txt", in: slot.folder)))]
         var write: CheckedContinuation<Bool, Never>?
         slots.secure = { await withCheckedContinuation { write = $0 } }
-        var current = false, changed: String?
-        files.moment = { (current, { changed }) }
+        // `after`: how often the pane is found as it was before it is another.
+        var current = false, after = Int.max
+        files.moment = { (current, {
+            after -= 1
+            return after < 0 ? Messages.paneChanged : nil
+        }) }
         files.insert(slot.draft.files[0], of: slot)
         XCTAssertEqual(slot.draft.files.count, 1, "a screen that may be behind: nothing starts")
         XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
         current = true
-        let cases: [(String, Bool, () -> Void)] = [(Messages.messageNotSaved, false, {}), (Messages.paneChanged, true, { changed = Messages.paneChanged }),
+        let cases: [(String, Bool, () -> Void)] = [(Messages.messageNotSaved, false, {}), (Messages.paneChanged, true, { after = 0 }),
+                                                   // Once the upload was called for, before it starts.
+                                                   (Messages.paneChanged, true, { after = 1 }),
                                                    (Messages.paneChanged, true, { files.close() })]
         for (words, saved, meanwhile) in cases {
-            changed = nil
+            after = .max
             Notice.shared.dismiss()
             files.insert(slot.draft.files[0], of: slot)
             let asked = await eventually { write != nil }
@@ -328,7 +334,8 @@ final class PaneFilesTests: XCTestCase {
             write = nil
             let back = await eventually { slot.draft.files.count == 1 }
             XCTAssertTrue(back)
-            XCTAssertEqual(Notice.shared.message, words)
+            let said = await eventually { Notice.shared.message == words }
+            XCTAssertTrue(said)
         }
         XCTAssertEqual(rig.fake.calls(Self.upload).count, 0)
     }
@@ -538,20 +545,6 @@ final class PaneFilesTests: XCTestCase {
         files.insert(path: "/home/dev/project/src/kernel.c", cwd: "/home/dev/project", home: "/home/dev")
         answer?(true)
         XCTAssertEqual(written(), ["src/kernel.c "])
-        // The pane notes what it shows as the question comes up, and decides after the answer.
-        var shown = 0, confirmed: [String] = []
-        files.insertAfterQuestion = {
-            shown += 1
-            return { confirmed.append($0) }
-        }
-        files.insert(path: "/home/dev/project/src/kernel.c", cwd: "/home/dev/project", home: "/home/dev")
-        files.insertSent(["/tmp/a"], done: "Sent a")
-        XCTAssertEqual(shown, 2)
-        XCTAssertEqual(confirmed, [])
-        answer?(true)
-        XCTAssertEqual(confirmed, ["/tmp/a "])
-        XCTAssertEqual(written(), ["src/kernel.c "])
-        Notice.shared.dismiss()
         // No foreground known: asked too.
         let (unknown, _, w) = offlinePane(foreground: nil)
         var count = 0

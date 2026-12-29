@@ -84,9 +84,9 @@ final class PaneFiles {
     var onSupportChanged: (() -> Void)?
     /// Writes text into the pane as a paste does (`TerminalHost.paste`).
     var insertText: ((String) -> Void)?
-    /// Called as a question about text is shown. What it returns writes the text after a yes, only
-    /// while the pane is still the one the person was asked about.
-    var insertAfterQuestion: (() -> (String) -> Void)?
+    /// Called as a question about text is shown, with how the program takes it. What it returns writes
+    /// the text after a yes, only while the pane is still the one the person was asked about.
+    var insertAfterQuestion: ((PathInsert.Decision) -> (String) -> Void)?
     /// The pane as it is now: whether its screen is current, and what says later why input meant for
     /// this moment can't go any more, nil while it can (`TerminalHost.changed`).
     var moment: (() -> (isCurrent: Bool, changed: @MainActor () -> String?))?
@@ -555,7 +555,7 @@ final class PaneFiles {
         Notice.shared.show(done, style: .neutral)
         if case .ask(let program) = decision {
             let title = PathInsert.question(program: program)
-            let insert = insertAfterQuestion?() ?? insertText
+            let insert = insertAfterQuestion?(decision) ?? insertText
             let answer: @MainActor (Bool) -> Void = { yes in if yes { insert?(text) } }
             if let confirmInsert {
                 confirmInsert(title, text, answer)
@@ -722,7 +722,9 @@ final class PaneFiles {
             guard saved else { return stays(Messages.messageNotSaved) }
             guard let self, self.closes == closes else { return stays(Messages.paneChanged) }
             if let why = moment?.changed() ?? refusal() { return stays(why) }
-            self.sender.send([copy], over: self.view, for: .init(starts: { moment?.changed() }, refusal: refusal,
+            self.sender.send([copy], over: self.view, for: .init(starts: { [weak self] in
+                                                                     self?.closes == closes ? moment?.changed() : Messages.paneChanged
+                                                                 }, refusal: refusal,
                                                                  ended: { _ = slot.sendEnded(message, $0, joins: true) }))
         }
         guard slot.kept else { return send(true) }
@@ -868,7 +870,7 @@ final class PaneFiles {
             }
             if case .ask(let program) = decision {
                 let title = PathInsert.question(program: program)
-                let insert = insertAfterQuestion?() ?? insertText
+                let insert = insertAfterQuestion?(decision) ?? insertText
                 let answer: @MainActor (Bool) -> Void = { yes in if yes { write(insert) } }
                 if let confirmInsert {
                     confirmInsert(title, text, answer)

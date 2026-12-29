@@ -115,12 +115,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.installDrop(on: self)
             files?.onSupportChanged = { [weak self] in self?.refreshFiles() }
             files?.insertText = { [weak self] text in self?.insertPath(text) }
-            files?.insertAfterQuestion = { [weak self] in
+            files?.insertAfterQuestion = { [weak self] decision in
                 let stamp = self?.stampNow()
                 return { [weak self] text in
                     guard let self, let stamp else { return }
                     guard !self.stream.isFenced else { return self.stream.noteFenceDrop() }
-                    self.write(confirmed: text, since: stamp)
+                    // The text is in the form of the program that was asked about.
+                    self.write(confirmed: text, since: stamp) { [weak self] in
+                        self?.files?.insertDecision == decision ? nil : Messages.otherProgram
+                    }
                 }
             }
             files?.moment = { [weak self] in
@@ -3188,21 +3191,23 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only
     /// while the pane is still the one they were asked about, also when it waits behind other input.
-    private func write(confirmed s: String, since stamp: PaneStamp) {
-        if let why = changed(since: stamp) { return Notice.shared.show(why, style: .neutral) }
+    /// `refusal`: why else it can't go now; nil while it can.
+    private func write(confirmed s: String, since stamp: PaneStamp, refusal: @escaping @MainActor () -> String? = { nil }) {
+        if let why = changed(since: stamp) ?? refusal() { return Notice.shared.show(why, style: .neutral) }
         let bytes = term.messageBytes(s, bracketed: term.bracketedPaste)
         guard !bytes.isEmpty else { return }
         keyBar.consumedModifiers()
         let turned = TurnedDown()
         composeWrite(bytes, [], { [weak self] in
-            turned.why = if let self { self.overtaken(stamp) } else { Messages.paneChanged }
+            turned.why = if let self { self.overtaken(stamp) ?? refusal() } else { Messages.paneChanged }
             return turned.why == nil
         }, { delivery in
             switch delivery {
             case .unknown: Notice.shared.show(Messages.sentUnknown)
             case .partial: Notice.shared.show(Messages.sentPartly)
-            case .unsent: if let why = turned.why { Notice.shared.show(why, style: .neutral) }
-            case .delivered, .refused: break
+            // Whoever knows more about why says it after this, in its place.
+            case .unsent, .refused: Notice.shared.show(turned.why ?? Messages.nothingSent, style: .neutral)
+            case .delivered: break
             }
         })
         used()

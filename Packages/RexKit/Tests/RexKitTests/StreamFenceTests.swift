@@ -1168,6 +1168,32 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, ["ls", "y"])
     }
 
+    /// A message's text arrived behind the fence, and as the fence comes down its Return is no longer
+    /// wanted. The Return the fence held would submit the text all the same: it goes too.
+    func testAHeldReturnGoesWithTheMessageThatEndsAsTheFenceComesDown() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = [], wanted = true, dropped = 0
+        s.onInputDropped = { dropped += 1 }
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted }, ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        await settle()
+        wanted = false
+        socket.push(FakeLink.welcome())
+        let ended = await eventually { ends == [.partial] && !s.isFenced }
+        XCTAssertTrue(ended, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        XCTAssertGreaterThan(dropped, 0)
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
     /// The screen changes with a message half sent: its Return is dropped, it says so itself, and
     /// the fence doesn't say that nothing was sent.
     func testAMessageTheFenceCutSaysThatAPartArrived() async {

@@ -186,7 +186,7 @@ final class TerminalPromptTests: XCTestCase {
 
     func testTheHostAsksBeforeAMultiLinePasteIntoAPlainShell() {
         let (host, spy) = makeHost()
-        var stamp = InputStamp(raises: 1, fenced: false, connection: 1, connected: true, input: 1)
+        var stamp = InputStamp(raises: 1, fenced: false, connection: 1, connected: true, input: 1, losses: 0)
         host.inputStamp = { stamp }
         // Asked about, it is a message of its own.
         var written: [(bytes: [UInt8], then: [UInt8])] = []

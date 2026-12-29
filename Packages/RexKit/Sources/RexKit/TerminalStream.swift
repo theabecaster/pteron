@@ -2117,7 +2117,7 @@ public final class TerminalStream {
     }
     /// What input made now would be meant for.
     public var inputStamp: InputStamp {
-        InputStamp(raises: fence.raises, fenced: fence.isUp, connection: connectEpoch, connected: link.isConnected, input: inputEpoch)
+        InputStamp(raises: fence.raises, fenced: fence.isUp, connection: connectEpoch, connected: link.isConnected, input: inputEpoch, losses: fence.losses)
     }
 
     private var moment: Moment { Moment(input: inputEpoch, connection: connectEpoch, fence: fence.epoch, live: live) }
@@ -2568,7 +2568,7 @@ public final class TerminalStream {
     /// What was typed behind input that is lost, or arrived in part, never goes without it: the
     /// queue, and what the fence holds.
     private func dropBehind(_ reason: EchoClearReason) {
-        dropQueue(echo: reason)
+        dropQueue(ended: true, echo: reason)
         fence.dropHeld()
     }
 
@@ -2750,6 +2750,8 @@ public struct InputStamp: Equatable, Sendable {
     public internal(set) var connected: Bool
     /// Moves when the stream stops, parks or changes sessions.
     var input: Int
+    /// How often input was lost, or arrived in part: a piece of it may stand in the program's line.
+    var losses: Int
 
     /// The same moment but for the fence, which may have come down since: it judged what it held.
     public func isSameBehindFence(as other: InputStamp) -> Bool {

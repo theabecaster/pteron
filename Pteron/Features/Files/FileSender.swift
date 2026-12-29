@@ -149,12 +149,6 @@ final class FileSender {
             owner?.ended(.unsent)
             return
         }
-        if let owner, let why = owner.starts() ?? owner.refusal() {
-            claimed = false
-            FileStaging.discard(files)
-            owner.ended(.unsent)
-            return notice.show(why, style: .neutral)
-        }
         let names = files.map(\.name)
         let to = target()
         clearCancelNote()
@@ -184,6 +178,8 @@ final class FileSender {
                 self.endBackground()
             }
             do {
+                turned.why = owner.flatMap { $0.starts() ?? $0.refusal() }
+                guard turned.why == nil else { throw FileUploader.Failure.cancelled }
                 try await up.send(items, retries: owner == nil ? FileUploader.retryLimit : 0, mayFinish: {
                     turned.why = owner?.refusal()
                     return turned.why == nil

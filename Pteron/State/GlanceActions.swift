@@ -519,8 +519,8 @@ final class LiveActionChannel: ActionChannel {
     /// and the count of the pane's news when that read was sent.
     private var read: ActionGuard.Current?
     private var news: Int?
-    /// How much was typed in the pane on this phone, counted before the job's first look, and with
-    /// what the job itself wrote since. Nil: a job that never looked, whose one key stands for itself.
+    /// How much was typed in the pane on this phone, counted before the job first read the pane, and
+    /// with what the job itself wrote since. Nil: a job that read nothing, whose one key stands for itself.
     private var typed: Int?
     /// The program in front as the app had heard of it before the look, and as the look read it.
     private var front: (heard: FrontProgram, pid: Int?)?
@@ -535,6 +535,7 @@ final class LiveActionChannel: ActionChannel {
     }
 
     func statuses(session: String, block: String) async -> [String: ProgramStatus]? {
+        if typed == nil { typed = server.control.inputActivity.typed(in: block) }
         // Refused: no status, which the guard refuses too. Out of reach: no answer.
         if let no = refusal?() { return no == .refused ? [:] : nil }
         news = server.statusNews[block]
@@ -580,6 +581,11 @@ final class LiveActionChannel: ActionChannel {
         // event that only catches up with the read is no news.
         var movedOn = false
         let still: @MainActor () -> Bool = { [self] in
+            // A message for this pane is being saved, and goes first.
+            if server.control.inputActivity.expects(in: block) {
+                movedOn = true
+                return false
+            }
             if let refusal {
                 let no = refusal()
                 movedOn = no == .refused
@@ -631,7 +637,7 @@ final class OneShotActionChannel: ActionChannel {
     /// What is typed on this phone over the app's own connection, which this one can't see: the
     /// person may open the app and type in the pane while this job runs. Nil: not known.
     private let activity: @MainActor () -> InputActivity?
-    /// The same, before the job's first look. Nil: it never looked.
+    /// The same, before the job first read the pane. Nil: it read nothing, or that isn't known.
     private var typedBefore: Int?
 
     /// `control`: a connection made for this job, which isn't connected yet.
@@ -685,6 +691,7 @@ final class OneShotActionChannel: ActionChannel {
     }
 
     func statuses(session: String, block: String) async -> [String: ProgramStatus]? {
+        if typedBefore == nil { typedBefore = activity()?.typed(in: block) }
         // A session that is gone has no status: the guard then refuses.
         guard let attached = await attached(session) else { return nil }
         guard attached else { return [:] }
@@ -716,7 +723,10 @@ final class OneShotActionChannel: ActionChannel {
         guard await attached(session) == true else { return .unsent }
         var other = false
         let delivery = await ActionCalls.write(control, text, session: session, block: block, mayWrite: { [self] in
-            if let typedBefore, activity()?.typed(in: block) != typedBefore { other = true }
+            let activity = activity()
+            if let typedBefore, activity?.typed(in: block) != typedBefore { other = true }
+            // A message for this pane is being saved, and goes first.
+            if activity?.expects(in: block) == true { other = true }
             return !other && mayWrite()
         }, leaving: leaving)
         return other ? .refused : delivery

@@ -244,6 +244,29 @@ final class StreamInputTests: XCTestCase {
         }
     }
 
+    /// A second message is being saved while the first one's Return is refused: it was meant for a
+    /// line without the first one's text, so its stamp is an old one, though the connection stayed.
+    func testInputThatArrivedInPartOutdatesTheStamp() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        link.release()
+        _ = await eventually { link.written.count == 2 && link.waitingCount == 1 }
+        let stamp = s.inputStamp
+        // An action picked behind it doesn't run, and hears that.
+        var ran: [Bool] = []
+        s.perform(action: "dev_layout", args: nil, origin: .palette, title: "Dev Layout", ended: { ran.append($0) }) { _ in }
+        link.fail(RexError(code: "not_found", message: ""))
+        let told = await eventually { ends == [.partial] }
+        XCTAssertTrue(told, "\(ends)")
+        XCTAssertEqual(ran, [false])
+        XCTAssertNotEqual(s.inputStamp, stamp)
+        XCTAssertFalse(s.inputStamp.isSameBehindFence(as: stamp))
+    }
+
     /// A paste that was asked about is a message without a Return: asked for as it leaves, and told.
     func testAMessageWithoutAReturnIsOneWrite() async {
         let link = FakeLink()
@@ -668,11 +691,14 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(activity.typed(in: "a"), 1)
         XCTAssertTrue(activity.busy(in: "a"))
         XCTAssertFalse(activity.busy(in: "b"))
+        XCTAssertTrue(activity.expects(in: "a"))
+        XCTAssertFalse(activity.expects(in: "b"))
         let waiter = Task { @MainActor in await activity.settle("a", within: .seconds(10)) }
         await settle()
         input.end()
         await waiter.value
         XCTAssertFalse(activity.busy)
+        XCTAssertFalse(activity.expects(in: "a"))
     }
 
     func testStopTakesAWriteInFlightOutOfPending() async {

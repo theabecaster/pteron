@@ -60,6 +60,9 @@ public final class InputActivity {
         return input
     }
 
+    /// Such input for the pane is still to come. What would write there now would go before it.
+    public func expects(in block: String) -> Bool { pending.values.contains { ($0.stream as? Expected)?.block == block } }
+
     /// Waits until what was typed in a pane has gone out, `limit` at most; `busy(in:)` tells whether it has.
     public func settle(_ block: String, within limit: Duration) async {
         guard busy(in: block) else { return }

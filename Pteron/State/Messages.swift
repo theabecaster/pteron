@@ -53,6 +53,9 @@ enum Messages {
     /// The pane was still reconnecting, so nothing was sent.
     static let stillReconnecting = "Not sent: the pane was still reconnecting. Try again in a moment."
 
+    /// A paste that was asked about didn't go, for no reason that is known here.
+    static let nothingSent = "Nothing was sent. Try again."
+
     /// The screen changed under input that was held, so nothing was sent.
     static let paneChanged = "The pane changed. Nothing was sent."
 

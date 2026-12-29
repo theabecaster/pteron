@@ -186,16 +186,38 @@ struct DraftStoreTests {
     /// was under way says.
     @Test func aMessageThatIsNotOnDiskIsNotSaidToBe() async throws {
         defer { clean() }
-        let app = ComposeIntake(store: DraftStore(folder: folder), retries: [], say: { _ in })
+        let store = DraftStore(folder: folder)
+        let app = ComposeIntake(store: store, retries: [], say: { _ in })
         app.load()
         await app.flush()
         let slot = app.slots.slot(for: key)
+        // The store is busy, so the other write has the drafts as they were, and is not done.
+        let gate = Gate()
+        let held = Task { await store.hold(gate) }
+        #expect(await eventually { gate.reached })
+        var taken = false
+        app.draftsChanged = { taken = true }
         slot.text = "message"
-        try Data().write(to: folder)
-        async let other = app.flush()
+        let other = Task { await app.flush() }
+        #expect(await eventually { taken })
+        let folder = folder
+        // It succeeds, and then the disk is full.
+        var queued = false
+        let full = Task {
+            queued = true
+            await store.run {
+                try? FileManager.default.removeItem(at: folder)
+                try? Data().write(to: folder)
+            }
+        }
+        #expect(await eventually { queued })
         _ = slot.startSend()
-        let saved = await slot.secure(), before = await other
-        #expect(!saved && !before)
+        let saving = Task { await slot.secure() }
+        gate.open()
+        await held.value
+        await full.value
+        #expect(await other.value)
+        #expect(await !saving.value)
         try FileManager.default.removeItem(at: folder)
         #expect(await slot.secure())
         #expect(try onDisk().contains("message"))
@@ -513,4 +535,22 @@ struct DraftStoreTests {
         await app.flush()
         #expect(try !onDisk().contains(item.id.uuidString))
     }
+}
+
+/// Holds a `DraftStore` until the test lets it go on.
+private final class Gate: @unchecked Sendable {
+    // Safe: `entered` is only touched under `lock`, and the semaphore is thread safe.
+    private let lock = NSLock(), semaphore = DispatchSemaphore(value: 0)
+    private var entered = false
+    var reached: Bool { lock.withLock { entered } }
+    func wait() {
+        lock.withLock { entered = true }
+        semaphore.wait()
+    }
+    func open() { semaphore.signal() }
+}
+
+private extension DraftStore {
+    func hold(_ gate: Gate) { gate.wait() }
+    func run(_ body: @Sendable () -> Void) { body() }
 }

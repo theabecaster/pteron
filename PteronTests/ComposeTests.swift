@@ -22,7 +22,7 @@ struct ComposeTests {
         var still: (@MainActor () -> Bool)?
         var end: (@MainActor (TerminalStream.Delivery) -> Void)?
         /// What the host takes for its stream's moment: a connected stream that is up to date.
-        var stamp = InputStamp(raises: 1, fenced: false, connection: 1, connected: true, input: 1)
+        var stamp = InputStamp(raises: 1, fenced: false, connection: 1, connected: true, input: 1, losses: 0)
         /// The table of the host's slot, which only the app holds.
         var slots: ComposeSlots?
     }
@@ -320,7 +320,7 @@ struct ComposeTests {
     }
 
     /// What can happen to a pane between the tap and the write.
-    enum Since: CaseIterable { case fenceDown, fenceUp, reconnected, stopped, otherProgram, locked, board, offScreen }
+    enum Since: CaseIterable { case fenceDown, fenceUp, reconnected, stopped, partArrived, otherProgram, locked, board, offScreen }
 
     /// Does it, and gives what undoes it.
     private func happens(_ since: Since, _ host: TerminalHost, _ writes: Writes) -> () -> Void {
@@ -331,6 +331,7 @@ struct ComposeTests {
             writes.stamp.fenced = true
         case .reconnected: writes.stamp.connection += 1
         case .stopped: writes.stamp.input += 1
+        case .partArrived: writes.stamp.losses += 1
         case .otherProgram:
             host.files?.server.meta["b"]?.foreground = "vim"
             return { host.files?.server.meta["b"]?.foreground = "zsh" }
@@ -406,6 +407,56 @@ struct ComposeTests {
         #expect(writes.still?() == false)
         writes.end?(.partial)
         #expect(host.composeSlot.draft.maybeTyped == true && Notice.shared.message == Messages.messagePartly)
+    }
+
+    /// Insert Path's question, and the one for files that were just sent: after the answer, and again as
+    /// the write leaves, nothing goes to another screen, nor to a program that takes a path in another form.
+    @Test func anInsertGoesOnlyToThePaneThePersonSaw() throws {
+        let (host, writes, model) = try fileHost(program: "zsh")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        let files = try #require(host.files), server = files.server
+        server.capabilities.record(method: FileMethod.listDir.full, host: nil, .present, serial: server.capabilities.serial)
+        var answer: (@MainActor (Bool) -> Void)?
+        files.confirmInsert = { answer = $2 }
+        let asks: [() -> Void] = [{ files.insert(path: "/tmp/a b", cwd: nil, home: "") }, { files.insertSent(["/tmp/a b"], done: "Sent a b") }]
+        for ask in asks {
+            server.meta["b"]?.foreground = "htop"
+            answer = nil
+            ask()
+            writes.stamp.raises += 1
+            try #require(answer)(true)
+            #expect(writes.all.isEmpty && Notice.shared.message == Messages.paneChanged)
+
+            ask()
+            server.meta["b"]?.foreground = "zsh"
+            answer?(true)
+            #expect(writes.all.isEmpty && Notice.shared.message == Messages.otherProgram)
+
+            server.meta["b"]?.foreground = "htop"
+            ask()
+            answer?(true)
+            #expect(writes.all.map(\.bytes) == [b("/tmp/a b ")] && writes.still?() == true)
+            server.meta["b"]?.foreground = "zsh"
+            #expect(writes.still?() == false)
+            // It says so when nothing came of it, whoever dropped it.
+            Notice.shared.dismiss()
+            writes.end?(.refused)
+            #expect(Notice.shared.message == Messages.otherProgram)
+            writes.all = []
+        }
+    }
+
+    /// A paste isn't kept anywhere, so its loss is always said.
+    @Test func aConfirmedPasteThatDidNotGoSaysSo() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        host.confirmPaste = { $1(true) }
+        for end in [TerminalStream.Delivery.unsent, .refused] {
+            Notice.shared.dismiss()
+            host.paste("one\ntwo")
+            writes.end?(end)
+            #expect(Notice.shared.message == Messages.nothingSent)
+        }
     }
 
     /// Without a connection the text stays where it is.
