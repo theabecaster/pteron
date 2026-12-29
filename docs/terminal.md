@@ -481,7 +481,8 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
 - A paste, Insert Path and files are refused with a notice; files keep Try Again. A send of
   files is asked as its upload starts, after every wait and question, and once more before the computer
   is told that the last file is whole (`FileSender.isBehind`): only that makes it type. The same is
-  asked of the catch-up fence. Try Again is a new send, which waits for the pane as the first did.
+  asked of an early picture, but not of the catch-up fence: a large upload can raise that itself on a slow
+  link. Try Again is a new send, which waits for the pane as the first did.
 - A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
   grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
   for nothing. The hold ends with a new width or font, or 0.4 s after the text went.

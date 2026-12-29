@@ -94,8 +94,9 @@ final class PaneFiles {
     private var closes = 0
     /// Runs its argument once the pane's stream has caught up: at once when it is current.
     var whenCurrent: ((@escaping @MainActor () -> Void) -> Void)?
-    /// The tab's saved text lies over the pane (`TerminalHost.underSaved`), or its stream catches up, also
-    /// under an early picture: nothing is sent to it.
+    /// The tab's saved text (`TerminalHost.underSaved`) or an early picture lies over the pane: nothing is
+    /// sent to it. The catch-up fence alone doesn't count: a large upload makes a slow link's pong
+    /// late, which raises it, and the upload would end for that. A new send waits for it (`whenCurrent`).
     var isBehind: () -> Bool = { false } { didSet { sender.isBehind = isBehind } }
     /// Compose's message is being saved (`GhosttyTerminalView.saving`): nothing may be typed before it.
     var isSaving: () -> Bool = { false }

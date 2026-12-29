@@ -17,7 +17,7 @@ final class FileSender {
     var target: () -> String = { "this computer" }
     /// The pane's computer by name, for what Rex there can't do.
     var computer: () -> String = { "this computer" }
-    /// The pane shows no current screen (`PaneFiles.isBehind`). Asked as an upload starts, and before
+    /// Something lies over the pane's own screen (`PaneFiles.isBehind`). Asked as an upload starts, and before
     /// the computer is told that the last file is whole, which makes it type the paths.
     var isBehind: () -> Bool = { false }
     /// Sends the files of a Try Again as a new send of the pane's, which waits for its screen. Nil:
@@ -216,7 +216,7 @@ final class FileSender {
         isBehind() ? Messages.stillReconnecting : owner?.refusal()
     }
 
-    /// The pane shows no current screen: the files stay for Try Again.
+    /// Something lies over the pane's own screen: the files stay for Try Again.
     private func notSent(_ files: [StagedFile], over view: UIView?) {
         notice.show(PaneFiles.notSentText(files.map(\.name)), style: .neutral, action: tryAgain(files, over: view))
     }

@@ -202,8 +202,10 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual([asked, written], [0, 0])
         XCTAssertFalse(host.underSaved)
         XCTAssertTrue(files.isBehind(), "a file sent now would be typed by the computer")
+        host.dropPicture()
+        XCTAssertTrue(p.stream.isFenced)
+        XCTAssertFalse(files.isBehind(), "the fence alone ends no upload")
         await finish(p)
-        XCTAssertFalse(files.isBehind())
         host.paste("one\ntwo")
         XCTAssertEqual(asked, 1)
         withExtendedLifetime(app) {}

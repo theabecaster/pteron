@@ -2,7 +2,7 @@ import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
-import RexKit
+@testable import RexKit
 @testable import Pteron
 
 /// A pane's files against a Rex server in this process: which file methods its host has (from
@@ -269,6 +269,27 @@ final class PaneFilesTests: XCTestCase {
         let went = await eventually { rig.fake.count(Self.upload) == 1 }
         XCTAssertTrue(went)
         files.cancel()
+    }
+
+    /// An upload fills a slow link, and the pane's late pong raises its fence: the upload goes on to its end.
+    func testAnUploadFinishesBehindTheFence() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        rig.fake.reply(Self.upload, ["ticket": Data(repeating: 7, count: 16).base64EncodedString()])
+        rig.fake.delay(Self.upload, seconds: 0.2)
+        let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:1a")
+        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        defer { host.stop() }
+        host.files = files
+        Notice.shared.dismiss()
+        files.send([try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")])
+        let began = await eventually { rig.fake.count(Self.upload) == 1 }
+        XCTAssertTrue(began)
+        stream.fence.raise(exact: true)
+        let done = SendTarget.done(["zz.txt"], to: files.target)
+        let sent = await eventually { Notice.shared.message == done }
+        XCTAssertTrue(sent, Notice.shared.message ?? "nothing said")
+        XCTAssertTrue(stream.isFenced, "it was up all the while")
     }
 
     /// The copies a Try Again would send are its own: gone with a notice nobody tapped, and still there
