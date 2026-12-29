@@ -91,6 +91,12 @@ cargo test --manifest-path Relay/Cargo.toml       # the helper
 - A change to the terminal's feed path, renderer or main-thread work also runs the benchmark,
   `scripts/bench/run.sh <simulator id>` (about 5 minutes, no server needed). It fails when a
   number passes its budget ([ghostty-engine.md](ghostty-engine.md), Measurements).
+- `scripts/record-agent-fixtures.py` records Claude Code's and Codex's message field for predicted
+  echo, in the format of `scripts/record-echo-fixtures.py`. It needs Docker and `Vendor/`. `prepare`
+  makes a container with both programs, an invented key and a stand-in model server, and then cuts
+  its network; a run with names, or none for all, writes to `$REC_OUT` (`REC_SHOW=1` prints the
+  screens); `remove` removes the container and its image. Nothing of yours is in the container, and
+  no agent runs in a Rex pane. A recording goes to `PteronTests/Fixtures/echo/echo-<name>.json`.
 - [terminal-checklist.md](terminal-checklist.md) lists what the terminal must do, the test for
   each item, and the manual scripts to run on a device.
 - Launch arguments for testing (simulated postures, offline screens, replays, the helper setup

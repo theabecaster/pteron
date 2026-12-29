@@ -33,6 +33,7 @@
 - Connect to a Mac or Linux computer with SSH, without Tailscale.
 - Adding a computer with SSH goes on by itself after you allow the local network, and says more clearly what to do when it can't be found.
 - Put your computers in the order you want: Settings, Computers, Edit.
+- On a slow connection, what you type to Claude Code or Codex shows right away.
 - Answer Agents: read what Codex or Claude Code asks and allow it, deny it or choose an answer, from its notification or the pane's menu. Qwen Code's commands can be answered from their notification. Needs Pteron Beacon 0.13.0.
 - Tap or answer notifications from computers added with SSH. Needs Pteron Beacon 0.13.0.
 - On a slow connection a pane shows its newest screen first, while its history loads.

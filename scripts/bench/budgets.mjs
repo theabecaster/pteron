@@ -44,6 +44,15 @@ export const scenarios = {
   // No frame-gap budget: frames come when keys do. Main busy is budgeted as a difference below.
   predict: { 'echo.firstVisibleGuessedMedianMs': 17, 'echo.mismatchedDrawn': 0, 'echo.vanished': 0,
              'echo.mainKeyUs.median': 50, 'echo.feedKeyUs.median': 40 },
+  // A message typed to Claude Code, on a link with a 1 s round trip: the same limits, and 40 µs
+  // for the look at each finished screen while a line is pending. That one cursor is on screen in
+  // every frame is a test's to say (`EchoScriptTests`).
+  'predict-agent': { 'echo.firstVisibleGuessedMedianMs': 17, 'echo.mismatched': 0, 'echo.vanished': 0,
+                     'echo.mainKeyUs.median': 50, 'echo.feedKeyUs.median': 40, 'echo.feedFinishedUs.median': 40 },
+  // Words typed to either agent on a full 60×50 screen, each a message of its own. The field is read on the
+  // feed queue under the terminal lock when a line starts, at its proof and at its Return: 300 µs.
+  'predict-field-claude': { 'echo.mismatched': 0, 'echo.vanished': 0, 'echo.feedFinishedUs.median': 40, 'echo.feedFieldUs.median': 300 },
+  'predict-field-codex': { 'echo.mismatched': 0, 'echo.vanished': 0, 'echo.feedFinishedUs.median': 40, 'echo.feedFieldUs.median': 300 },
   // The same pane, script and link with no gate: the baseline for what predictions add.
   'predict-off': {},
   // A fast link (5 ms round trips): the gate is there and stays off, which is every session on

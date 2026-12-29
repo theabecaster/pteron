@@ -495,11 +495,11 @@ Unless an entry says otherwise, these also work in the benchmark's `BENCH` Relea
     thread and the feed queue (`mainSendUs` for the host's whole send, `mainKeyUs` for
     prediction's part, `mainGateUs` for the gate alone, `feedKeyUs`, `feedSliceUs`). A `-perfLog`
     result of the same run holds all of it under `echo`.
-- `-echoScript <file> [-echoDelay <ms>] [-echoLoops <n>]`, with `-replay <rex capture>`: the pane
-  is a real stream on a scripted link that opens with the capture and answers every call after
-  the delay (default 150 ms), and a recorded typing session (`PteronTests/Fixtures/echo`) is typed
-  into it at its own pace, `-echoLoops` times (default 1). No server. The benchmark's `predict`
-  scenario; a file name without a folder is looked for beside the capture. With `-predict never`
+- `-echoScript <file> [-echoDelay <ms>] [-echoLoops <n>] [-echoPause <s>]`, with `-replay <capture>`: the pane
+  is a real stream on a scripted link that opens with the capture (plain output gets the script's
+  grid) and answers every call after the delay (default 150 ms), and a recorded typing session (`PteronTests/Fixtures/echo`) is typed
+  into it at its own pace, `-echoLoops` times (default 1), `-echoPause` seconds apart (default 1). No server. The benchmark's `predict`
+  scenarios; a file name without a folder is looked for beside the capture. With `-predict never`
   the pane's stream gets no gate at all (`predict-off`).
 - `-portsLoop <n>`: no computer needed. Open the browser `n` times on a page the app serves to
   itself on 127.0.0.1, as fast as each page loads, closing it each time (`PortsLoop`). Use it with

@@ -607,9 +607,9 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     content; a key or paste returns to the pin. A shell's cursor is on its last row: its pin is
     the content's.
     - Only a cursor at rest counts: shown, on the same row two frames in a row
-      (`GhosttyScrollState.noteCursor`). Claude Code doesn't use synchronized output: each redraw
-      hides the cursor, passes through the rows below the prompt, and shows it on the prompt at
-      the end, so a mid-redraw frame finds it hidden or passing, and neither moves the view. A
+      (`GhosttyScrollState.noteCursor`). A program that redraws without synchronized output hides
+      the cursor, passes through the rows below its prompt, and shows it on the prompt at the end,
+      so a mid-redraw frame finds it hidden or passing, and neither moves the view. A
       hidden cursor keeps its resting row for half a second (`hiddenCursorHold`); a program that
       hides it for good, or a shown cursor that keeps moving, gets the content's pin. The row
       counts only if rows with content were below it when the cursor last showed there, so a
@@ -915,8 +915,9 @@ prose (`TypingAids`). Nothing to set.
   is the keyboard's call: the bar offers the correction first, and tapping the typed word keeps
   it. The key bar's printable keys (`/`, `-`, `~`, `|`) are shadow text, not a reset, so the
   keyboard sees `src/` before the next word.
-- **The other gates apply.** A correction is a multi-character write, so predicted echo takes it
-  as a boundary, and the fence holds or drops it whole.
+- **The other gates apply.** A correction is a multi-character write: predicted echo takes it as a
+  boundary at a shell's prompt and guesses it in an agent's field, and the fence holds or drops it
+  whole.
 - **Hardware keyboards** type through the same text system. iOS corrects their keys only under its
   own Hardware Keyboard setting, through `replace(_:withText:)` and the same rules.
 
@@ -1295,7 +1296,8 @@ look never changes mid-word (`EchoPaneLevel`). 80 and 50 ms are mosh's marks; 60
 (mosh starts at 30) because the off path must cover a nearby computer on Wi-Fi, where an echo
 lands within a few frames anyway.
 
-**Where a key may be a guess.** Only at a shell's prompt, and every gate must agree:
+**Where a key may be a guess.** At a shell's prompt, and in the main message field of Claude Code
+and Codex (the next section). At a prompt every gate must agree:
 
 - The stream classifies every input call (`EchoInputClassifier`): one printable ASCII byte or one
   Backspace can be a guess; everything else (Enter, control keys, escape sequences, a paste, a
@@ -1315,8 +1317,51 @@ lands within a few frames anyway.
   is asked when the program in front could prove nothing. Over `ssh` the reading describes the
   local client, so an `ssh` pane predicts only with OSC 133 marks from the remote shell.
 
-So a password prompt (`sudo`, `read -s`), an editor, a pager, an agent's input box and anything
-on the alternate screen draw no guess, typed ahead or not.
+So a password prompt (`sudo`, `read -s`), an editor, a pager, any other agent's input box and any
+other program on the alternate screen draw no guess, typed ahead or not.
+
+**In an agent's field.** `EchoHostGate` gives a key a place (`EchoPlace`): `.prompt`, or
+`.field(agent)` when Claude Code or Codex is in front. In a field the rules differ:
+
+- **Only finished screens count.** These programs put all their output in synchronized updates. A
+  screen is finished when an update has ended and no other has begun (`EchoUpdates`). A program that
+  uses none gets no guesses, and neither does a screen the app showed because an update took over 1 s.
+- **Two proofs.** `AgentPrompt.mainField` finds the program's main field with the cursor at the end
+  of its text, by the same rules that allow a reply to clear it: a question, a list, a side
+  conversation or another agent's field is none. An empty field too needs a footer that is known: a
+  dialog has another, and Codex names vim's mode there, which gets no guesses. Claude Code names only
+  INSERT, so a first key that turned it on proves nothing. Then the line's first key must show with the cursor
+  behind it, also when the line has ended meanwhile. It is never drawn as a guess. While an empty
+  field's hint still stands, the screen is from before the key and says nothing. The tty is not
+  read. A line that starts with `/`, `!`, `#` or `?` is a command and gets no guesses, and an emptied
+  field needs a new proof.
+- **Only its own echo proves a line.** A key that is no guess may show long after its answer
+  (`EchoPredictor.owed`). So a line starts only right behind the letter typed last, and never with a
+  letter that was typed unguessed in the last 10 s (from its answer), whatever was answered or shown
+  since. What is no letter (Backspace, an arrow, history, a completion, a paste) counts as every
+  letter, and so does what was typed before predictions came on: 10 s without a new line. Only a
+  Return ends this sooner, when the field had text, nothing else on its way could take that away, and
+  the field is seen empty after the Return's answer. The first proof is the opening text whole, as it
+  was typed: a part of a swiped word, or what later keys made of it, proves nothing, and neither does
+  a screen that looks as it did before the line.
+- **The cursor** (`EchoFieldProgram`). Codex shows the terminal's cursor. Claude Code hides it and
+  paints an inverse cell: that cell is covered and one like it is drawn after the last guess, so one
+  cursor is on screen at any time. If the cursor is neither, or stands on text or would, nothing is
+  drawn.
+- **Words count too.** What the system keyboard types in one write (a swiped word, a correction: up
+  to 64 bytes, Backspaces and then ASCII) is guessed and proven as a whole. `TerminalStream.send` is
+  told so (`edit`); a paste stays a boundary whatever it holds.
+- **Screens and answers come on two connections**, and either may be some 100 ms behind the other. A
+  screen ahead of the answers confirms the keys answered so far.
+- **The field moves.** On each finished screen the line is found again by its text, its field's mark
+  and the cursor; a line that ended may be up to 4 rows higher. If two rows match, or none, it goes.
+- **Being wrong.** Contrary text hides the guesses at once. It counts as wrong only when everything
+  typed on the line is answered, as it may be the work of a key still on its way, and 100 ms after both
+  the last answer and the first such screen: Codex takes a fast word off the screen for up to 60 ms,
+  and a screen may come long after its answer. A word the program moves to
+  the next row takes its guesses along, and nothing is locked. The row's last 2 cells stay free.
+
+A tap in a field moves no cursor by arrow keys.
 
 **Confirming.** mosh's rules. A line being guessed is an epoch. It starts only once every earlier
 input is answered and 50 ms have passed, so guesses never build on output still on its way. A key
@@ -1327,7 +1372,8 @@ epoch's overlay goes in the frame that first draws the proof, with no notice. Af
 again. A late echo removes nothing, nor does Enter: while the prompt is not open no new key is
 drawn, but what is on screen stays until confirmed. Guesses go at once when the program leaves
 their screen (the alternate screen, a hidden cursor). A program's synchronized-output hold keeps
-the guesses of its start with its rows; the catch-up hold of a returning pane draws none. A guess
+the guesses of its start with its rows, and rows drawn before it ends have none in an agent's field;
+the catch-up hold of a returning pane draws none. A guess
 unconfirmed 1.5 s after its write's answer is cleared silently (counted as `vanished` if drawn).
 A resize, a reset, a restored snapshot, a theme, dropped output, a lost write, the fence, a park,
 a stop and a reconnect clear every guess.
@@ -1371,13 +1417,17 @@ predictor retires and the host stops listening.
 
 **Limits.** ASCII and Backspace only: no IME text, emoji, cursor keys or completion. No guess in
 a row's last cells, on a wrapped line's next row, or beside a right-hand prompt the line reaches.
-An agent still running after its status record is gone is kept out only by the other gates.
+An agent still running after its status record is gone is kept out only by the other gates. In an
+agent's field a sentence typed without a pause shows at once up to its row's end; after that
+nothing is guessed until everything typed is answered. A hardware keyboard gains little in Codex,
+which asks for key releases: each is an escape sequence, and so a boundary.
 
 **Measuring and testing.** `-predict never|always` (Debug only) forces the gate; `-echoTest`
 reports `predictedMs` and the counters; the benchmark's `predict` scenario plays a recorded
 typing session on a scripted link (docs/debug-args.md, docs/ghostty-engine.md, Measurements).
-Recorded real-shell sessions (`PteronTests/Fixtures/echo`, from `scripts/record-echo-fixtures.py`)
-run through the real core in `EchoScriptTests`.
+`predict-agent` plays a message typed to Claude Code. Recorded sessions of real shells and of both
+agents (`PteronTests/Fixtures/echo`, from `scripts/record-echo-fixtures.py` and
+`scripts/record-agent-fixtures.py`) run through the real core in `EchoScriptTests`.
 
 ## Find
 

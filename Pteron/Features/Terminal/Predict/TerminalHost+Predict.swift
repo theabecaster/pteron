@@ -6,9 +6,9 @@ import UIKit
 // The host follows its server's gate. While the gate says the link is slow, the host listens to
 // its stream's input calls and write answers and passes them on to the core's predictor, in
 // order with the bytes. Each key goes through the main-thread gate first (`EchoHostGate`): at a
-// shell prompt, with no agent, no selection, no find, no composition, the fence down and the
-// view at the bottom, a typed key may be a guess; anywhere else it is a boundary. The host does
-// nothing here that changes what is sent.
+// shell prompt or in the field of Claude Code or Codex, with no selection, no find, no
+// composition, the fence down and the view at the bottom, a typed key may be a guess; anywhere
+// else it is a boundary. The host does nothing here that changes what is sent.
 //
 // While the gate says the link is fast the host is not an observer of its stream at all: the
 // key path is the one without predicted echo.
@@ -101,7 +101,8 @@ extension TerminalHost: EchoInputObserver, EchoWriteObserver {
         let context = echoContext?()
         return EchoHostConditions(fenced: stream.isFenced, composing: term.markedTextRange != nil,
                                   selecting: term.hasActiveSelection, finding: findOpen, scrolledBack: isScrolledBack,
-                                  agent: context?.agent ?? true, foreground: context?.foreground)
+                                  agent: context?.agent, agentInFront: context?.inFront ?? false,
+                                  foreground: context?.foreground)
     }
 
     // MARK: EchoInputObserver
@@ -115,9 +116,10 @@ extension TerminalHost: EchoInputObserver, EchoWriteObserver {
             term.core.echoForegroundChanged()
         }
         echoForeground = .some(conditions.foreground)
-        let admitted = EchoHostGate.admit(kind, conditions)
+        let place = conditions.place
+        let admitted = EchoHostGate.admit(kind, at: place)
         EchoProbe.active?.cost(.mainGate, since: began)  // PERF
-        term.core.echoTyped(admitted, seq: seq, at: EchoClock.now)
+        term.core.echoTyped(admitted, in: place ?? .prompt, seq: seq, at: EchoClock.now)
     }
 
     // MARK: EchoWriteObserver
@@ -136,5 +138,15 @@ extension TerminalHost: EchoInputObserver, EchoWriteObserver {
 
     func cleared(_ reason: EchoClearReason, through seq: Int) {
         term.core.echoCleared(reason, through: seq)
+    }
+}
+
+extension ServerConnection {
+    /// What `TerminalHost.echoContext` reads: the newest report, which the pane's row may show only
+    /// later. No guess may be made for a program that is known to be gone.
+    func echoContext(_ blockID: String) -> (agent: AgentKind?, inFront: Bool, foreground: String?) {
+        let meta = currentMeta(blockID)
+        return (agent: meta?.agentKind, inFront: TypingAids.agentInFront(foreground: meta?.foreground, statusApp: meta?.topStatus?.app),
+                foreground: meta?.foreground)
     }
 }

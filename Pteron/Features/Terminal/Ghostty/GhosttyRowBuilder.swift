@@ -637,7 +637,8 @@ extension GhosttyRowBuilder {
     /// frame's `cols` and `rows`: a mask rect in the real cell's background over content a guess
     /// replaces, the guessed glyph from the same atlas and face the server's would use, and in
     /// the slow look a solid underline at the font's underline position, in the glyph's colour at
-    /// `underlineAlpha`. No rect under a guess over a blank cell: its background shows.
+    /// `underlineAlpha`. A cursor the program paints itself is a full cell over the masks, as the row
+    /// builder draws an inverse blank. No rect under a guess over a blank cell: its background shows.
     func buildEcho(_ overlay: EchoOverlay, cols: Int, rows: Int, underlineAlpha: UInt32,
                    masks: inout [GhosttyRectInstance], glyphs: inout [GhosttyGlyphInstance], lines: inout [GhosttyRectInstance]) {
         let m = atlas.metrics
@@ -663,6 +664,10 @@ extension GhosttyRowBuilder {
                 lines.append(GhosttyRectInstance(x: Int16(clamping: x), y: Int16(clamping: m.underlineTop), w: UInt16(clamping: cellW),
                                                  h: UInt16(clamping: thickness), color: (fg & 0x00ff_ffff) | underlineAlpha << 24, row: row))
             }
+        }
+        if let block = overlay.painted, block.at.col >= 0, block.at.col < cols, block.at.row >= 0, block.at.row < rows {
+            masks.append(GhosttyRectInstance(x: Int16(clamping: block.at.col * cellW), y: 0, w: UInt16(clamping: cellW), h: UInt16(clamping: cellH),
+                                             color: resolveEcho(block.color) ?? foreground, row: UInt16(clamping: block.at.row)))
         }
     }
 }

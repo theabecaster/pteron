@@ -544,10 +544,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var reobserve: (() -> Void)?
 
     // Predicted echo (Predict/TerminalHost+Predict.swift).
-    /// Whether an agent runs in the pane, and the program in front, as the server's metadata
-    /// says now. Read for each input call while predictions are on, never otherwise. Without it
-    /// no key is ever a guess.
-    var echoContext: (@MainActor () -> (agent: Bool, foreground: String?))?
+    /// The agent that runs in the pane, whether the keys go to it, and the program in front, as
+    /// the server's metadata says now. Read for each input call while predictions are on, never
+    /// otherwise. Without it no key is ever a guess.
+    var echoContext: (@MainActor () -> (agent: AgentKind?, inFront: Bool, foreground: String?))?
     /// The level the server's gate wants for this pane.
     var echoWanted = EchoLevel.off
     /// The watch on the server's gate; it ends itself once the host is gone.
@@ -3271,9 +3271,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         setNeedsLayout()
     }
 
-    func engineSend(_ bytes: [UInt8]) {
+    func engineSend(_ bytes: [UInt8]) { send(bytes, edit: false) }
+
+    func engineSendEdit(_ bytes: [UInt8]) { send(bytes, edit: true) }
+
+    private func send(_ bytes: [UInt8], edit: Bool) {
         let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
-        stream.send(bytes)
+        stream.send(bytes, edit: edit)
         EchoProbe.active?.cost(.mainSend, since: began)  // PERF
         keyBar.consumedModifiers()
         used()

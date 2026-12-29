@@ -11,6 +11,9 @@
 //   claude.timed  a Claude Code-style redraw loop: synchronized output (mode 2026) around
 //               full-screen repaints with box drawing and colours, a spinner line that changes
 //               60 times/s for 10 s, and the transcript scrolling twice a second
+//   predict-field-claude.json, predict-field-codex.json  words typed to either agent on a full screen, as
+//               an echo script (EchoScript in the app): every word is a message of its own, so each
+//               reads the field anew
 //
 // The `.timed` files carry one record per write with its delay, so a replay keeps the pace.
 import fs from 'node:fs';
@@ -176,7 +179,40 @@ const scenarios = {
     records.push([16667, `${CSI}?25h${at(rows, 1)}`]);
     return timed(records);
   },
+
+  'predict-field-claude.json': () => typed('claude'),
+  'predict-field-codex.json': () => typed('codex'),
 };
+
+// Words typed to an agent whose transcript fills the screen, on a link with a 150 ms round trip. After
+// each word comes a Return, the empty field, and time for everything to be answered: only an empty field
+// after its Return forgets the letters before it (terminal.md, Predicted echo).
+function typed(agent) {
+  const claude = agent === 'claude', rule = '─'.repeat(cols), row = claude ? rows - 2 : rows - 3;
+  const empty = at(row, 1) + `${CSI}K` + (claude ? `❯\u00a0${CSI}7m ${CSI}27m` : `› ${CSI}2mAsk Codex to do anything${CSI}22m`);
+  const update = (s) => `${CSI}?2026h${s}${CSI}?2026l`;
+  let first = `${ESC}c${CSI}?25${claude ? 'l' : 'h'}${CSI}?2026h`;
+  for (let y = 1; y < row - 1; y++) first += at(y, 1) + pad(`  ${y} the parser runs while the renderer holds a frame, and then`, cols - 1);
+  first += claude ? at(row - 1, 1) + rule + empty + at(row + 1, 1) + rule + at(row + 2, 1) + '  ⏵⏵ auto mode on' + at(row, 3)
+    : empty + at(row + 2, 1) + '  gpt-5.6 default · ~/work · hi' + at(row, 3);
+  const steps = [{ t: 0, mode: [false, false], fg: agent }, { t: 0, out: first + `${CSI}?2026l` }];
+  let t = 1, col = 3;
+  for (const word of 'read the notes then list what they leave open'.split(' ')) {
+    for (const letter of word + ' ') {
+      steps.push({ t, key: letter.charCodeAt(0) });
+      const echo = at(row, col) + (col === 3 ? `${CSI}K` : '') + letter + (claude ? `${CSI}7m ${CSI}27m` : '') + at(row, ++col);
+      // The next update may begin in the same message: then the screen between the two is judged inside the write.
+      steps.push({ t: t + 0.18, out: update(echo) + `${CSI}?2026h` }, { t: t + 0.2, out: at(row, col) + `${CSI}?2026l` });
+      t += 0.08;
+    }
+    steps.push({ t, boundary: true, newLine: true }, { t: t + 0.18, out: update(empty + at(row, 3)) });
+    t += 0.6;
+    col = 3;
+  }
+  steps.sort((a, b) => a.t - b.t);
+  for (const s of steps) if (s.out) s.out = Buffer.from(s.out, 'utf8').toString('hex');
+  return Buffer.from(JSON.stringify({ cols, rows, steps }));
+}
 
 for (const [name, make] of Object.entries(scenarios)) {
   if (only.length && !only.includes(name.split('.')[0])) continue;
