@@ -68,7 +68,7 @@ enum PushAction {
     /// The one server with this address. Nil when it fits none, or more than one.
     private static func server(_ address: String, among servers: [Server]) -> Server? {
         let route = PushRoute(server: address, sessionID: "")
-        let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
+        let from = servers.filter { route.matches(id: $0.id, serverURL: $0.url, hostName: $0.hostName) }
         return from.count == 1 ? from[0] : nil
     }
 

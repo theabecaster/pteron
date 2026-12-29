@@ -405,7 +405,7 @@ struct ChoiceNotificationTests {
         for (state, waits) in [("blocked", true), ("working", false), ("done", false)] {
             let w = try await GlanceActionsTests.World(record: ["id": "", "app": "codex", "state": state])
             defer { w.fake.stop() }
-            let short = OneShotHelper(w.server.id, address: w.address, deviceID: "a1b2c3d4")
+            let short = OneShotHelper(w.server.id, control: RexControl(address: w.address, client: ServerConnection.client(deviceID: "a1b2c3d4")))
             #expect(await short.connect())
             #expect(await short.stillWaits(ask) == waits, "\(state)")
             #expect(w.methods == ["session.attach", GlanceActionsTests.status])
@@ -427,7 +427,7 @@ struct ChoiceNotificationTests {
             let w = try await GlanceActionsTests.World()
             defer { w.fake.stop() }
             w.fake.reply(GlanceActionsTests.status, reply)
-            let short = OneShotHelper(w.server.id, address: w.address, deviceID: "a1b2c3d4")
+            let short = OneShotHelper(w.server.id, control: RexControl(address: w.address, client: ServerConnection.client(deviceID: "a1b2c3d4")))
             #expect(await short.connect())
             #expect(await short.stillWaits(ask) == waits, "\(reply)")
             short.close()

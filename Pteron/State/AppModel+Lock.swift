@@ -22,7 +22,7 @@ extension AppModel {
         actions.refuses = { [prefs] in prefs.requireFaceID }
         push.reconciler.textHidden = { [weak self] id in
             guard let self, let s = self.server(id) else { return }
-            Task { await self.tidy.clearWords(from: NotificationTidy.Server(url: s.config.url, hostName: s.hostName)) }
+            Task { await self.tidy.clearWords(from: NotificationTidy.Server(id: id.uuidString, url: s.config.url, hostName: s.hostName)) }
         }
         lock.start()
     }

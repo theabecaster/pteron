@@ -314,7 +314,7 @@ wire contract, and how to verify by hand.
 - A question's push names its wait (`record`, `fp`) and the app offers Enter and Interrupt on it
   ("Answering from a notification"). A Beacon before 0.6.0 names none and sends
   `AGENT_BLOCKED`, which has no actions.
-- A server's pushes share one stack (`thread-id` is the server's address), and a pane's notices
+- A server's pushes share one stack (`thread-id` is the server's address, or the app's name for it), and a pane's notices
   replace each other.
 - **Desk presence.** While the person sits at a Mac whose Rex app shows the agent's server,
   Beacon holds what they would see there anyway: a question waits until they leave or for 10
@@ -664,7 +664,8 @@ The app's side:
    `paused` false. The reply carries `helper_version`. Only the registration that completes an
    install from the app adds `setup_seal` (`SetupSeal`). Only a computer confirmed as the
    person's own gets `presence_key` ("Whose computer"); every other registration leaves it out,
-   and a helper that held a key lets it go.
+   and a helper that held a key lets it go. Only a computer added with SSH gets `known_as`
+   ("The name of a computer over SSH").
 6. It reports `push_presence {active}` on background and foreground, so the helper skips phones
    that show their own notifications. It says `true` only once the app is active on screen
    ("In front").
@@ -828,6 +829,24 @@ system's random source, as base64url without padding (43 characters, `PresenceKe
 
 `PteronTests/PresenceKeyTests.swift` covers all of this with stand-ins.
 
+### The name of a computer over SSH
+
+A push names the server it came from, by its Tailscale address. A computer added with SSH may have none, and
+the app's address for it names its sshd. So the app gives such a computer's Beacon a name for it:
+`pteron-computer:<ServerConfig.id>`, as `known_as` with each registration. That is a random id of the app's own. It says
+nothing of the computer or its owner, is known before anything is connected, and stays when the computer is renamed, moved in the
+list or given another address. Beacon 0.13.0 puts it into this phone's pushes.
+
+- `PushRoute.matches` compares such a name with the computer's id alone, and any other `server` by host as before. So a
+  tap, every button (Enter, Interrupt, Reply, Deny, Allow Once) and the clearing up find that one computer, also with the
+  app closed. A computer that was removed and added again has a new id: nothing answers for the old one.
+- An older Beacon ignores the argument and sends the Tailscale address, or the path of Rex's socket. A path fits no
+  computer. A **tap** then opens the one computer over SSH whose loaded sessions hold the push's `session_id`
+  (`AppModel.source`); with none or several nothing opens. A **button** never looks for its computer like that.
+- Computers on Tailscale get no name, and nothing changes for them.
+
+`PteronTests/SSHPushTests.swift` holds this.
+
 ### Clearing notifications that no longer hold
 
 A push about an agent stays in Notification Center after the agent was answered at the computer.
@@ -844,7 +863,8 @@ that say nothing true any more, with `removeDeliveredNotifications`. It shows an
   does not wait now; a pane that is gone counts as not waiting. The pane is the payload's
   `block_id`, whatever the notification's identifier is.
 - A notification from a server no longer in the app goes too, but only while every server of the
-  app is known: one that is not connected has not said its name yet, so the push may be its own.
+  app is known: one that is not connected has not said its name yet, so the push may be its own. One with the
+  app's own name for its computer goes at once: it can be from no other.
 - Anything that can't be told stays: no `server` or `block_id` in the payload, a server that is
   offline or still loading.
 
@@ -882,7 +902,7 @@ opens the pane; there is no `record` and no `fp`, so there is no Enter and no In
 `AppDelegate` sets the notification delegate in `didFinishLaunching`, so it also gets the tap that
 cold-launched the app; the route waits there until the app attaches its model.
 `PushRoute(userInfo:)` reads `server`, `session_id`, `window_id`, `block_id`. `AppModel.open(_:)`
-finds the server by host (as entered, or the Tailscale name it reports), waits up to 30 s for the
+finds the server by host (as entered, or the Tailscale name it reports) or by the app's name for it (above), waits up to 30 s for the
 session to load, focuses the pane and sets `openRequest`; `RootView` closes any sheet and shows that
 tab. With `ask` and no `opens` in the payload, the sheet for that request opens over the pane, after the lock
 ([agent-choices.md](agent-choices.md)). `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE`, `AGENT_REPLY_KEPT`, `AGENT_PICK` and

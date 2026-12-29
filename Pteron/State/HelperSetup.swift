@@ -293,12 +293,14 @@ enum PushRegistration {
     /// `setup` is where the server's install stands and `code` that install's setup code. The
     /// seal is added only for the helper that showed the install's proof. `presenceKey` is the
     /// phone's presence key, given only for a computer confirmed as the person's own; without
-    /// it the argument is left out, and a helper that held a key lets it go.
+    /// it the argument is left out, and a helper that held a key lets it go. `knownAs` is what the
+    /// pushes are to call the computer (`PushRoute.name`), where they can't call it by its address.
     static func arguments(gateway: String, secret: String, environment: String, deviceName: String, deviceID: String,
-                          setup: HelperAdmission.Setup = .none, code: String? = nil, presenceKey: PresenceKey? = nil) -> JSONObject {
+                          setup: HelperAdmission.Setup = .none, code: String? = nil, presenceKey: PresenceKey? = nil, knownAs: String? = nil) -> JSONObject {
         var args: JSONObject = ["gateway": gateway, "push_secret": secret, "environment": environment,
                                 "device_name": deviceName, "device_id": deviceID, "push_version": version]
         if let presenceKey { args["presence_key"] = presenceKey.wireValue }
+        if let knownAs { args["known_as"] = knownAs }
         if setup == .proven(sameKey: true), let code, let seal = SetupSeal.make(code: code, secret: secret, device: deviceID) {
             args["setup_seal"] = seal
         }

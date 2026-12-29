@@ -17,7 +17,7 @@ struct NotificationTidyTests {
         Delivered(identifier: id, category: category, threadID: thread ?? block ?? "", server: server ?? address, blockID: block)
     }
 
-    private func studio(waiting: Set<String>?) -> Server { Server(url: address, hostName: nil, waiting: waiting) }
+    private func studio(waiting: Set<String>?) -> Server { Server(id: "studio", url: address, hostName: nil, waiting: waiting) }
 
     // MARK: The rule
 
@@ -103,12 +103,12 @@ struct NotificationTidyTests {
     /// server of the app may still be its own.
     @Test func noServerCountsAsGoneWhileOneOfTheAppsIsNotKnown() {
         let delivered = [note("a", server: "https://other-name.example.ts.net")]
-        let unknown = Server(url: "https://den.example:8443", hostName: nil, waiting: nil)
+        let unknown = Server(id: "studio", url: "https://den.example:8443", hostName: nil, waiting: nil)
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: []), unknown]).isEmpty)
         // Once it is connected it has said its name, and the push is its own.
-        let named = Server(url: "https://den.example:8443", hostName: "other-name.example.ts.net.", waiting: ["block:a"])
+        let named = Server(id: "studio", url: "https://den.example:8443", hostName: "other-name.example.ts.net.", waiting: ["block:a"])
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: []), named]).isEmpty)
-        let answered = Server(url: "https://den.example:8443", hostName: "other-name.example.ts.net.", waiting: [])
+        let answered = Server(id: "studio", url: "https://den.example:8443", hostName: "other-name.example.ts.net.", waiting: [])
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: []), answered]) == ["a"])
     }
 
@@ -132,7 +132,7 @@ struct NotificationTidyTests {
     @Test func aServerIsFoundByItsAddressOrItsNameWithoutCase() {
         let delivered = [note("a", server: "https://Studio.Example.ts.net:8443/")]
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: [])]) == ["a"])
-        let byName = Server(url: "http://den.example:7777", hostName: "studio.example.ts.net", waiting: ["block:a"])
+        let byName = Server(id: "studio", url: "http://den.example:7777", hostName: "studio.example.ts.net", waiting: ["block:a"])
         #expect(NotificationTidy.stale(delivered, servers: [byName]).isEmpty)
     }
 
@@ -188,7 +188,7 @@ struct NotificationTidyTests {
         clock.passes = false
         let tidier = NotificationTidier(center: center.center, now: { clock.now }, sleep: { await clock.sleep($0) })
         let address = address
-        tidier.servers = { [Server(url: address, hostName: nil, waiting: waiting)] }
+        tidier.servers = { [Server(id: "studio", url: address, hostName: nil, waiting: waiting)] }
         return Rig(center: center, clock: clock, tidier: tidier)
     }
 
