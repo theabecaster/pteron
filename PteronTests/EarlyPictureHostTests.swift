@@ -171,8 +171,9 @@ final class EarlyPictureHostTests: XCTestCase {
 
     // MARK: Under the tab's saved text
 
-    /// `p` is the pane of a tab whose saved text shows over it.
-    private func underSavedText(_ p: Pane) throws -> (app: AppModel, server: ServerConnection, saved: SavedTab) {
+    /// `p` is the pane of a tab whose saved text shows over it. The window holds its `panes` weakly, so the
+    /// test keeps them to its end.
+    private func underSavedText(_ p: Pane) throws -> (app: AppModel, server: ServerConnection, saved: SavedTab, panes: WindowPanes) {
         let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "EarlyPictureHostTests-\(UUID().uuidString)")))
         let app = AppModel(prefs: prefs, connect: false)
         let s = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
@@ -193,12 +194,13 @@ final class EarlyPictureHostTests: XCTestCase {
                              panes: [.init(block: "bw1", rect: nil, text: "old", cols: 40, rows: 10)])
         app.front.saved = .init(tab: saved)
         XCTAssertTrue(p.host.underSaved)
-        return (app, s, saved)
+        return (app, s, saved, panes)
     }
 
     func testTheSavedTextGoesForThePictureAndDoesNotComeBack() async throws {
         for (old, dropped) in [(false, false), (false, true), (true, false), (true, true)] {
             let p = try await pane(old: old), t = try underSavedText(p), window = t.app.front
+            defer { withExtendedLifetime(t.panes) {} }
             p.host.inputStamp = { [stream = p.stream] in
                 var stamp = stream.inputStamp
                 stamp.connected = true
@@ -241,6 +243,7 @@ final class EarlyPictureHostTests: XCTestCase {
     func testTheSavedTextIsBackWhenTheComputerGoesAfterThePicture() async throws {
         for moved in [false, true] {
             let p = try await pane(), t = try underSavedText(p), window = t.app.front
+            defer { withExtendedLifetime(t.panes) {} }
             begin(p)
             let asked = await eventually { p.maker.asked.count == 1 }
             XCTAssertTrue(asked)
@@ -280,6 +283,7 @@ final class EarlyPictureHostTests: XCTestCase {
     func testTheSavedTextStaysWithoutAPictureItCanGoFor() async throws {
         // Gone again before anyone looked.
         let p = try await pane(), t = try underSavedText(p)
+        defer { withExtendedLifetime(t.panes) {} }
         begin(p)
         let asked = await eventually { p.maker.asked.count == 1 }
         XCTAssertTrue(asked)
