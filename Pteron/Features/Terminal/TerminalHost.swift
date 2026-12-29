@@ -3249,7 +3249,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// paste is asked about first (`PasteConfirmation`), with a preview and the line count.
     func paste(_ s: String) {
         guard !refusesUnderSaved() else { return }
-        guard term.pasteNeedsConfirmation(s) else { return term.pasteText(s) }
+        // Read once: the program may change it at any time.
+        let bracketed = term.bracketedPaste
+        guard GhosttyInputMirror.pasteNeedsConfirmation(s, bracketed: bracketed) else { return term.pasteText(s, bracketed: bracketed) }
         let stamp = stampNow()
         let answer: @MainActor (Bool) -> Void = { [weak self] yes in
             if yes { self?.write(confirmed: s, since: stamp) }
