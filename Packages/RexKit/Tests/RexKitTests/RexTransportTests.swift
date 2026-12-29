@@ -146,6 +146,7 @@ final class RexTransportTests: XCTestCase {
         for (comes, ends) in [(true, 60.0), (false, 10.0)] {
             let sockets = FakeControlSockets(), clock = FakeControlClock()
             clock.yields = 20
+            sockets.heard = 1   // the welcome came over the shared connection
             let control = RexControl(address: "ssh://someone@desk", client: client, clock: clock, transport: sockets, random: { 0.5 })
             let connecting = Task { @MainActor in try? await control.connect() }
             await pump()
