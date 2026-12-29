@@ -377,6 +377,7 @@ final class StreamHandshakeTests: XCTestCase {
     /// On real sockets: the server takes the connection and never answers the HELLO.
     func testATunnelConnectionWithNoWelcomeEndsAtItsDeadline() async throws {
         let server = try FakeRexServer()
+        server.answersData = false
         let address = try await server.start()
         defer { server.stop() }
         let base = try XCTUnwrap(RexControl.webSocketBase(for: address))

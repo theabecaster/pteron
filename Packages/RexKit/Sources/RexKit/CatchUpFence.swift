@@ -325,7 +325,8 @@ final class CatchUpFence {
     /// does what is typed behind this fence from here on. Whoever lost it tells the user.
     func dropHeld() {
         losses += 1
-        guard isUp else { return }
+        // Down, it holds something only while it comes down (`lower`).
+        guard isUp else { return discardHeld() }
         dropped = true
         discardHeld()
     }
@@ -460,13 +461,15 @@ final class CatchUpFence {
                 onDropped?(changedSince ? .changed : .waiting)
             }
         }
-        held.removeAll()
+        if !send { held.removeAll() }
         epoch += 1
         isUp = false
-        let lost = losses
+        let lost = losses, mine = epoch
         onChange?(false)
-        // What went first as the fence came down may have ended in part: these were typed behind it.
-        if send, !keys.isEmpty { if losses == lost { onFlush?(keys) } else { onDiscarded?() } }
+        // What went first as the fence came down may have ended in part. These were typed behind it, and
+        // are gone by now (`dropHeld`), unless another fence went up in between.
+        if epoch == mine { held.removeAll() }
+        if send, !keys.isEmpty { if losses == lost { onFlush?(keys) } else if epoch != mine { onDiscarded?() } }
         let waiting = waiters
         waiters.removeAll()
         for body in waiting { body() }

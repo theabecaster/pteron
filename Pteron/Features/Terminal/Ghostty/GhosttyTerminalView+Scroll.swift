@@ -38,9 +38,10 @@ extension GhosttyTerminalView {
 
     /// Scrolls the scrollback a page. On an alternate screen there is none, so the program gets
     /// Page Up or Page Down instead. The screen and the key's bytes come from
-    /// the input mirror, so a key press never waits for the terminal lock.
-    func scrollPage(up: Bool) {
-        if core.input.modes.alternateScreen {
+    /// the input mirror, so a key press never waits for the terminal lock. `alternate`: what the
+    /// caller read there and decided by.
+    func scrollPage(up: Bool, onAlternateScreen alternate: Bool? = nil) {
+        if alternate ?? core.input.modes.alternateScreen {
             scroller.sendKeys(core.input.encode(GhosttyInputKey(up ? GHOSTTY_KEY_PAGE_UP : GHOSTTY_KEY_PAGE_DOWN)))
         } else {
             scroller.jump(.pages(up ? -1 : 1))

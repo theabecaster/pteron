@@ -285,7 +285,8 @@ from a program state the user has not seen.
   is told it never left.
 - **Said again when it comes down**: the focus report. A program that asked for focus reports
   (mode 1004) is told where its pane is, ahead of any held keys (`GhosttyTerminalView.sayFocus`):
-  a report made before may never have arrived.
+  a report made before may never have arrived. One still queued goes as the fence comes down, before
+  that: another program may be in front by now.
 - **A program's focus is the front pane's** (`PaneFront`, `ProgramFocus`), not the keyboard's:
   the tab's active pane, on screen, in the app in front, with no agent board, sheet, full-screen
   cover, alert, menu or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
@@ -483,11 +484,15 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
   modes it has then.
 - No mouse, wheel or tap report leaves (`engineSendReport`). A drag or flick that was scrolling the
   program ends as the text comes, and doesn't go on when it goes.
-- A paste, Insert Path and files are refused with a notice; files keep Try Again. A send of
+- A paste, Insert Path and files are refused with a notice; files keep Try Again. So is what an action's
+  late answer would type. A send of
   files is asked as its upload starts, after every wait and question, and once more before the computer
   is told that the last file is whole (`FileSender.isBehind`): only that makes it type. The same is
   asked of an early picture, but not of the catch-up fence: a large upload can raise that itself on a slow
-  link. Try Again is a new send, which waits for the pane as the first did.
+  link. Try Again is a new send, which waits for the pane as the first did, for a folder too: up to 10 s,
+  then, or when the pane parks, it is said not to be sent, with Try Again. A new send into a parked
+  pane is refused the same way. A folder
+  that lands meanwhile, or behind the fence, is said to be sent, with Copy Path: nothing is typed or asked.
 - A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
   grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
   for nothing. The hold ends with a new width or font, or 0.4 s after the text went.
@@ -792,9 +797,11 @@ call's response before you send the second").
   arrived, what was queued behind it is dropped too: a Return there would run the half line. So it
   is when nothing of the message arrived: the Return would run what stood there before it. The loss
   is counted (`InputStamp.losses`, `InputActivity.typed`), so a message being saved and an answer
-  from the watch or a notification see it.
+  from the watch or a notification see it. `dropQueue` does both for every way the queue is
+  emptied, before anyone is told; a focus report alone is no input. A message that had begun to leave says
+  so last, so its warning stays on screen.
 - **`stop()` and `park()` drop the queue**: a closed or left pane must not get old keys when
-  opened again. `restart()` leaves it to the fence, whose new snapshot drops it.
+  opened again. So does a tab's move, with the fence's notice, as the pane stays on screen. `restart()` leaves it to the fence, whose new snapshot drops it.
 - **UTF-8 only.** `data` is a JSON string, so invalid UTF-8 can't be typed. `send` drops such a
   call whole and returns false rather than type U+FFFD. In practice that is a legacy X10 mouse
   report beyond column 95 (the column is one raw byte ≥ 128). The mouse encoder uses the format
@@ -1119,9 +1126,10 @@ and paths stay as typed. Only a tap on ✎ opens it.
   again. So a Send without a connection is refused at once: the text stays in the field. A paste
   that was asked about (Paste, Insert Path) is a message without a Return, under the same stamp,
   and a path goes only while the program still takes it in the form it was made in. It is kept nowhere,
-  so a notice always says that it didn't go. While a message is being saved the watch,
-  notifications and an action's late answer type nothing in its pane (`InputActivity.expect`,
-  `performQueued`). A message that is saved while an earlier one arrives in part doesn't go either, and
+  so a notice always says that it didn't go. While a message is being saved nothing else is typed in
+  its pane: `InputActivity.expects` is the one question, asked by the watch and notifications, an
+  action's late answer and the palette (`TerminalHost.perform`), a paste, a click or a wheel turn, a port's
+  Restart, a folder's paths, and an upload before the computer is told that its last file is whole. A message that is saved while an earlier one arrives in part doesn't go either, and
   the notice about the earlier one stays. A program that
   shows another prompt while its question is up isn't noticed: the alert takes the keyboard, which
   changes the pane's size, so the screens can't be compared.

@@ -271,6 +271,58 @@ final class PaneFilesTests: XCTestCase {
         files.cancel()
     }
 
+    /// A parked pane has no fence, so its turn would come at once: a new send, or a Try Again, is refused
+    /// there and keeps its copy.
+    func testANewSendIntoAParkedPaneIsRefused() async throws {
+        let (rig, files, wake) = try await waitingPane()
+        defer { rig.stop(); wake(); Notice.shared.dismiss() }
+        var turns = 0
+        files.whenCurrent = { _ in turns += 1 }
+        files.isParked = { true }
+        for folder in [false, true] {
+            let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz")
+            if folder {
+                files.sendTree([Outgoing(url: copy.url, name: "zz", isFolder: true, owned: true, scoped: false)])
+            } else {
+                files.sendAsFiles([copy])
+            }
+            for _ in 0..<2 {
+                XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["zz"]))
+                XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+                XCTAssertTrue(FileManager.default.fileExists(atPath: copy.url.path))
+                Notice.shared.runAction()
+            }
+            XCTAssertEqual(turns, 0)
+            Notice.shared.dismiss()
+        }
+    }
+
+    /// A folder waits as a file does, also after its Try Again: a pane that leaves, or stays behind, says
+    /// so, and its copy is there as long as a button holds it.
+    func testAFolderThatWaitsForThePaneIsNotLost() async throws {
+        let (rig, files, wake) = try await waitingPane()
+        defer { rig.stop(); wake(); Notice.shared.dismiss() }
+        let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz")
+        func there() -> Bool { FileManager.default.fileExists(atPath: copy.url.path) }
+        let said = PaneFiles.notSentText(["zz"])
+        files.sendTree([Outgoing(url: copy.url, name: "zz", isFolder: true, owned: true, scoped: false)])
+        XCTAssertNil(Notice.shared.message, "it waits")
+        files.close()
+        XCTAssertEqual(Notice.shared.message, said)
+        Notice.shared.runAction()
+        XCTAssertNotEqual(Notice.shared.message, said, "it waits again")
+        XCTAssertTrue(there())
+        await Task.yield()
+        wake()
+        let late = await eventually { Notice.shared.message == said }
+        XCTAssertTrue(late)
+        XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+        XCTAssertTrue(there())
+        Notice.shared.dismiss()
+        let gone = await eventually { !there() }
+        XCTAssertTrue(gone)
+    }
+
     /// An upload fills a slow link, and the pane's late pong raises its fence: the upload goes on to its end.
     func testAnUploadFinishesBehindTheFence() async throws {
         let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
@@ -290,6 +342,52 @@ final class PaneFilesTests: XCTestCase {
         let sent = await eventually { Notice.shared.message == done }
         XCTAssertTrue(sent, Notice.shared.message ?? "nothing said")
         XCTAssertTrue(stream.isFenced, "it was up all the while")
+    }
+
+    /// Send is tapped in Compose while an ordinary upload finishes: the computer would type its path before
+    /// the message. It isn't told that the file is whole, and Try Again sends the file once the message went.
+    func testAnUploadThatEndsBeforeAMessageIsNotTyped() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        rig.fake.reply(Self.upload, ["ticket": Data(repeating: 7, count: 16).base64EncodedString()])
+        rig.fake.delay(Self.upload, seconds: 0.2)
+        Notice.shared.dismiss()
+        files.send([try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")])
+        let began = await eventually { rig.fake.count(Self.upload) == 1 }
+        XCTAssertTrue(began)
+        let message = rig.server.control.inputActivity.expect(in: "block:1a")
+        let said = await eventually { Notice.shared.message == PaneFiles.notSentText(["zz.txt"], messageFirst: true) }
+        XCTAssertTrue(said, Notice.shared.message ?? "nothing said")
+        message.end()
+        XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+        Notice.shared.runAction()
+        let done = SendTarget.done(["zz.txt"], to: files.target)
+        let sent = await eventually { Notice.shared.message == done }
+        XCTAssertTrue(sent, Notice.shared.message ?? "nothing said")
+    }
+
+    /// A folder lands while something lies over the pane, or the pane isn't current: nothing is asked or
+    /// typed there, and the notice says the truth, with the path to copy.
+    func testAFoldersPathsAreOfferedToCopyWhileThePaneIsBehind() {
+        for program in ["zsh", "htop"] {
+            let (files, _, written) = offlinePane(foreground: program)
+            defer { Notice.shared.dismiss() }
+            var asked = 0
+            files.confirmInsert = { _, _, _ in asked += 1 }
+            let ways: [() -> Void] = [
+                { files.isBehind = { true } },
+                { files.isBehind = { false }; files.moment = { (false, { nil }) } },
+            ]
+            for way in ways {
+                way()
+                Notice.shared.dismiss()
+                files.insertSent(["/tmp/a"], done: "Sent a")
+                XCTAssertEqual(Notice.shared.message, "Sent a.")
+                XCTAssertEqual(Notice.shared.actionTitle, "Copy Path")
+                XCTAssertEqual(asked, 0)
+                XCTAssertEqual(written(), [])
+            }
+        }
     }
 
     /// The copies a Try Again would send are its own: gone with a notice nobody tapped, and still there

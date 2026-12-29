@@ -268,6 +268,59 @@ final class StreamInputTests: XCTestCase {
         XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
     }
 
+    /// The pane leaves the screen with a message half sent. Whoever read it before (the watch) sees that
+    /// its line is another by now, though the stream is gone; before anyone is told how it ended.
+    func testInputDroppedAsAPaneLeavesCountsAsTyped() async {
+        let ways: [(TerminalStream) -> Void] = [{ $0.park() }, { $0.stop() }, { $0.moved(to: "session:other") }]
+        for leave in ways {
+            let link = FakeLink()
+            let (s, _) = stream(link)
+            let activity = s.control.inputActivity
+            var ends: [TerminalStream.Delivery] = [], atEnd: [Int] = []
+            link.held = [Self.write]
+            s.send(Array("message".utf8), thenAlone: [0x0d], ended: {
+                ends.append($0)
+                atEnd.append(activity.typed(in: s.blockID))
+            })
+            _ = await eventually { link.waitingCount == 1 }
+            let typed = activity.typed(in: s.blockID)
+            leave(s)
+            XCTAssertGreaterThan(activity.typed(in: s.blockID), typed)
+            link.held = []
+            link.release()
+            let told = await eventually { ends == [.partial] }
+            XCTAssertTrue(told, "\(ends)")
+            XCTAssertGreaterThan(atEnd.first ?? 0, typed)
+            XCTAssertEqual(link.written, ["message"])
+        }
+    }
+
+    /// A focus report that a leaving pane drops is no input lost, and neither is typing that arrived.
+    func testAPaneThatLeavesWithNothingTypedOnItsWayCountsNothing() async {
+        for report in ["\u{1b}[I", "\u{1b}[O"] {
+            for behind in [true, false] {
+                let link = FakeLink()
+                let (s, _) = stream(link)
+                s.send(text: "ls")
+                let arrived = await eventually { !s.hasPendingInput }
+                XCTAssertTrue(arrived)
+                link.held = [Self.write]
+                if behind {
+                    s.send(report: Array("\u{1b}[I".utf8), left: {})
+                    _ = await eventually { link.waitingCount == 1 }
+                }
+                if report.hasSuffix("I") { s.send(report: Array(report.utf8), left: {}) } else { s.send(report: Array(report.utf8)) }
+                _ = await eventually { link.waitingCount == 1 }
+                let typed = s.control.inputActivity.typed(in: s.blockID), stamp = s.inputStamp
+                s.park()
+                XCTAssertEqual(s.control.inputActivity.typed(in: s.blockID), typed)
+                XCTAssertFalse(s.inputStamp.lostInput(since: stamp))
+                link.held = []
+                link.release()
+            }
+        }
+    }
+
     /// A paste that was asked about is a message without a Return: asked for as it leaves, and told.
     func testAMessageWithoutAReturnIsOneWrite() async {
         let link = FakeLink()

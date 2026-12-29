@@ -740,6 +740,12 @@ public final class TerminalStream {
     private func wireFence() {
         fence.onChange = { [weak self] up in
             guard let self else { return }
+            // A focus report made before it may be for another program by now: the sink says anew where
+            // the pane is, to one that asks.
+            if !up, self.inputQueue.contains(where: Self.isFocusReport) {
+                self.inputQueue.removeAll(where: Self.isFocusReport)
+                self.echoCleared(.dropped)
+            }
             self.sink?.streamFence(up, screen: self.hasScreen)
             // What waited in the queue behind the fence goes now.
             if !up { self.pump() }
@@ -748,9 +754,9 @@ public final class TerminalStream {
             guard let self, !self.inputQueue.isEmpty else { return false }
             // The fence's notice says that nothing was sent. A message that had begun to leave
             // says itself what became of it (`Message`).
-            let begun = self.queueHoldsBegunMessage
-            self.dropBehind(.dropped)
-            return !begun
+            let tells = self.queueHoldsInput && !self.queueHoldsBegunMessage
+            self.dropQueue(ended: true, echo: .dropped)
+            return tells
         }
         // Held keys go out through the same queue as any typed key.
         fence.onFlush = { [weak self] bytes in self?.enqueueHeld(bytes) }
@@ -769,7 +775,7 @@ public final class TerminalStream {
             sink.streamWhenParsed(done)
         }
         fence.sameScreen = { [weak self] in self?.sink?.streamShowsScreenItHeld() ?? false }
-        fence.inputWaits = { [weak self] in self?.inputQueue.isEmpty == false }
+        fence.inputWaits = { [weak self] in self?.queueHoldsInput == true }
     }
 
     /// The host asked the server for a new size for this pane (true), or that ended: the pane
@@ -960,6 +966,12 @@ public final class TerminalStream {
         guard session != sessionID else { return }
         sessionID = session
         token = nil
+        // The fence goes up first, so what is typed from here on doesn't go without what is lost. Its
+        // notice is for what never left; a message that had begun to leave says itself what became of it.
+        if !stopped, inFlight && textIsOut || queueHoldsInput {
+            fence.raise(exact: hasScreen)
+            if queueHoldsInput || fence.heldCount > 0, !queueHoldsBegunMessage { fence.noteDropped() }
+        }
         dropInput()
         guard !stopped else { return }
         restart()
@@ -2204,6 +2216,14 @@ public final class TerminalStream {
         var message: Message? {
             if case .text(_, _, let message) = self { message } else { nil }
         }
+
+        /// Dropped with the queue, nobody is told what became of it: keys, and a key's action.
+        var endsUntold: Bool {
+            switch self {
+            case .text(_, _, let message): message == nil
+            case .work(let work, _): work.once == nil
+            }
+        }
     }
     /// One thing to send, however many writes it takes, and who hears what became of it.
     @MainActor
@@ -2321,8 +2341,7 @@ public final class TerminalStream {
             _ = noteInput(EchoInputClassifier.boundary(bytes))
             return true
         }
-        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes),
-                            typing: !(report && Self.isFocusReport(bytes)))
+        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes))
         append(text, through: seq)
         return true
     }
@@ -2378,6 +2397,9 @@ public final class TerminalStream {
         message.ends(.unsent)
     }
 
+    /// Whether something waits in the queue that isn't a focus report alone.
+    private var queueHoldsInput: Bool { inputQueue.contains { !Self.isFocusReport($0) } }
+
     /// Whether a message in the queue has a piece that arrived or is out.
     private var queueHoldsBegunMessage: Bool {
         inputQueue.contains { item in
@@ -2395,13 +2417,21 @@ public final class TerminalStream {
     @discardableResult
     public func send(report bytes: [UInt8]) -> Bool {
         guard !fence.isUp else { return false }
-        return send(bytes, report: true)
+        // Losing one loses nothing typed, so it never goes as text.
+        return Self.isFocusReport(bytes) ? send(report: bytes, left: {}) : send(bytes, report: true)
     }
 
     /// The pane came to the front or left it: the one report that nobody's hand made. It changes
     /// nothing in what a program is being told, unlike a click or a wheel turn.
-    private static func isFocusReport(_ bytes: [UInt8]) -> Bool {
+    public static func isFocusReport(_ bytes: [UInt8]) -> Bool {
         bytes == [0x1b, 0x5b, 0x49] || bytes == [0x1b, 0x5b, 0x4f]
+    }
+
+    private static func isFocusReport(_ item: InputItem) -> Bool {
+        switch item {
+        case .text: false
+        case .work(let work, _): work.focusReport
+        }
     }
 
     /// What the fence held and lets through: checked as UTF-8 when it was typed. With a message
@@ -2587,7 +2617,10 @@ public final class TerminalStream {
             let delivery = Delivery(failure: failure)
             // Nobody knows whether it ran: what was typed behind it goes, as for a key.
             if delivery == .unknown, current, epoch == inputEpoch {
-                if work.focusReport { dropQueue(ended: true, echo: .unknown) } else { dropBehind(.unknown) }
+                // The report's loss is no news, but keys that go with it are. A message, and input that
+                // goes once, say so themselves, after this.
+                if work.focusReport, inputQueue.contains(where: \.endsUntold) { onActionFailed?(.inputLost) }
+                dropQueue(ended: true, echo: .unknown, lost: !work.focusReport)
             } else if failure != nil, epoch == inputEpoch {
                 echoCleared(delivery == .unknown ? .unknown : .refused, through: seq(item))
             }
@@ -2704,9 +2737,10 @@ public final class TerminalStream {
 
     private func dropInput() {
         inputEpoch += 1
-        dropQueue(echo: .stopped)
         // Nobody will hear how the write that is out ends.
-        if inFlight, textIsOut { onInputDropped?() }
+        let outIsLost = inFlight && textIsOut
+        dropQueue(echo: .stopped, lost: outIsLost)
+        if outIsLost { onInputDropped?() }
     }
 
     /// What was typed behind input that is lost, or arrived in part, never goes without it: the
@@ -2714,23 +2748,32 @@ public final class TerminalStream {
     ///
     /// Every way a message is given up on ends here while the stream goes on, whole or in part.
     private func dropBehind(_ reason: EchoClearReason) {
-        // Whoever read the pane before this and would type there now sees that it changed.
-        control.inputActivity.noteTyped(in: blockID)
-        dropQueue(ended: true, echo: reason)
-        fence.dropHeld()
+        dropQueue(ended: true, echo: reason, lost: true)
     }
 
-    /// Empties the queue. Input that goes once or not at all is told that it never left. Every
-    /// guess goes with it (`echo` says why).
-    private func dropQueue(ended: Bool = false, echo reason: EchoClearReason = .dropped) {
+    /// Empties the queue: the one place that does. Input that goes once or not at all is told that
+    /// it never left. Every guess goes with it (`echo` says why).
+    ///
+    /// Input dropped here counts as lost, whoever drops it, and what the fence holds behind it goes
+    /// too. So does input that is lost already (`lost`). A focus report alone is no input.
+    private func dropQueue(ended: Bool = false, echo reason: EchoClearReason, lost: Bool = false) {
         let dropped = inputQueue
         inputQueue.removeAll()
+        // Before anyone is told: whoever read the pane before this and would type there now sees
+        // that it changed.
+        if lost || dropped.contains(where: { !Self.isFocusReport($0) }) {
+            control.inputActivity.noteTyped(in: blockID)
+            fence.dropHeld()
+        }
         echoCleared(reason)
+        if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
+        // A message that had begun to leave says so last: its warning stays on screen.
+        var begun: Message?
         for item in dropped {
             switch item {
             case .text(_, _, let message?):
                 // With a piece of it out, that piece's answer says what became of the message.
-                if isOut(message) { message.cut = true } else { message.ends(.unsent) }
+                if isOut(message) { message.cut = true } else if message.arrived { begun = message } else { message.ends(.unsent) }
             case .text: break
             case .work(let work, _):
                 work.once?(.unsent)
@@ -2738,7 +2781,7 @@ public final class TerminalStream {
                 if ended, work.once == nil { work.ended?(false) }
             }
         }
-        if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
+        begun?.ends(.unsent)
     }
 
     /// How input that goes once or not at all (`sendOnce`), or a message (`send(_:thenAlone:)`), ended.
@@ -2802,7 +2845,9 @@ public final class TerminalStream {
     @discardableResult
     public func send(report bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
         guard !stopped, !fence.isUp, !bytes.isEmpty, let text = String(bytes: bytes, encoding: .utf8) else { return false }
-        var work = Work(action: nil) { [link, write = writeRequest(text)] in
+        var work = Work(action: nil) { [link, fence, raises = fence.raises, write = writeRequest(text)] in
+            // The fence rose between its turn and here: dropped as behind it.
+            guard fence.raises == raises else { throw Outdated() }
             left()
             _ = try await link.call(write.method, write.payload)
         }

@@ -114,10 +114,12 @@ enum AppAction {
     /// A key bound to a Lua function: send the key itself with `client.key`.
     case forwardKey
 
-    /// Writes input for the pane's program by itself.
-    var types: Bool {
+    /// Writes input for the pane's program, or runs something on the server that may. On the alternate
+    /// screen a page is a key for the program (`GhosttyTerminalView.scrollPage`).
+    func types(onAlternateScreen alternate: Bool) -> Bool {
         switch self {
-        case .sendKey, .paste, .forwardKey: true
+        case .sendKey, .paste, .forwardKey, .server: true
+        case .pageUp, .pageDown: alternate
         default: false
         }
     }

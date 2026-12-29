@@ -27,8 +27,8 @@ struct ComposeTests {
         var slots: ComposeSlots?
     }
 
-    private func makeHost(_ setup: String = "") -> (TerminalHost, Writes, Spy) {
-        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+    private func makeHost(_ setup: String = "", control: RexControl? = nil) -> (TerminalHost, Writes, Spy) {
+        let control = control ?? RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
         if !setup.isEmpty {
@@ -325,6 +325,68 @@ struct ComposeTests {
         #expect(spy.sent.count == 1)
     }
 
+    /// What doesn't come through the keyboard doesn't overtake it either: a late page action, which is a
+    /// key on the alternate screen, a paste, a pick from the palette, a click. Scrolling the pane's own
+    /// history is nothing typed, and the focus is still told.
+    @Test(arguments: [true, false]) func nothingElseOvertakesAMessageThatIsBeingSaved(alternate: Bool) async {
+        let (host, _, spy, disk) = keptHost()
+        defer { Notice.shared.dismiss() }
+        if alternate {
+            host.term.feed(text: "\u{1b}[?1049h")
+            host.term.core.sync()
+        }
+        type(host, "message")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        for page in ["client.scroll.page_up", "client.scroll.page_down"] {
+            #expect(AppAction.resolve(page, nil) != nil)
+            Notice.shared.dismiss()
+            #expect(host.performQueued([["action": page]]) == 0)
+            #expect(Notice.shared.message == (alternate ? Messages.actionBeforeMessage : nil), "\(page)")
+        }
+        // The program went to the alternate screen right after the page action was let through.
+        host.term.scrollPage(up: true, onAlternateScreen: false)
+        host.paste("x")
+        #expect(Notice.shared.message == Messages.messageGoesFirst)
+        host.insertPath("/tmp/a ")
+        host.performFromPalette(.paste)
+        var ran: [Bool] = []
+        host.runFromPalette("dev_layout", args: nil, title: "Dev Layout", run: ServerRun(left: {}, ended: { ran.append($0) })) { _ in }
+        #expect(ran == [false] && Notice.shared.message == Messages.actionBeforeMessage)
+        #expect(!host.engineSendReport(b("\u{1b}[<0;1;1M")))
+        var clicked: [Bool] = []
+        host.engineSendClick(b("\u{1b}[<0;1;1M"), hold: { 0 }, still: { true }, delivered: { clicked.append($0) })
+        #expect(clicked == [false])
+        #expect(spy.sent.isEmpty && !host.stream.hasPendingInput)
+        #expect(host.engineSendReport(b("\u{1b}[O")))
+        disk.end()
+        #expect(await eventually { !host.term.saving })
+        host.term.scrollPage(up: true)
+        #expect(spy.sent.count == (alternate ? 1 : 0))
+        #expect(host.engineSendReport(b("\u{1b}[<0;1;1M")), "as ever once the message went")
+    }
+
+    /// An action's answer comes late, under the tab's saved text: what it types would reach a program
+    /// nobody sees. A page that scrolls the pane's own history is nothing typed.
+    @Test(arguments: [true, false]) func aLateActionTypesNothingUnderTheSavedText(alternate: Bool) {
+        let (host, _, spy, _) = keptHost()
+        defer { Notice.shared.dismiss() }
+        if alternate {
+            host.term.feed(text: "\u{1b}[?1049h")
+            host.term.core.sync()
+        }
+        host.setUnderSaved(true)
+        let key: [JSONObject] = [["action": "pane.send_key", "args": ["key": "enter"] as JSONObject]]
+        host.performQueued(key)
+        #expect(spy.sent.isEmpty && Notice.shared.message == Messages.stillReconnecting)
+        Notice.shared.dismiss()
+        host.performQueued([["action": "client.scroll.page_up"]])
+        #expect(spy.sent.isEmpty && Notice.shared.message == (alternate ? Messages.stillReconnecting : nil))
+        host.setUnderSaved(false)
+        host.performQueued(key)
+        #expect(spy.sent.count == 1)
+    }
+
     /// A folder's upload ends while a message is being saved: its paths would be part of the command.
     @Test func aFoldersPathsAreNotTypedBeforeAMessageThatIsBeingSaved() async throws {
         let (host, writes, model) = try fileHost(program: "zsh")
@@ -346,6 +408,9 @@ struct ComposeTests {
         #expect(await eventually { writes.all.count == 1 })
         files.insertSent(["/tmp/a"], done: "Sent a")
         #expect(spy.sent == [b("/tmp/a ")], "typed as ever once the message went")
+        #expect(!files.isParked())
+        host.stream.park()
+        #expect(files.isParked(), "a new send is refused there")
     }
 
     /// What can happen to a pane between the tap and the write.
@@ -600,11 +665,11 @@ struct ComposeTests {
 
     /// A host with the files of a pane whose program is `program`; its uploads land at once.
     private func fileHost(program: String) throws -> (TerminalHost, Writes, AppModel) {
-        let (host, writes, _) = makeHost(program == "claude" ? Self.bracketed : "")
         let prefs = Prefs(defaults: UserDefaults(suiteName: "ComposeTests-\(UUID().uuidString)")!)
         let model = AppModel(prefs: prefs, connect: false)
         let server = ServerConnection(config: ServerConfig(name: "studio", url: "http://127.0.0.1:1"), prefs: prefs,
                                       notifier: model.notifier, deviceID: "a1b2c3d4")
+        let (host, writes, _) = makeHost(program == "claude" ? Self.bracketed : "", control: server.control)
         var meta = BlockMeta()
         meta.foreground = program
         server.meta["b"] = meta

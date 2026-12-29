@@ -23,6 +23,8 @@ final class FileSender {
     /// Sends the files of a Try Again as a new send of the pane's, which waits for its screen. Nil:
     /// they go at once.
     var sendAgain: (([StagedFile]) -> Void)?
+    /// The same for what goes as one archive.
+    var sendTreeAgain: (([Outgoing]) -> Void)?
     private let notice: Notice
     private var uploader: FileUploader?
     /// The tree send under way (its block may still be being made).
@@ -184,10 +186,11 @@ final class FileSender {
                 self.endBackground()
             }
             do {
+                // Nothing is typed yet: a message that is being saved now is gone by then.
                 turned.why = owner?.starts() ?? self.refusal(owner)
                 guard turned.why == nil else { throw FileUploader.Failure.cancelled }
                 try await up.send(items, retries: owner == nil ? FileUploader.retryLimit : 0, mayFinish: {
-                    turned.why = self.refusal(owner)
+                    turned.why = self.control.inputActivity.expects(in: self.blockID) ? Messages.messageGoesFirst : self.refusal(owner)
                     return turned.why == nil
                 }, progress: { sent, total in
                     self.progress(names, to: to, sent: sent, total: total, cancel: cancel)
@@ -201,7 +204,7 @@ final class FileSender {
                 self.notice.show(SendTarget.done(names, to: to), style: .neutral)
                 UIAccessibility.announce(SendTarget.done(names, to: to))
             } catch FileUploader.Failure.cancelled where owner == nil && turned.why != nil {
-                self.notSent(files, over: view)
+                self.notSent(files, over: view, messageFirst: turned.why == Messages.messageGoesFirst)
             } catch let f as FileUploader.Failure {
                 self.failed(f, files: files, to: to, over: view, for: owner, turnedDown: turned.why != nil)
                 if f == .cancelled, let why = turned.why { self.notice.show(why, style: .neutral) }
@@ -216,9 +219,9 @@ final class FileSender {
         isBehind() ? Messages.stillReconnecting : owner?.refusal()
     }
 
-    /// Something lies over the pane's own screen: the files stay for Try Again.
-    private func notSent(_ files: [StagedFile], over view: UIView?) {
-        notice.show(PaneFiles.notSentText(files.map(\.name)), style: .neutral, action: tryAgain(files, over: view))
+    /// Something lies over the pane's own screen, or a message goes first: the files stay for Try Again.
+    private func notSent(_ files: [StagedFile], over view: UIView?, messageFirst: Bool) {
+        notice.show(PaneFiles.notSentText(files.map(\.name), messageFirst: messageFirst), style: .neutral, action: tryAgain(files, over: view))
     }
 
     private func tryAgain(_ files: [StagedFile], over view: UIView?) -> Notice.Action {
@@ -313,7 +316,7 @@ final class FileSender {
                     self.notice.show("Didn't send \(what).", style: .neutral)
                 case .unreadable(let name)?:
                     // The notice holds this for a few seconds only.
-                    let retry = Notice.Action.tryAgain(items) { self.sendTree($0, over: view, onSent: onSent) }
+                    let retry = Self.tryAgain(items, by: self, over: view, onSent: onSent)
                     self.notice.show("Couldn't read \(name) on this \(DeviceWord.current).", action: retry)
                 default:
                     Outgoing.release(items)
@@ -431,7 +434,8 @@ final class FileSender {
     private static func tryAgain(_ items: [Outgoing], by sender: FileSender?, over view: UIView?,
                                  onSent: @escaping @MainActor ([String], String) -> Void) -> Notice.Action {
         .tryAgain(items) { [weak sender, weak view] items in
-            if let sender { sender.sendTree(items, over: view, onSent: onSent) } else { Outgoing.release(items) }
+            guard let sender else { return Outgoing.release(items) }
+            if let again = sender.sendTreeAgain { again(items) } else { sender.sendTree(items, over: view, onSent: onSent) }
         }
     }
 
