@@ -408,6 +408,16 @@ impl Relay {
         }
     }
 
+    /// The Rex server of this computer that a push names. The phone finds the computer by it, also one that it
+    /// reaches over SSH, so only a Tailscale address will do: without one a server goes by its socket,
+    /// which says nothing to a phone.
+    pub(super) fn root_server(&self) -> Option<String> {
+        self.servers.iter().filter(|s| s.is_here() && s.conn.is_connected()).find_map(|s| {
+            let st = s.st.lock().unwrap();
+            (st.ready && st.name.starts_with("https://")).then(|| st.name.clone())
+        })
+    }
+
     /// Whether a push of a root command may go to this phone, as it is registered now.
     pub(super) fn takes_root(&self, d: &Device) -> bool {
         !d.paused && d.push_version >= ROOTS && self.root.knows(&Phone::of(d))
@@ -422,13 +432,8 @@ impl Relay {
             info!("no push of a root command: no phone can be asked");
             return false;
         }
-        // The phone finds the computer by its server, and comes through that.
-        let server = self.servers.iter().filter(|s| s.is_here() && s.conn.is_connected()).find_map(|s| {
-            let st = s.st.lock().unwrap();
-            (st.ready && !st.name.is_empty()).then(|| st.name.clone())
-        });
-        let Some(server) = server else {
-            info!("no push of a root command: Rex is not connected");
+        let Some(server) = self.root_server() else {
+            info!("no push of a root command: Rex is not connected, or has no Tailscale address");
             return false;
         };
         let push = PushMessage::root(&server);

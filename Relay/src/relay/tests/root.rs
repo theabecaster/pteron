@@ -691,6 +691,8 @@ async fn the_server_of_a_push_is_set_up_and_has_a_name() {
     room.is_free().await;
     second.st.lock().unwrap().ready = false;
     refused("the one that is set up has no name").await;
+    first.st.lock().unwrap().name = "run/user/1000/rex/server.sock".into();
+    refused("it has no Tailscale address and goes by its socket, as a computer that is only reached over SSH").await;
     assert_eq!(bodies(&room.seen).iter().map(|b| b["payload"]["server"].clone()).collect::<Vec<_>>(), ["https://second.example.ts.net"; 2]);
     room.end().await;
 }
@@ -718,6 +720,10 @@ async fn the_status_and_the_actions_say_whether_there_can_be_a_root_program() {
     assert_eq!(told(&room.r.servers[1], &alex()).await, None);
     assert_eq!(told(s, &app("c1b2c3d4", Some(ALEX))).await, None);
     assert_eq!(told(s, &Requester { tagged: true, ..alex() }).await, None);
+    let address = std::mem::replace(&mut s.st.lock().unwrap().name, "run/user/1000/rex/server.sock".into());
+    assert_eq!(told(s, &alex()).await, None, "no push could name this computer");
+    s.st.lock().unwrap().name = address;
+    assert_eq!(told(s, &alex()).await, Some(json!(std::env::consts::ARCH)));
     room.r.root.close();
     assert_eq!(told(s, &alex()).await, None);
     assert_eq!(room.says("root_pair", &made("phone_pair"), &alex()).await, Err("not_supported".into()));

@@ -1256,7 +1256,8 @@ phone, through a Rex server of this computer.
 
 `root` is there on a computer that can have the root program (step 14): the processor it has to be built
 for, `x86_64` or `aarch64`. It says nothing of whether the program is installed. Only a phone registered
-here sees it, and only through a Rex server of this computer.
+here sees it, only through a Rex server of this computer, and only while one of those has a Tailscale
+address: the push names the computer by it, also to a phone that comes over SSH.
 
 `private` (from 0.12.0) is whether the caller's phone gets notifications without names and words
 (step 5); false when it has no registration. A Beacon that does not send the field can't leave
@@ -2307,7 +2308,7 @@ payload is `{"aps": {"category": "ROOT_REQUEST"}, "server"}`, and it ends after 
 words, which say nothing of the command (Gateway/README.md). With `private` (step 5) they leave out the
 computer's name. Whether the phone may get it (its account, `push_version`, not paused) is looked at again
 right before the request goes out. It names the first Rex server of this computer that is connected, set up and has
-a name. If it can't be sent to any phone, paused phones and an older gateway included, `pteron-sudo` hears
+a Tailscale address. If it can't be sent to any phone, paused phones and an older gateway included, `pteron-sudo` hears
 at once that no phone can be asked. A pairing sends none.
 
 The log has the action, the phone's name, the outcome and the size of the answer, nothing of what was said.

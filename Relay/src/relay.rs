@@ -1688,7 +1688,7 @@ impl Relay {
                 let own = self.own_device(requester, identity);
                 if let Some(d) = own.as_ref().filter(|_| s.is_here()) {
                     status["agents"] = self.agents_status(s, d).await;
-                    if self.root.is_open() && !requester.tagged {
+                    if self.root.is_open() && !requester.tagged && self.root_server().is_some() {
                         status["root"] = json!(std::env::consts::ARCH);
                     }
                 }
