@@ -64,14 +64,15 @@ extension GhosttyCore {
     // MARK: From the main thread, in order with the bytes
 
     /// The pane's wanted level. Leaving `.off` makes the predictor, with the stream's
-    /// acknowledgement state; a lower level applies once nothing is pending.
-    func setEchoLevel(_ level: EchoLevel, ack: (lastSeq: Int, answeredThrough: Int, settled: Bool)) {
+    /// acknowledgement state; a lower level applies once nothing is pending. `typedInto`: something was typed
+    /// in the pane before (`TerminalStream.wasTypedInto`).
+    func setEchoLevel(_ level: EchoLevel, ack: (lastSeq: Int, answeredThrough: Int, settled: Bool), typedInto: Bool = true) {
         enqueue { [self] in
             termLock.lock()
             let current = echo.level.want(level, pending: echo.predictor?.hasPending ?? false)
             if current != .off, echo.predictor == nil {
                 echo.predictor = EchoPredictor(level: current, lastSeq: ack.lastSeq, answeredThrough: ack.answeredThrough,
-                                               settled: ack.settled, at: echo.now)
+                                               settled: ack.settled, typedInto: typedInto, at: echo.now)
                 echo.updates = EchoUpdates()
                 echo.created.add(1, ordering: .relaxed)
             }
@@ -102,7 +103,7 @@ extension GhosttyCore {
     }
 
     func echoCleared(_ reason: EchoClearReason, through seq: Int) {
-        echoOp { p, grid, _ in p.cleared(reason, through: seq, lastB: grid.marks.lastB) }
+        echoOp { p, grid, now in p.cleared(reason, through: seq, lastB: grid.marks.lastB, at: now) }
     }
 
     func echoInputMode(_ mode: EchoInputMode?, foreground: String?, generation: Int) {

@@ -254,6 +254,44 @@ struct AgentPromptTests {
         #expect(field("\(empty)\n\n  enter submit · esc back\n", .codex) == nil)
     }
 
+    /// Which rows below the field say that it is the main one, against the rule written as regular expressions,
+    /// which cost too much for a key.
+    @Test func aRowBelowTheFieldIsReadToTheLetter() {
+        let nb = "\u{A0}"
+        func expect(_ row: String, _ accepted: Bool, _ rule: Bool, _ found: [Bool], _ note: String) {
+            #expect(rule == accepted, "the rule: \(note) \(row.debugDescription)")
+            for f in found { #expect(f == accepted, "\(note) \(row.debugDescription)") }
+        }
+        func claude(_ row: String, _ accepted: Bool) {
+            let rule = row.trimmingCharacters(in: .whitespaces).prefixMatch(of: /(-- INSERT -- )?(⏵⏵|⏸) [a-z ]+ on( |$)/) != nil
+            expect(row, accepted, rule, ["▮", "draft▮"].map { AgentPrompt.mainField(ScreenRows(drawn: Self.claude("❯\u{A0}\($0)", footer: row)), of: .claude) != nil }
+                   + [keys(Self.claude("❯\u{A0}draft▮", footer: row), .claude) != nil], "claude")
+        }
+        for row in ["  ⏵⏵ auto mode on", "  ⏸ plan mode on (shift+tab to cycle)", "  -- INSERT -- ⏵⏵ auto mode on", "  -- INSERT -- ⏸ manual mode on · x",
+                    "  ⏵⏵ bypass  permissions on", "  ⏵⏵  auto mode on", "  ⏵⏵   on", "  ⏵⏵ on on", "  ⏵⏵ on on x", "  ⏵⏵ a on off", "  ⏵⏵ a on (on"] { claude(row, true) }
+        for row in ["  --  INSERT -- ⏵⏵ auto mode on", "  -- INSERT --  ⏵⏵ auto mode on", "  -- INSERT  -- ⏵⏵ auto mode on", "  -- INSERT --⏵⏵ auto mode on",
+                    "  --\(nb)INSERT -- ⏵⏵ auto mode on", "  -- INSERT --\(nb)⏵⏵ auto mode on", "  -- INSERT -- -- INSERT -- ⏵⏵ auto mode on", "  -- NORMAL -- ⏵⏵ auto mode on",
+                    "  INSERT ⏵⏵ auto mode on", "  ⏵⏵\(nb)auto mode on", "  ⏵⏵ auto\(nb)mode on", "  ⏵⏵ auto mode\(nb)on", "  ⏵⏵ auto mode on\(nb)x", "  ⏵⏵ on", "  ⏵⏵  on", "  ⏵⏵ on x",
+                    "  ⏵⏵auto mode on", "  ⏵ auto mode on", "  ⏵⏵⏵ auto mode on", "  ⏵⏵ Auto mode on", "  ⏵⏵ auto-mode on", "  ⏵⏵ autó mode on", "  ⏵⏵ auto mode 2 on", "  ⏵⏵ auto mode on·",
+                    "  ⏵⏵ auto mode only", "  ⏵⏵ auto mode (on on", "  ⏵⏵ auto mode", "  x ⏵⏵ auto mode on"] { claude(row, false) }
+
+        func codex(_ hints: String, reply: Bool, guess: Bool) {
+            var row = hints.trimmingCharacters(in: .whitespaces)
+            let quiet = /(\S+ for side)?\s*(⚠ \d+( warnings?)?( · \S+( to view)?)?)?/
+            expect(hints, reply, row.wholeMatch(of: quiet) != nil, [keys(Self.codexDraft(hints: hints), .codex) != nil], "codex, a reply")
+            row.trimPrefix(/(← for agents|tab to queue message)?( · )?(\? for shortcuts|esc to interrupt)?/)
+            expect(hints, guess, row.wholeMatch(of: quiet) != nil,
+                   ["› draft▮", "› ▯Ask Codex to do anything"].map { AgentPrompt.mainField(ScreenRows(drawn: Self.codexDraft($0, hints: hints)), of: .codex) != nil }, "codex, a guess")
+        }
+        for hints in ["", "  ⌃/ for side", "  ctrl+s for side   ⚠ 2 warnings · /status to view", "  ⌃/ for side⚠ 1", "  ⌃/ for side\(nb)⚠ 1", "  ⚠ 1", "  ⚠ 12 warning", "  ⚠ 1 · f2",
+                      "  ⚠ 1 warnings · f2", "  ⚠ 1 warning · f2 to view", "  ⚠ ٣ warnings", "  ⚠ ½", "  ⚠ 3\u{20E3}", "  ⚠ for side"] { codex(hints, reply: true, guess: true) }
+        for hints in ["  ? for shortcuts", "  ← for agents · ? for shortcuts   ⚠ 1", "  tab to queue message · esc to interrupt", "  ← for agents⌃/ for side", "  · ? for shortcuts",
+                      "  ← for agents\(nb)⚠ 1"] { codex(hints, reply: false, guess: hints != "  · ? for shortcuts") }
+        for hints in ["  NORMAL\(nb)⌃/ for side", "  NORMAL ⌃/ for side", "  ⌃/\(nb)for side", "  ⌃/  for side", "  ⌃/ for  side", "  ⌃/ for sides", "  ⌃/ for side x", "  for side", "  ⌃/ for side ⌃/ for side",
+                      "  ⚠", "  ⚠1", "  ⚠  1", "  ⚠\(nb)1", "  ⚠ x", "  ⚠ 1x", "  ⚠ 1  warning", "  ⚠ 1 warningss", "  ⚠ 1 warning ·", "  ⚠ 1 ·  f2", "  ⚠ 1\(nb)· f2", "  ⚠ 1 · f2\(nb)x",
+                      "  ⚠ 1 · f2 to  view", "  ⚠ 1 · f2 to view x", "  ⚠ 1 · a b", "  ⚠ 1 warning · NORMAL\(nb)f2 to view", "  NORMAL · ⚠ 1"] { codex(hints, reply: false, guess: false) }
+    }
+
     /// After the keys the field may hold less than before, and never more or something else.
     @Test func whatIsLeftOfTheTextIsToldFromNewText() {
         func half(_ field: String) -> AgentPrompt.HalfTyped? { AgentPrompt.halfTyped(ScreenRows(drawn: Self.claude("❯\u{A0}" + field)), of: .claude) }

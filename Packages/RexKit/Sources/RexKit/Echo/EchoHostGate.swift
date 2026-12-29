@@ -50,7 +50,7 @@ public struct EchoHostConditions: Equatable, Sendable {
 public enum EchoHostGate {
     public static func admit(_ kind: EchoInputKind, at place: EchoPlace?) -> EchoInputKind {
         switch kind {
-        case .boundary: return kind
+        case .boundary, .focus: return kind
         case .char, .backspace: return place != nil ? kind : .boundary(newLine: false)
         case .edit:
             if case .field = place { return kind }

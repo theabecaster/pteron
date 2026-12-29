@@ -1337,11 +1337,13 @@ other program on the alternate screen draw no guess, typed ahead or not.
   field needs a new proof.
 - **Only its own echo proves a line.** A key that is no guess may show long after its answer
   (`EchoPredictor.owed`). So a line starts only right behind the letter typed last, and never with a
-  letter that was typed unguessed in the last 10 s (from its answer), whatever was answered or shown
-  since. What is no letter (Backspace, an arrow, history, a completion, a paste) counts as every
-  letter, and so does what was typed before predictions came on: 10 s without a new line. Only a
-  Return ends this sooner, when the field had text, nothing else on its way could take that away, and
-  the field is seen empty after the Return's answer. The first proof is the opening text whole, as it
+  letter that was typed unguessed and is unanswered, or was answered or dropped in the last 10 s,
+  whatever was shown since. What is no letter (Backspace, an arrow, history, a completion, a paste)
+  counts as every letter, and so does what was typed before predictions came on: 10 s without a new
+  line. Only a Return typed alone ends this sooner, when the field had text, nothing else on its way
+  could take that away, and the field is seen empty after the Return's answer. A focus report is no
+  key: it ends the line, as with any input the predictor doesn't know, but stands in no later line's
+  way, and a pane that was told nothing else was not typed into. The first proof is the opening text whole, as it
   was typed: a part of a swiped word, or what later keys made of it, proves nothing, and neither does
   a screen that looks as it did before the line.
 - **The cursor** (`EchoFieldProgram`). Codex shows the terminal's cursor. Claude Code hides it and

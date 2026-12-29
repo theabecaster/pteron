@@ -63,13 +63,6 @@ final class EchoHostTests: XCTestCase {
         let p = Pane(settles: settles, host: host, stream: stream, link: link, gate: gate)
         panes.append(p)
         if settled, stream.writeObserver != nil { await settle(p) }
-        if agent != nil, let level {
-            // What was typed before a predictor was there keeps a line from starting in an agent's field for
-            // 10 s: one that knows that nothing was.
-            p.core.setEchoLevel(.off, ack: (lastSeq: 0, answeredThrough: 0, settled: true))
-            p.core.setEchoLevel(level, ack: (lastSeq: 0, answeredThrough: 0, settled: true))
-            p.core.sync()
-        }
         return p
     }
 

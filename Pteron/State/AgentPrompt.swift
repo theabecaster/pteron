@@ -174,13 +174,15 @@ struct AgentPrompt: Equatable, Sendable {
         return field.first
     }
 
-    /// "⏵⏵ auto mode on" and what may follow it, behind vim's "-- INSERT -- " or not.
+    /// "⏵⏵ auto mode on" and what may follow it, behind vim's "-- INSERT -- " or not. Every space counts:
+    /// `mainField` looks for the same prefix.
     private static func namesMode(_ row: String) -> Bool {
-        var words = row.split(separator: " ")[...]
-        if words.starts(with: ["--", "INSERT", "--"]) { words = words.dropFirst(3) }
-        guard let mark = words.popFirst(), mark == "⏵⏵" || mark == "⏸" else { return false }
-        let name = words.prefix { $0 != "on" }
-        return !name.isEmpty && name.endIndex < words.endIndex && name.allSatisfy { $0.allSatisfy { ("a"..."z").contains($0) } }
+        var rest = row[...]
+        if rest.hasPrefix("-- INSERT -- ") { rest = rest.dropFirst(13) }
+        guard let mark = ["⏵⏵ ", "⏸ "].first(where: rest.hasPrefix) else { return false }
+        rest = rest.dropFirst(mark.count)
+        let name = rest.prefix { $0 == " " || $0.isASCII && $0.isLowercase }
+        return (name.dropFirst() + (name.endIndex == rest.endIndex ? " " : "")).contains(" on ")
     }
 
     /// The first row of Codex's main field. Below it stand an empty row, the status line and, as the
@@ -211,14 +213,21 @@ struct AgentPrompt: Equatable, Sendable {
     /// Codex's hints say no more than the key for a side conversation and a count of warnings, each or both:
     /// "ctrl+s for side", "⚠ 2 warnings · /status to view".
     private static func isQuiet(_ hints: Substring) -> Bool {
-        var words = hints.split(separator: " ", omittingEmptySubsequences: false)[...]
-        if words.first?.isEmpty == false, words.dropFirst().starts(with: ["for", "side"]) { words = words.dropFirst(3) }
-        words = words.drop(while: \.isEmpty)
-        guard let sign = words.popFirst() else { return true }
-        guard sign == "⚠", let count = words.popFirst(), !count.isEmpty, count.allSatisfy(\.isWholeNumber) else { return false }
-        if words.first == "warning" || words.first == "warnings" { words.removeFirst() }
-        if words.isEmpty { return true }
-        return words.popFirst() == "·" && words.popFirst()?.isEmpty == false && (words.isEmpty || words.elementsEqual(["to", "view"]))
+        func afterWord(_ text: Substring) -> Substring { text.drop { !$0.isWhitespace } }
+        var rest = hints
+        let key = afterWord(rest)
+        if key.startIndex > rest.startIndex, key.hasPrefix(" for side") { rest = key.dropFirst(9) }
+        rest = rest.drop(while: \.isWhitespace)
+        if rest.isEmpty { return true }
+        guard rest.hasPrefix("⚠ ") else { return false }
+        let count = rest.dropFirst(2)
+        rest = count.drop { $0.unicodeScalars.first?.properties.numericType != nil }
+        guard rest.startIndex > count.startIndex else { return false }
+        if let word = [" warnings", " warning"].first(where: rest.hasPrefix) { rest = rest.dropFirst(word.count) }
+        if rest.isEmpty { return true }
+        guard rest.hasPrefix(" · ") else { return false }
+        let view = rest.dropFirst(3), end = afterWord(view)
+        return end.startIndex > view.startIndex && (end.isEmpty || end == " to view")
     }
 
     /// Without the spaces and line ends a field adds or drops when it wraps.

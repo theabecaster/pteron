@@ -116,7 +116,7 @@ final class StreamEchoTests: XCTestCase {
         s.sendOnce(text: "y") { _ in }
         XCTAssertEqual(r.inputs, [
             .char(0x63), .backspace, .boundary(newLine: true), .boundary(newLine: false), .boundary(newLine: false),
-            .boundary(newLine: false), .boundary(newLine: false), .boundary(newLine: true),
+            .boundary(newLine: false), .boundary(newLine: false), .boundary(newLine: true, isReturn: true),
             .boundary(newLine: false), .boundary(newLine: true), .boundary(newLine: true),
             .boundary(newLine: true), .boundary(newLine: false),
         ])
@@ -124,6 +124,54 @@ final class StreamEchoTests: XCTestCase {
         XCTAssertEqual(seqs, Array(1...13), "every call has the next number")
         XCTAssertEqual(s.inputSeq, 13)
         await settle()
+    }
+
+    /// A focus report takes no number, and a stream that sent nothing else was not typed into: a predictor
+    /// that starts there knows that no letter is on its way.
+    func testAFocusReportIsNoInput() async {
+        let focus = Array("\u{1b}[I".utf8)
+        for typed in [false, true] {
+            let link = FakeLink()
+            link.held = [Self.write]
+            let (s, r, _) = stream(link, observed: false)
+            if typed { s.send(text: "a") }
+            s.send(report: focus)
+            s.send(report: focus, left: {})
+            _ = await eventually { link.waitingCount == 1 }
+            s.inputObserver = r
+            s.writeObserver = r
+            let ack = s.echoAck
+            XCTAssertEqual(ack.lastSeq, typed ? 1 : 0)
+            XCTAssertEqual(ack.answeredThrough, 0)
+            XCTAssertEqual(s.wasTypedInto, typed)
+            s.send(text: "b")
+            s.send(report: focus)
+            let first = typed ? 2 : 1
+            XCTAssertEqual(r.events.filter { if case .input = $0 { true } else { false } }, [.input(.char(0x62), first), .input(.focus, first)])
+            link.held = []
+            link.release()
+            _ = await eventually { !s.hasPendingInput }
+            XCTAssertEqual(s.echoAck.answeredThrough, first)
+        }
+    }
+
+    /// The one that waits behind the fence goes as it comes down. What was typed there still goes, so it is
+    /// not told as dropped.
+    func testAFocusReportThatGoesWithTheFenceDropsNoInput() async {
+        let link = FakeLink()
+        link.held = [Self.write]
+        let (s, r, _) = stream(link)
+        s.send(text: "a")
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(text: "b")
+        s.send(report: Array("\u{1b}[O".utf8))
+        s.fence.onChange?(false)
+        XCTAssertEqual(r.clears, [])
+        link.held = []
+        link.release()
+        _ = await eventually { r.answers.last == 2 }
+        XCTAssertEqual(link.written, ["a", "b"])
+        XCTAssertEqual(r.answers, [1, 2])
     }
 
     func testWritesIdenticalWithObserver() async {

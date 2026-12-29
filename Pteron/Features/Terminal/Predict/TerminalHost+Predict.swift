@@ -57,7 +57,7 @@ extension TerminalHost: EchoInputObserver, EchoWriteObserver {
         guard stream.inputObserver != nil else { return }
         // A lower level applies in the core once nothing is pending, so the look never changes
         // mid-word; at `.off` the predictor then retires (`echoEvent`).
-        term.core.setEchoLevel(level, ack: stream.echoAck)
+        term.core.setEchoLevel(level, ack: stream.echoAck, typedInto: stream.wasTypedInto)
     }
 
     /// The link changed under the gate's samples: every guess goes.
