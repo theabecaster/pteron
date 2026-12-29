@@ -852,8 +852,8 @@ public final class EchoPredictor {
         }
         var cursor = target.cursor != realX && target.cursor < grid.cols ? EchoOverlay.Point(col: target.cursor, row: e.row) : nil
         // The cursor stands on text, so a key that isn't a guess moved it, or text stands where it would go.
-        if e.field != nil, let at = cursor,
-           !grid.cell(realX, grid.cursorY).isBlank || !(grid.cell(at.col, at.row).isBlank || cells.contains { $0.col == at.col }) {
+        if e.field != nil,
+           !grid.cell(realX, grid.cursorY).isBlank || cursor.map({ at in !grid.cell(at.col, at.row).isBlank && !cells.contains { $0.col == at.col } }) ?? false {
             overlay = nil
             return
         }

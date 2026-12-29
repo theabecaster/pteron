@@ -406,6 +406,25 @@ final class EchoFieldTests: XCTestCase {
         }
     }
 
+    /// Text the program shows is not covered when its cursor already stands on it: a paste put back the
+    /// letter that a Backspace took, and an arrow went to it.
+    func testNothingIsTakenFromUnderTheCursor() {
+        for agent in [AgentKind.claude, .codex] {
+            let p = Pane(agent)
+            p.proven("a")
+            p.s.type("b\u{7f}")
+            _ = p.s.boundary()
+            _ = p.s.boundary()
+            p.show("ab") { g in
+                g.cells[10][4].inverse = false
+                g.cells[10][3].inverse = agent == .claude
+                g.cursorX = 3
+            }
+            XCTAssertNil(p.s.overlay, "\(agent)")
+            XCTAssertEqual(p.line, "> ab", "\(agent)")
+        }
+    }
+
     /// The answer may be here long before the screen: until then the hint says nothing about the key.
     func testTheHintStandsUntilTheFirstKeyShows() {
         func hint(_ g: inout FakeEchoGrid) {
