@@ -90,8 +90,8 @@ if (scenarios.length) {
   table('### Replay', scenarios.map((s) => [s, runs[s]]), flowColumns);
 }
 if (runs.predict) {
-  table('### Predicted echo: a recorded typing session on a link with a 150 ms round trip (`predict-off`: the same with no gate)',
-    ['predict', 'predict-off', 'predict-fast', 'predict-fast-off'].filter((s) => runs[s]).map((s) => [s, runs[s]]), [
+  table('### Predicted echo: a recorded typing session on a link with a 150 ms round trip (`predict-agent`: a message to Claude Code, 1 s; `predict-off`: `predict` with no gate)',
+    ['predict', 'predict-agent', 'predict-off', 'predict-fast', 'predict-fast-off'].filter((s) => runs[s]).map((s) => [s, runs[s]]), [
     ['guessed keys', 'echo.predictedKeys'],
     ['guess shown ms', 'echo.predictedMedianMs', 'echo.predictedP95Ms', 'p95'],
     ['guessed keys first seen ms', 'echo.firstVisibleGuessedMedianMs', 'echo.firstVisibleGuessedP95Ms', 'p95'],

@@ -130,6 +130,12 @@ node "$here/gen.mjs" "$out/scenarios" --cols $cols --rows $rows >&2
 cp "$root/Packages/RexKit/Tests/RexKitTests/Fixtures/stream-scroll.bin" "$out/scenarios/predict.bin"
 cp "$root/Packages/RexKit/Tests/RexKitTests/Fixtures/stream-scroll.bin.nonce" "$out/scenarios/predict.bin.nonce"
 cp "$root/PteronTests/Fixtures/echo/echo-zsh-typing.json" "$out/scenarios/predict.json"
+# `predict-agent`: a message typed to Claude Code (scripts/record-agent-fixtures.py), in a pane that
+# opens empty. A terminal reset goes first, so that the recording can follow itself.
+printf '\033c' > "$out/scenarios/predict-agent.vt"
+node -e 'const fs = require("fs"), [from, to] = process.argv.slice(1), script = JSON.parse(fs.readFileSync(from));
+const first = script.steps.find((s) => s.out); first.out = "1b63" + first.out; fs.writeFileSync(to, JSON.stringify(script));' \
+  "$root/PteronTests/Fixtures/echo/echo-claude-message-100-1000.json" "$out/scenarios/predict-agent.json"
 
 # One run: launches with the given arguments and waits for the probe's file.
 missing=0
@@ -183,6 +189,9 @@ scenarios=(
   "predict|predict.bin|-echoScript predict.json -echoLoops 3 -replayFontSize 8"
   # The same pane, script and link with no gate: what the scenario costs without predicted echo.
   "predict-off|predict.bin|-echoScript predict.json -echoLoops 3 -replayFontSize 8 -predict never"
+  # A sentence typed to Claude Code over a link with a 1 s round trip, twice: predictions are on
+  # from the first answers.
+  "predict-agent|predict-agent.vt|-echoScript predict-agent.json -echoLoops 2 -echoDelay 1000 -replayFontSize 6"
   # A fast link (5 ms): the gate is there and stays off. Beside it the same with no gate: a
   # key must cost the main thread the same in both.
   "predict-fast|predict.bin|-echoScript predict.json -echoLoops 3 -echoDelay 5 -replayFontSize 8"

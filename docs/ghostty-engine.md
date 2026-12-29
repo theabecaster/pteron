@@ -504,8 +504,9 @@ and, with find open, `find` (passes, feeds, total) and a `find` phase for the st
 `seq 1 3000`, 80×24 at 8 pt) on a scripted link with a 150 ms round trip (`ScriptedEchoLink`),
 typed into from a recorded zsh session (`EchoScript`) three times over. Nothing forces
 predictions on: the gate turns them on during the first pass, as on a real slow link.
-`predict-off` is the same with no gate. `predict-fast` and `predict-fast-off` are the pair on a
-5 ms link, where the gate is there and stays off.
+`predict-off` is the same with no gate. `predict-agent` is a sentence typed to Claude Code at 100
+columns, recorded and played at a 1 s round trip, twice. `predict-fast` and `predict-fast-off` are
+the pair on a 5 ms link, where the gate is there and stays off.
 
 | Number (median of 3 runs) | Budget |
 | --- | --- |
@@ -513,6 +514,7 @@ predictions on: the gate turns them on during the first pass, as on a real slow 
 | guesses the user saw taken back; guesses that vanished | 0; 0 |
 | a key on the main thread, prediction's part, gate on | 50 µs |
 | a key on the feed queue | 40 µs |
+| `predict-agent`: a finished screen while a line is pending | 40 µs |
 | main busy, more than with no gate | 15 ms |
 | gate present and off: predictors made, keys through prediction code | 0; 0 |
 | gate present and off: a key's send, against the same with no gate | 1.05 times |
