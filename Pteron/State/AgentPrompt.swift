@@ -144,7 +144,7 @@ struct AgentPrompt: Equatable, Sendable {
         let prompt = AgentPrompt(screen, of: agent), isEmpty = prompt?.isEmpty ?? false
         guard screen.rows.indices.contains(screen.row), isEmpty || isBlank(screen.after),
               let first = mainRow(screen, of: agent, anyTime: true) else { return nil }
-        let inserts = screen.rows[screen.row...].contains { $0.hasPrefix("  -- INSERT -- ") }
+        let inserts = screen.rows[screen.row...].contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("-- INSERT -- ") }
         if isEmpty { return EchoField(markRow: first, hinted: prompt?.rest.isEmpty == false, inserts: inserts) }
         let text = (screen.rows[first..<screen.row] + [screen.before]).joined(separator: "\n").dropFirst()
         return text.first { !$0.isWhitespace }.flatMap { $0.unicodeScalars.first }.map { EchoField(markRow: first, first: $0.value, inserts: inserts) }

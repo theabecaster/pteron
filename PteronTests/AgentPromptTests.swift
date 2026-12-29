@@ -221,6 +221,7 @@ struct AgentPromptTests {
             ("  ⏵⏵ auto mode on (shift+tab to cycle) · ← fo…\n                    Not logged in · run /login", false),
             ("  ⏵⏵ auto mode on · ← for a…\n  Not logged in · run /login", false),
             ("  ⏸ manual mode on · ? for shortcuts · ← for agents", false),
+            (" -- INSERT -- ⏵⏵ auto mode on", true),
         ] {
             #expect(field(claude(footer), .claude) == EchoField(markRow: 7, inserts: inserts), "\(footer)")
             #expect(field(claude(footer, field: "❯\u{A0}hello▮"), .claude)?.inserts == inserts, "\(footer)")

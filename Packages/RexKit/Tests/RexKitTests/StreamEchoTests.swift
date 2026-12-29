@@ -32,7 +32,11 @@ final class StreamEchoTests: XCTestCase {
             events.append(.settled)
             settledAfter.append(answer)
         }
-        func cleared(_ reason: EchoClearReason, through seq: Int) { events.append(.cleared(reason)) }
+        var clearedThrough: [Int] = []
+        func cleared(_ reason: EchoClearReason, through seq: Int) {
+            events.append(.cleared(reason))
+            clearedThrough.append(seq)
+        }
 
         var inputs: [EchoInputKind] {
             events.compactMap { if case .input(let k, _) = $0 { return k } else { return nil } }
@@ -405,6 +409,27 @@ final class StreamEchoTests: XCTestCase {
         _ = await eventually { !r.settledAfter.isEmpty }
         await settle()
         XCTAssertEqual(r.settledAfter, [r.answerTimes[1]])
+    }
+
+    /// An action is refused with a key typed before the observer behind it: the one number stands for
+    /// both, and the key is still on its way.
+    func testARefusalEndsNoUnseenInputBehindIt() async {
+        let link = FakeLink()
+        link.held = ["client.action", Self.write]
+        let (s, r, _) = stream(link, observed: false)
+        s.perform(action: "x", args: nil) { _ in }
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(text: "a")
+        s.inputObserver = r
+        s.writeObserver = r
+        XCTAssertEqual(s.echoAck.lastSeq, 1)
+        link.fail(RexError(code: "invalid", message: "no such action", status: 400))
+        _ = await eventually { link.waitingCount == 1 && !r.clears.isEmpty }
+        XCTAssertEqual(r.clears, [.refused])
+        XCTAssertEqual(r.clearedThrough, [0], "the key has no answer yet")
+        link.release()
+        _ = await eventually { !r.answers.isEmpty }
+        XCTAssertEqual(r.answers, [1])
     }
 
     /// The answer that turns the gate on sets the pane's observer in the middle of its own

@@ -672,7 +672,7 @@ public final class TerminalStream {
     /// The number of the last input call `item` holds, as the observer knows it.
     private func seq(_ item: InputItem) -> Int { max(item.through, unseenThrough) }
 
-    /// The number the answer to `item` acknowledges. The number that stands for unseen input
+    /// The number the answer to `item` acknowledges, a refusal too. The number that stands for unseen input
     /// is acknowledged only by the answer that covers all of it: an item that also holds
     /// numbered input (it left after everything unseen), or the last input of the queue. An
     /// earlier unseen item's answer acknowledges nothing new, so no guess starts on a screen
@@ -2626,7 +2626,7 @@ public final class TerminalStream {
                 if work.focusReport, inputQueue.contains(where: \.endsUntold) { onActionFailed?(.inputLost) }
                 dropQueue(ended: true, echo: .unknown, lost: !work.focusReport)
             } else if failure != nil, epoch == inputEpoch {
-                echoCleared(delivery == .unknown ? .unknown : .refused, through: seq(item))
+                echoCleared(delivery == .unknown ? .unknown : .refused, through: acknowledged(by: item))
             }
             once(delivery)
             if current { pump() }
@@ -2639,7 +2639,7 @@ public final class TerminalStream {
             return
         }
         if case .work(let work, _) = item, work.fromPalette {
-            paletteWorkFailed(work, failure: failure, current: current, through: seq(item))
+            paletteWorkFailed(work, failure: failure, current: current, through: acknowledged(by: item))
             return
         }
         switch Self.fate(of: failure) {
@@ -2657,7 +2657,7 @@ public final class TerminalStream {
             if link.isConnected { retryInputSoon() }
         case .unsent, .refused:
             // Dropped: text writes go silently, so the guesses for them go too.
-            echoCleared(.refused, through: seq(item))
+            echoCleared(.refused, through: acknowledged(by: item))
             if case .work(let work, _) = item, let action = work.action {
                 onActionFailed?(Self.unsent(failure) ? .actionNotSent(action: action, title: work.title)
                                                      : .actionRefused(action: action, title: work.title, code: Self.code(failure)))
