@@ -85,9 +85,11 @@ final class PortActions {
         /// else: a pane without a running stream, or behind its fence, gets nothing.
         var type: @MainActor (ServerConnection, _ text: String, _ block: String, _ limit: TimeInterval,
                               _ mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery = { server, text, bid, limit, may in
-            guard let stream = server.control.stream(block: bid), !stream.isFenced, may() else { return .unsent }
+            // Not before a message for this pane that is being saved, now or as its turn comes.
+            let activity = server.control.inputActivity
+            guard let stream = server.control.stream(block: bid), !stream.isFenced, !activity.expects(in: bid), may() else { return .unsent }
             return await withCheckedContinuation { done in
-                stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000))) { done.resume(returning: $0) }
+                stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: { !activity.expects(in: bid) }) { done.resume(returning: $0) }
             }
         }
         /// The longest a revealed pane may take to show a current screen.

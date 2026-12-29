@@ -56,6 +56,9 @@ enum Messages {
     /// A paste that was asked about didn't go, for no reason that is known here.
     static let nothingSent = "Nothing was sent. Try again."
 
+    /// It would have been typed before a message of Compose that is on its way.
+    static let messageGoesFirst = "Not sent: a message was on its way to this pane. Try again."
+
     /// An action wanted to type while a message for the same pane was being saved.
     static let actionBeforeMessage = "The action didn't type anything: a message was on its way to this pane. Run it again."
 

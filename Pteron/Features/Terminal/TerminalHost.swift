@@ -129,7 +129,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.moment = { [weak self] in
                 guard let self else { return (false, { Messages.paneChanged }) }
                 let stamp = self.stampNow()
-                return (stamp.input.connected && !self.stream.isFenced, { [weak self] in
+                return (stamp.input.connected && !self.stream.isFenced && !self.stream.isParked, { [weak self] in
                     if let self { self.changed(since: stamp) } else { Messages.paneChanged }
                 })
             }
@@ -138,7 +138,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 self.stream.whenCurrent(body)
             }
             files?.isBehind = { [weak self] in self.map { $0.underSaved || $0.early.view != nil } ?? false }
-            files?.isSaving = { [weak self] in self?.term.saving == true }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
             files?.drafts.slot = { [weak self] in self?.composeSlot }
@@ -1294,8 +1293,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if !runsQueued { onUse?() }
     }
 
+    /// A message for this pane is being saved and goes first: what is typed now would become part of it.
+    /// The one question for that, also for what doesn't come through the keyboard.
+    private var messageGoesFirst: Bool { stream.control.inputActivity.expects(in: stream.blockID) }
+
     private func perform(_ action: AppAction, press: KeyInput.Press?) {
         used()
+        if messageGoesFirst, action.types(onAlternateScreen: term.core.input.modes.alternateScreen) {
+            return Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
+        }
         guard !readsScreen(action) || uncoverOldScreen() else { return }
         switch action {
         case .command(.find(let step)):
@@ -1351,8 +1357,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
     /// Returns how many it skipped: names it doesn't know, and server actions. The person acted when
-    /// they ran the action, not now: the answer may be late. What types is refused, with a notice of its
-    /// own, while a message is being saved, which it would overtake.
+    /// they ran the action, not now: the answer may be late.
     @discardableResult
     func performQueued(_ queued: [JSONObject]) -> Int {
         runsQueued = true
@@ -1364,10 +1369,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 continue
             }
             if case .server = a { skipped += 1; continue }
-            if term.saving, a.types {
-                Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
-                continue
-            }
             ActOrigin.$byPerson.withValue(false) { perform(a, press: nil) }
         }
         return skipped
@@ -1399,6 +1400,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                         run: ServerRun, skipped: @escaping @MainActor (Int) -> Void) {
         used()
         picked()
+        guard !messageGoesFirst else {
+            Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
+            return run.ended(false)
+        }
         let run = following(run), place = PanePlace(self)
         stream.perform(action: name, args: args, origin: .palette, title: title, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
             skipped(place.holds ? self?.performQueued(queued) ?? 0 : 0)
@@ -3271,10 +3276,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// A mouse, wheel or focus report, or the keys of a tap: dropped while the stream catches
     /// up, because the place it names may be another by now, and under the tab's saved text,
-    /// because the user doesn't see it.
+    /// because the user doesn't see it. A click or a turn of the wheel doesn't go before a message
+    /// that is being saved either; the focus changes nothing in the program's line.
     @discardableResult
     func engineSendReport(_ bytes: [UInt8]) -> Bool {
-        !underSaved && stream.send(report: bytes)
+        !underSaved && (!messageGoesFirst || TerminalStream.isFocusReport(bytes)) && stream.send(report: bytes)
     }
 
     func engineSendFocusGained(_ bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
@@ -3287,7 +3293,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// too: the screen it was made on is gone. Typing waits behind it until it is answered.
     func engineSendClick(_ bytes: [UInt8], hold: @escaping @MainActor () -> Double, still: @escaping @MainActor () -> Bool,
                          delivered: @escaping @MainActor (Bool) -> Void) {
-        guard let text = String(bytes: bytes, encoding: .utf8) else { return delivered(false) }
+        guard !messageGoesFirst, let text = String(bytes: bytes, encoding: .utf8) else { return delivered(false) }
         let fences = fencesRaised
         stream.sendOnce(text: text, hold: { .seconds(hold()) }, still: { [weak self] in
             guard let self else { return false }
@@ -3323,11 +3329,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
-    /// Nothing is pasted into a pane whose saved text or early picture shows, and a notice says so.
+    /// Nothing is pasted into a pane whose saved text or early picture shows, nor before a message
+    /// that is being saved, and a notice says so.
     private func refusesPaste() -> Bool {
-        let refuses = underSaved || early.view != nil
-        if refuses { Notice.shared.show(Messages.stillReconnecting, style: .neutral) }
-        return refuses
+        let why = underSaved || early.view != nil ? Messages.stillReconnecting : messageGoesFirst ? Messages.messageGoesFirst : nil
+        if let why { Notice.shared.show(why, style: .neutral) }
+        return why != nil
     }
 
     /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only

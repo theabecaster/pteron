@@ -292,6 +292,52 @@ final class PaneFilesTests: XCTestCase {
         XCTAssertTrue(stream.isFenced, "it was up all the while")
     }
 
+    /// Send is tapped in Compose while an ordinary upload finishes: the computer would type its path before
+    /// the message. It isn't told that the file is whole, and Try Again sends the file once the message went.
+    func testAnUploadThatEndsBeforeAMessageIsNotTyped() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        rig.fake.reply(Self.upload, ["ticket": Data(repeating: 7, count: 16).base64EncodedString()])
+        rig.fake.delay(Self.upload, seconds: 0.2)
+        Notice.shared.dismiss()
+        files.send([try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")])
+        let began = await eventually { rig.fake.count(Self.upload) == 1 }
+        XCTAssertTrue(began)
+        let message = rig.server.control.inputActivity.expect(in: "block:1a")
+        let said = await eventually { Notice.shared.message == PaneFiles.notSentText(["zz.txt"], messageFirst: true) }
+        XCTAssertTrue(said, Notice.shared.message ?? "nothing said")
+        message.end()
+        XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+        Notice.shared.runAction()
+        let done = SendTarget.done(["zz.txt"], to: files.target)
+        let sent = await eventually { Notice.shared.message == done }
+        XCTAssertTrue(sent, Notice.shared.message ?? "nothing said")
+    }
+
+    /// A folder lands while something lies over the pane, or the pane isn't current: nothing is asked or
+    /// typed there, and the notice says the truth, with the path to copy.
+    func testAFoldersPathsAreOfferedToCopyWhileThePaneIsBehind() {
+        for program in ["zsh", "htop"] {
+            let (files, _, written) = offlinePane(foreground: program)
+            defer { Notice.shared.dismiss() }
+            var asked = 0
+            files.confirmInsert = { _, _, _ in asked += 1 }
+            let ways: [() -> Void] = [
+                { files.isBehind = { true } },
+                { files.isBehind = { false }; files.moment = { (false, { nil }) } },
+            ]
+            for way in ways {
+                way()
+                Notice.shared.dismiss()
+                files.insertSent(["/tmp/a"], done: "Sent a")
+                XCTAssertEqual(Notice.shared.message, "Sent a.")
+                XCTAssertEqual(Notice.shared.actionTitle, "Copy Path")
+                XCTAssertEqual(asked, 0)
+                XCTAssertEqual(written(), [])
+            }
+        }
+    }
+
     /// The copies a Try Again would send are its own: gone with a notice nobody tapped, and still there
     /// for the send that a tap starts.
     func testFilesOfATryAgainNobodyTapsAreRemoved() async throws {

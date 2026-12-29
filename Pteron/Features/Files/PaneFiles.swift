@@ -98,8 +98,6 @@ final class PaneFiles {
     /// sent to it. The catch-up fence alone doesn't count: a large upload makes a slow link's pong
     /// late, which raises it, and the upload would end for that. A new send waits for it (`whenCurrent`).
     var isBehind: () -> Bool = { false } { didSet { sender.isBehind = isBehind } }
-    /// Compose's message is being saved (`GhosttyTerminalView.saving`): nothing may be typed before it.
-    var isSaving: () -> Bool = { false }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -145,6 +143,9 @@ final class PaneFiles {
         sender.target = { [weak self] in self?.target ?? "this computer" }
         sender.computer = { [weak self] in self?.machineName ?? "this computer" }
         sender.sendAgain = { [weak self] files in self?.sendAsFiles(files) }
+        sender.sendTreeAgain = { [weak self] items in
+            if let self { self.sendTree(items) } else { Outgoing.release(items) }
+        }
         picker.onPicked = { [weak self] files in self?.send(files) }
         picker.onPickedInPlace = { [weak self] urls in
             guard let self else { return Outgoing.release(urls) }
@@ -551,8 +552,9 @@ final class PaneFiles {
     }
 
     /// Writes the paths that just landed into the pane, by `PathInsert`'s rules for the program
-    /// there now. Where it takes no path (an ssh in front, a Windows computer), or while a message is
-    /// being saved, the notice says where they are and offers to copy them.
+    /// there now. Where it takes no path (an ssh in front, a Windows computer), while a message is
+    /// being saved, and while the pane isn't current or something lies over it, the notice says where
+    /// they are and offers to copy them.
     func insertSent(_ paths: [String], done: String) {
         let decision = insertDecision
         let texts = paths.compactMap { p -> String? in
@@ -560,7 +562,8 @@ final class PaneFiles {
             return nil
         }
         let copy = Notice.Action(title: "Copy Path") { UIPasteboard.general.string = paths.joined(separator: " ") }
-        guard decision.offered, texts.count == paths.count, !isSaving() else {
+        guard decision.offered, texts.count == paths.count, !isBehind(), moment?().isCurrent != false,
+              !server.control.inputActivity.expects(in: blockID) else {
             return Notice.shared.show(done + ".", style: .neutral, action: copy)
         }
         let text = texts.joined()
@@ -625,8 +628,10 @@ final class PaneFiles {
         Notice.shared.show(Self.notSentText(items.map(\.name)), style: .neutral, action: .tryAgain(items, send: again))
     }
 
-    static func notSentText(_ names: [String]) -> String {
-        "Didn't send \(SendTarget.what(names)): the pane was still reconnecting. Try again in a moment."
+    /// `messageFirst`: a message was being saved, which their paths would have become part of.
+    static func notSentText(_ names: [String], messageFirst: Bool = false) -> String {
+        "Didn't send \(SendTarget.what(names)): "
+            + (messageFirst ? "a message was on its way to this pane. Try again." : "the pane was still reconnecting. Try again in a moment.")
     }
 
     func cancel() { sender.cancel() }
