@@ -1712,6 +1712,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             let keyboard = term.isFirstResponder || composeHoldsKeyboard || findFieldHoldingKeyboard != nil
             if savedHold == nil, keyboard, fitted, let grid = claimWanted { savedHold = (grid, bounds.width) }
             term.focusUntold = true
+            term.builtScroller?.endProgramScroll()
         }
         lockMoved()
         guard !on else { return }
@@ -3215,10 +3216,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// A mouse, wheel or focus report, or the keys of a tap: dropped while the stream catches
-    /// up, because the place it names may be another by now.
+    /// up, because the place it names may be another by now, and under the tab's saved text,
+    /// because the user doesn't see it.
     @discardableResult
     func engineSendReport(_ bytes: [UInt8]) -> Bool {
-        stream.send(report: bytes)
+        !underSaved && stream.send(report: bytes)
     }
 
     func engineSendFocusGained(_ bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
@@ -3235,7 +3237,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let fences = fencesRaised
         stream.sendOnce(text: text, hold: { .seconds(hold()) }, still: { [weak self] in
             guard let self else { return false }
-            return self.fencesRaised == fences && !self.stream.isFenced && still()
+            return self.fencesRaised == fences && !self.stream.isFenced && !self.underSaved && still()
         }, ended: { delivered($0 == .delivered) })
     }
 

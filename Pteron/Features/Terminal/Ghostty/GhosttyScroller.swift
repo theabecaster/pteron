@@ -498,6 +498,15 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         if resetting { dragAccumulator.reset() }
     }
 
+    /// Ends what a finger, a pointer or a flick still scrolls in the program. The next touch starts anew.
+    func endProgramScroll() {
+        stopCoast()
+        for g in [programPan] + pointerScrolls where g.isEnabled {
+            g.isEnabled = false
+            g.isEnabled = true
+        }
+    }
+
     @objc private func pointerScrolled(_ g: UIPanGestureRecognizer) {
         guard let view else { return }
         switch g.state {

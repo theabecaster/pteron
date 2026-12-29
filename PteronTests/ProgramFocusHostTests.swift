@@ -150,6 +150,22 @@ final class ProgramFocusHostTests: XCTestCase {
         withExtendedLifetime(stream) {}
     }
 
+    /// The control connection drops under a flick while the pane's data goes on: the saved text comes
+    /// over a program that is still being scrolled.
+    func testUnderTheTabsSavedTextAFlickEndsAndNoReportLeaves() async {
+        let (host, stream, spy) = await makeHost("\u{1b}[?1000h\u{1b}[?1006h")
+        let wheel = Array("\u{1b}[<64;1;1M".utf8), scroller = host.term.scroller
+        XCTAssertTrue(spy.engineSendReport(wheel))
+        XCTAssertTrue(scroller.startCoast(velocity: 3000, at: CGPoint(x: 5, y: 5)))
+        host.setUnderSaved(true)
+        XCTAssertFalse(scroller.coasting)
+        XCTAssertFalse(spy.engineSendReport(wheel))
+        host.setUnderSaved(false)
+        XCTAssertFalse(scroller.coasting, "it doesn't go on")
+        XCTAssertTrue(spy.engineSendReport(wheel))
+        withExtendedLifetime(stream) {}
+    }
+
     func testAnotherAppInFrontTakesTheFocusAndTheReturnGivesItBack() async {
         let (host, _, spy) = await makeHost()
         host.isActive = true
