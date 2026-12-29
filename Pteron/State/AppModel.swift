@@ -739,7 +739,7 @@ final class AppModel {
                 sampleRex = nil
                 continue
             }
-            // A server that is gone from the list: its helper must let go of this phone, and its secret stop working.
+            // A server that is gone from the list: its helper's secret must stop working.
             let goodbye = push.serverRemoved(id, leaving: OneShotHelper(id, control: s.control))
             root.serverRemoved(id)
             // Its panes off screen go now; one on screen goes as it leaves it (`TerminalHostPool.keep`).

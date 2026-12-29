@@ -105,9 +105,6 @@ struct HelperFailure: Error, Equatable {
     /// The helper has seen the gateway refuse this secret and won't take it again.
     var isSecretDropped: Bool { code == "secret_dropped" || message.contains("secret_dropped") }
 
-    /// The phone is registered there under another identity: another person's, or this one's, reached another way.
-    var isSomeoneElses: Bool { code == "not_your_device" }
-
     /// The line Settings shows: worded from the code, never Beacon's own text, which is for logs.
     func sentence(helper name: String) -> String {
         switch code {

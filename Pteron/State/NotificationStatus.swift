@@ -218,12 +218,6 @@ struct ComputerFacts: Equatable, Sendable {
 
     enum Removal: Equatable, Sendable { case removing, failed }
 
-    /// Another computer in the app that is this one, reached another way. Beacon takes a phone once.
-    struct Through: Equatable, Sendable {
-        var name: String
-        var isOn: Bool
-    }
-
     enum Test: Equatable, Sendable {
         case sent
         case failed(String)
@@ -242,8 +236,8 @@ struct ComputerFacts: Equatable, Sendable {
     /// Another helper answers than the one this phone trusted.
     var changed = false
     var tooOld = false
-    /// The notifications come through that computer.
-    var through: Through?
+    /// The computer the notifications come through: the same one, in the app a second time.
+    var through: String?
     var link = Link.connected
     /// The notification service asked this phone to wait before it tries again.
     var limit: RateLimit?
@@ -316,9 +310,8 @@ struct ComputerStatus: Equatable, Sendable {
     static let fullLine = "Too many computers for this \(DeviceWord.current)"
 
     /// The line of a computer that is in the app a second time, reached another way. Nothing is wrong there.
-    static func throughLine(_ other: ComputerFacts.Through, name: String) -> String {
-        let other = (name: other.name == name ? "the other \(name)" : other.name, isOn: other.isOn)
-        return other.isOn ? "Notifications come through \(other.name)" : "Same computer as \(other.name), where notifications are off"
+    static func throughLine(_ other: String, name: String) -> String {
+        "Notifications come through \(other == name ? "the other \(name)" : other)"
     }
 
     /// The first state that applies decides the row: Removing, Turns off when the computer is

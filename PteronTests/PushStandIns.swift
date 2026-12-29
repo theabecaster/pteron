@@ -196,6 +196,9 @@ final class HelperStandIn: HelperChannel {
         /// may take it over as Beacon's own user does. Nil: it isn't asked.
         var holder: UUID?
         var takesOver: Set<UUID>?
+        /// Those that come the same way: one person to Beacon.
+        var alike: Set<UUID> = []
+        func isHeld(for computer: UUID) -> Bool { holder == computer || holder.map { alike.isSuperset(of: [$0, computer]) } == true }
         var knownAs: [String?] = []
         /// Counts connections. Nil while the computer cannot be reached.
         var serial: Int? = 1
@@ -332,7 +335,7 @@ final class HelperStandIn: HelperChannel {
 
     func name(_ computer: UUID) -> String { all[computer]?.name ?? "" }
 
-    func isOverSSH(_ computer: UUID) -> Bool { all[computer]?.isOverSSH == true }
+    func isOverSSH(_ computer: UUID) -> Bool { all[computer].map { $0.isOverSSH || $0.takesOver?.contains(computer) == true } ?? false }
 
     func clients(_ computer: UUID) async -> [JSONObject]? {
         guard let c = all[computer], c.serial != nil else { return nil }
@@ -387,7 +390,7 @@ final class HelperStandIn: HelperChannel {
             c.calls.append(action)
             guard let secret = args.str("push_secret"), !secret.isEmpty else { return refuse("bad_request") }
             if c.dropped.contains(secret) { return refuse("secret_dropped") }
-            if let own = c.takesOver, let holder = c.holder, holder != computer, !own.contains(computer) { return refuse("not_your_device") }
+            if let own = c.takesOver, c.holder != nil, !c.isHeld(for: computer), !own.contains(computer) { return refuse("not_your_device") }
             c.holder = computer
             // Left out, a registration with the secret the helper holds keeps its pause.
             c.paused = args.bool("paused") ?? (c.paused && c.secret == secret)
@@ -425,7 +428,7 @@ final class HelperStandIn: HelperChannel {
             return .success(["private": value, "registered": true])
         case "unregister_push":
             c.calls.append(action)
-            if let own = c.takesOver, c.holder != computer, !own.contains(computer) { return .success(["removed": false]) }
+            if let own = c.takesOver, !c.isHeld(for: computer), !own.contains(computer) { return .success(["removed": false]) }
             c.holder = nil
             // Like Beacon, which takes its hooks out for a phone it has, and has it no more afterwards.
             let left = c.secret == nil ? [:] : c.hooksLeft
@@ -435,7 +438,7 @@ final class HelperStandIn: HelperChannel {
         case "push_presence":
             c.calls.append(action)
             c.presence.append(args.bool("active") ?? false)
-            return .success(["registered": c.secret != nil])
+            return .success(["registered": c.secret != nil && (c.takesOver == nil || c.isHeld(for: computer))])
         case "send_test":
             c.calls.append(action)
             guard c.secret != nil else { return refuse("not_registered") }

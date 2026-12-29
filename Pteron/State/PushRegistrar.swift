@@ -305,6 +305,9 @@ final class PushRegistrar {
             link = .connected
         } else if case .failed = helpers[id] {
             link = .failed
+        } else if case .through = helpers[id] {
+            // It counts while `through` has that computer's name.
+            link = .failed
         } else if reconciler.stopped.contains(id) {
             link = .failed
         } else {
@@ -329,10 +332,10 @@ final class PushRegistrar {
             .judged(against: release?.latest)
     }
 
-    /// The computer this one's notifications come through, while that is so.
-    private func through(_ id: UUID) -> ComputerFacts.Through? {
-        guard case .through(let other) = helpers[id], let s = server(other) else { return nil }
-        return .init(name: s.config.name, isOn: !prefs.notificationsOff.contains(other))
+    /// The name of the computer this one's notifications come through, while they do.
+    private func through(_ id: UUID) -> String? {
+        guard case .through(let other) = helpers[id], case .running = helpers[other], !prefs.notificationsOff.contains(other) else { return nil }
+        return server(other)?.config.name
     }
 
     /// The version a computer's helper last gave: its status first, then its answer to the
@@ -1010,8 +1013,8 @@ final class PushRegistrar {
         if was { apply(by: .person) }
     }
 
-    /// The server was removed from the app: its helper lets go of this phone, its secret stops working and
-    /// its pin is forgotten. The task needs `leaving`, the server's connection, until it ends.
+    /// The server was removed from the app: its helper's secret stops working, its pin is forgotten, and
+    /// the helper is asked to forget this phone. The task needs `leaving`, the server's connection, until it ends.
     @discardableResult
     func serverRemoved(_ id: UUID, leaving: HelperChannel? = nil) -> Task<Void, Never>? {
         versions[id] = nil
@@ -1280,7 +1283,8 @@ final class ServerHelpers: HelperChannel {
 }
 
 /// A computer's own connection while it leaves the app, which has it no longer in its list. Also one short
-/// connection to one computer's Beacon, for a button of a notification while the app is not in front. Its label carries the device id, by which Beacon knows this phone. It attaches to no session,
+/// connection to one computer's Beacon, for a button of a notification while the app is not in front. Its
+/// label carries the device id, by which Beacon knows this phone. It attaches to no session,
 /// asks for no pane and never says that the app is open (`push_presence`), so Beacon goes on sending
 /// notifications. One attempt: a connection that fails is not made again.
 @MainActor
