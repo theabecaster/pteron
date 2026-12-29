@@ -55,10 +55,11 @@ pub fn main(path: &str) {
     set(path);
     BEFORE.set(sudo_files()).unwrap();
     logs_in();
-    let all: [(&str, fn()); 21] = [
+    let all: [(&str, fn()); 22] = [
         ("the line that the person pastes installs and pairs", the_line),
         ("a file that isn't the right one is never started", wrong_file),
         ("Ctrl-C while the line waits leaves nothing of it", line_stopped),
+        ("nor does a terminal that is closed", line_hung_up),
         ("refused, and nothing written", refused),
         ("removed twice, nothing is left", removed),
         ("what can't be removed is said, and never that approvals ended when they may not have", stuck),
@@ -339,6 +340,23 @@ fn wrong_file() {
 }
 
 fn line_stopped() {
+    line_ended(|mut terminal| {
+        terminal.types("\x03");
+        let (code, seen) = terminal.end();
+        assert_ne!(code, 0, "{seen}");
+    });
+}
+
+/// The window is closed, or SSH is lost: the kernel hangs up, and nothing can be written there any more.
+fn line_hung_up() {
+    line_ended(|mut terminal| {
+        // Our end was open only here, so this closes it.
+        terminal.master = File::open("/dev/null").unwrap();
+        terminal.child.wait().unwrap();
+    });
+}
+
+fn line_ended(how: fn(Terminal)) {
     remove();
     let mut phone = Phone::new("asker");
     let mut terminal = paste(&line(&hash(program())));
@@ -349,9 +367,7 @@ fn line_stopped() {
     meeting.say(&shown.confirm);
     terminal.sees("another program: ");
     assert!(std::fs::read_dir("/root").unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("pteron.")));
-    terminal.types("\x03");
-    let (code, seen) = terminal.end();
-    assert_ne!(code, 0, "{seen}");
+    how(terminal);
     // Where sudo runs the line in the terminal itself, the shell above it can end first.
     wait_for("the line's end", || !Command::new("pgrep").args(["-f", "/root/pteron.XXXXXX"]).output().unwrap().status.success());
     no_trace_of_the_line();

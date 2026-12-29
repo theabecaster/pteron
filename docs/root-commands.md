@@ -138,13 +138,33 @@ the push names the computer by its Tailscale address, and that is how the app fi
 Tailscale's HTTPS address for Rex on the computer, though not on the phone. Where Rex has none, Beacon's status has no `root`, so the
 item isn't there, and `pteron-sudo` hears at once that no phone can be asked.
 
-A computer whose notifications are off on this phone is not set up: it would never be asked. The first page says so in the place
-of Continue.
+A computer whose notifications are off on this phone is not set up: it would never be asked. Nor is any on a phone without Face ID or
+Touch ID, or with it off for the app, since nothing else can approve. The first page says so in the place of Continue, before anything
+is run at the computer (`RootSetup.first`).
 
 **Forget…** on the same screen deletes the pairing with both keys, and so does removing the computer from the app. The program stays on the computer until
 `sudo /opt/pteron-root/bin/pteron-root remove`.
 
 One phone for each computer: pairing another takes the first one's place.
+
+## A command that hangs
+
+An approved command runs to its end, however long that takes, and nothing else can be asked meanwhile. `pteron-sudo` names it
+to whoever asks next, and after ten minutes also how to end it. An update may well take that long, so look first. At the computer:
+
+```sh
+sudo systemctl kill -s KILL 'pteron-root@*.service'
+```
+
+This ends the command with everything it started, and a request that waits. A package tool stops halfway. On a system with apt, finish
+what it began:
+
+```sh
+sudo dpkg --configure -a
+```
+
+**Settings files that somebody changed.** apt and pacman keep yours and put the new one beside it. dnf keeps yours only if the
+package marks the file `noreplace`. Otherwise it puts the new one in place and saves yours as `.rpmsave`.
 
 ## Trying it
 

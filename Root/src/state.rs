@@ -223,3 +223,18 @@ impl Record {
         self.file.write_all_at(&[ENDED], 0)
     }
 }
+
+/// After ten minutes it also says how a command that hangs is ended. The caller can't do that itself.
+pub fn busy(holder: Option<(u64, String)>, now: u64) -> String {
+    let named = holder.map_or(String::new(), |(since, command)| {
+        let minutes = now.saturating_sub(since) / 60;
+        let since = match minutes {
+            0 => "less than a minute ago".into(),
+            1 => "1 minute ago".into(),
+            _ => format!("{minutes} minutes ago"),
+        };
+        let hangs = if minutes < 10 { "" } else { " If it hangs, the person can end it: sudo systemctl kill -s KILL 'pteron-root@*.service'" };
+        format!(" It is: {command}, asked for {since}.{hangs}")
+    });
+    format!("Another command is waiting or running. Nothing was asked.{named}")
+}

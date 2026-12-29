@@ -359,3 +359,12 @@ fn a_change_of_a_file_that_the_package_list_is_made_from_is_seen() {
     std::os::unix::fs::symlink(&lists, at("lists/round")).unwrap();
     assert!(Sources::look(&[lists.to_str().unwrap()]).is_err());
 }
+
+#[test]
+fn a_long_command_comes_with_the_way_to_end_it() {
+    let said = |minutes: u64| crate::state::busy(Some((1000, "apt-get upgrade -y".into())), 1000 + minutes * 60);
+    assert_eq!(said(9), "Another command is waiting or running. Nothing was asked. It is: apt-get upgrade -y, asked for 9 minutes ago.");
+    assert_eq!(said(10), "Another command is waiting or running. Nothing was asked. It is: apt-get upgrade -y, asked for 10 minutes ago. \
+        If it hangs, the person can end it: sudo systemctl kill -s KILL 'pteron-root@*.service'");
+    assert_eq!(crate::state::busy(None, 1000), "Another command is waiting or running. Nothing was asked.");
+}

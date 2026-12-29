@@ -20,7 +20,7 @@ enum RootProgram {
 
     /// `Root/setup.txt`, with the file's name and hash in it.
     static func install(_ arch: RootArch, hash: String) -> String {
-        #"/usr/bin/sudo -k /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root ACCOUNT="$(/usr/bin/id -u)" /bin/sh -c 'trap : INT; umask 077; d=$(mktemp -d /root/pteron.XXXXXX) && cp "$0" $d/p && cd $d && echo "\#(hash)  p" | sha256sum -c --quiet && chmod 700 p && ./p install; e=$?; rm -r $d; exit $e' "$PWD/\#(file(arch))""#
+        #"/usr/bin/sudo -k /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root ACCOUNT="$(/usr/bin/id -u)" /bin/sh -c 'trap : INT HUP TERM; umask 077; d=$(mktemp -d /root/pteron.XXXXXX) && cp "$0" $d/p && cd $d && echo "\#(hash)  p" | sha256sum -c --quiet && chmod 700 p && ./p install; e=$?; rm -r $d; exit $e' "$PWD/\#(file(arch))""#
     }
 
     /// For a computer that is paired already: there the install line only updates the program and pairs nobody.

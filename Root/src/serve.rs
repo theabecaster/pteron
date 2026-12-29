@@ -12,7 +12,7 @@ use pteron_root::phone::FromPhone;
 use pteron_root::program::{self, on_disk};
 use pteron_root::seal;
 use pteron_root::sources::Sources;
-use pteron_root::state::{Kept, Lock, Record, State};
+use pteron_root::state::{self, Kept, Lock, Record, State};
 use pteron_root::stored::Pairing;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -209,16 +209,7 @@ fn not_run(number: u32, record: Record, stop: Stop) -> Stop {
 }
 
 fn busy(state: &State) -> String {
-    let named = state.holder().map_or(String::new(), |(since, command)| {
-        let minutes = now().as_secs().saturating_sub(since) / 60;
-        let since = match minutes {
-            0 => "less than a minute ago".into(),
-            1 => "1 minute ago".into(),
-            _ => format!("{minutes} minutes ago"),
-        };
-        format!(" It is: {command}, asked for {since}.")
-    });
-    format!("Another command is waiting or running. Nothing was asked.{named}")
+    state::busy(state.holder(), now().as_secs())
 }
 
 /// Everything that was true when the phone was asked must still be true. The clock and the
