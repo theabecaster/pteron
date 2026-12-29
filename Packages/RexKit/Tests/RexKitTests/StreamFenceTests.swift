@@ -1204,4 +1204,73 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, [])
         XCTAssertEqual(link.startedNow, started)
     }
+
+    // MARK: A picture over the screen
+
+    func testAKeyHeldWhenAPictureCoversItsScreenIsDroppedWithOneNotice() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "y")
+        s.screenCovered()
+        XCTAssertEqual(notices, [waiting])
+        s.send(text: "\r")
+        // Nothing else came: the screen is the one the key was typed at, and still it stays out.
+        socket.push(FakeLink.welcome())
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        XCTAssertEqual(notices, [waiting])
+        s.send(text: "after")
+        let sent = await eventually { link.written == ["after"] }
+        XCTAssertTrue(sent, "the live screen takes keys, and the next fence starts afresh")
+    }
+
+    func testAPictureOverAPaneNobodyTypedInSaysNothing() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.screenCovered()
+        XCTAssertTrue(s.send(text: "a"), "without a fence there is nothing to cover")
+        _ = await eventually { link.written == ["a"] }
+        let socket = await dropAndWaitForResume(link, s)
+        s.screenCovered()
+        socket.push(FakeLink.welcome())
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertEqual(notices, [])
+        // The next fence holds keys again.
+        let next = await dropAndWaitForResume(link, s)
+        s.send(text: "b")
+        next.push(FakeLink.welcome())
+        let sent = await eventually { link.written == ["a", "b"] }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(notices, [])
+    }
+
+    func testNothingTypedUnderAPictureIsSentThoughTheScreenComesBackTheSame() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        sink.screenItHeld = true
+        log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap])
+        s.setClaimPending(true)
+        let socket = await dropAndWaitForResume(link, s)
+        s.screenCovered()
+        // The start of a command under the picture; the rest after a touch took the picture away.
+        s.send(text: "rm -rf ")
+        s.send(text: "build\r")
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.resize(cols: 60, rows: 40, owner: "client:test"))
+        await settle()
+        s.setClaimPending(false)
+        await settle()
+        XCTAssertTrue(s.isFenced, "the redraw for our resize is still waited for")
+        XCTAssertTrue(s.awaitsRedraw)
+        socket.push(Array("\u{1b}[2J$ ".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        XCTAssertEqual(notices.count, 1)
+    }
 }

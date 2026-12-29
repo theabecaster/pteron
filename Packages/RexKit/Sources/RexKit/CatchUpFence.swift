@@ -44,6 +44,10 @@ import Foundation
 ///   After a drop, every later key of the same fence is dropped too, silently: the rest of a
 ///   line whose start was dropped must not arrive alone.
 ///
+/// **Under a picture** (`screenCovered`): the host may show a still image of the newer screen while
+/// the history behind it arrives. Keys held so far are dropped, and nothing is held or sent until
+/// the fence is down, whatever the screen comes back as.
+///
 /// **Input queued before the fence went up** and not yet sent (typed without a connection, or
 /// behind a request that is out) waits for it too, in the stream's queue: sent when the fence
 /// comes down over an exact screen, dropped with the same notice otherwise (`onStale`). With
@@ -115,6 +119,9 @@ final class CatchUpFence {
     private var held: [UInt8] = []
     /// Something was dropped during this fence: nothing more is held, and the user was told.
     private var dropped = false
+    /// Another screen covers the one keys were typed at (`screenCovered`): nothing more is held or
+    /// sent, whatever the screen comes back as.
+    private var covered = false
     private var waiters: [@MainActor () -> Void] = []
 
     /// Counts fences: a wait begun under an older one does nothing.
@@ -158,6 +165,7 @@ final class CatchUpFence {
         resized = false
         redrawing = false
         dropped = false
+        covered = false
         changedSince = false
         held.removeAll()
         wasReady = false
@@ -252,6 +260,7 @@ final class CatchUpFence {
         discardHeld()
         waiters.removeAll()
         dropped = false
+        covered = false
         guard isUp else { return }
         isUp = false
         onChange?(false)
@@ -263,7 +272,7 @@ final class CatchUpFence {
     func hold(_ bytes: [UInt8]) -> Bool {
         guard isUp else { return false }
         // A pane that shows nothing has no screen to type at; after a drop the rest goes too.
-        guard exact || overScreen, !dropped else {
+        guard exact || overScreen, !dropped, !covered else {
             onDiscarded?()
             drop()
             return true
@@ -277,6 +286,15 @@ final class CatchUpFence {
     func noteDropped() {
         guard isUp else { return }
         drop()
+    }
+
+    /// The host laid a picture of a newer screen over the one keys were typed at: what is held was
+    /// not typed at it, and a picture takes no input. The user is told only if something is lost.
+    /// Lasts until the fence comes down, also when the picture goes before that.
+    func screenCovered() {
+        guard isUp else { return }
+        if !held.isEmpty { drop() }
+        covered = true
     }
 
     /// Runs `body` now if the fence is down, else when it comes down. Never if the stream is
@@ -385,10 +403,10 @@ final class CatchUpFence {
         let keys = held
         // Over a screen that changed, the keys go only if it came back the same: a program that
         // redrew for a new size, or for the size it had, shows what the user typed at.
-        let same = !keys.isEmpty && !exact && overScreen && !dropped && (sameScreen?() ?? false)
+        let same = !keys.isEmpty && !exact && overScreen && !dropped && !covered && (sameScreen?() ?? false)
         // What waits in the queue was typed before the held keys: both go, in that order, or
         // neither, so a later key never arrives without the ones before it.
-        let send = (exact || same) && !dropped
+        let send = (exact || same) && !dropped && !covered
         if !send {
             if !keys.isEmpty { drop() }
             if onStale?() == true, !dropped {
