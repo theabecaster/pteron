@@ -34,3 +34,4 @@
 - Put your computers in the order you want: Settings, Computers, Edit.
 - Answer Agents: read what Codex or Claude Code asks and allow it, deny it or choose an answer, from its notification or the pane's menu. Qwen Code's commands can be answered from their notification. Needs Pteron Beacon 0.13.0.
 - Tap or answer notifications from computers added with SSH. Needs Pteron Beacon 0.13.0.
+- Approve Root Commands: agents on a Linux computer can ask to install packages or restart services, and you allow each command with Face ID. Needs a new Pteron Beacon and a one-time setup on the computer.

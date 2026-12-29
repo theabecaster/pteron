@@ -390,9 +390,9 @@ struct RootSetupTests {
     @Test func thePublishedHashesAreWholeOrNone() throws {
         #expect(RootProgram.hashes.isEmpty || Set(RootProgram.hashes.keys) == Set(RootArch.allCases))
         for hash in RootProgram.hashes.values { #expect(hash.count == 64 && hash.allSatisfy { "0123456789abcdef".contains($0) }) }
-        // iOS shows this to everybody who turns on Require Face ID, so it names root commands from then on only.
+        // What iOS shows before the first Face ID.
         let why = try #require(Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription") as? String)
-        #expect(why.contains("root command") == !RootProgram.hashes.isEmpty, "add: and each time you approve a root command for a computer")
+        #expect(why.contains("each time you approve a root command for a computer"))
         // Without one there is nothing to run, and Continue starts nothing.
         let w = RootWorld(), setup = RootSetup(id: w.id, computer: "Studio", arch: .x86, hashes: [:], center: w.center, isInFront: { true })
         setup.start()

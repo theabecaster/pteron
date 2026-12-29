@@ -111,9 +111,8 @@ there it ends by itself, after 10 minutes without the phone or 5 without the dig
 
 **For a release of the root program**: `Root/package.sh` writes `Root/dist/setup-<arch>.txt`. Put both hashes into
 `RootProgram.hashes` and the version of `Root/Cargo.toml` into `RootProgram.version`; it must not be older than `RootVersion.oldest`,
-or every command is refused as too old (`RootSetupTests`). While `hashes` is empty no computer is offered the setup, and nothing
-in the app names root commands. With the hashes, `NSFaceIDUsageDescription` in `Pteron/Info.plist` gets ", and each time you approve a
-root command for a computer" at its end (`RootSetupTests` asks for it).
+or every command is refused as too old (`RootSetupTests`). While `hashes` is empty no computer is offered the setup; only the Face ID
+text (`NSFaceIDUsageDescription`) names root commands then. All steps in their order: [release.md](release.md), The root program.
 
 **Pairing** (`RootSetup`): one tap on Continue answers one commitment.
 

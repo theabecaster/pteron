@@ -140,7 +140,7 @@ in Control Center can keep the name of its action until you tap it.
 
 If you set up a Linux computer to ask your phone before it runs a command as root, the command is
 encrypted on that computer for your phone alone. Beacon and the push service pass it on and cannot read
-it. The notification says only which computer asks. The app keeps the command in memory while it is on
+it. The notification says at most which computer asks. The app keeps the command in memory while it is on
 screen, and never saves or logs it. The keys for this are made in your phone's Secure Enclave and never
 leave it. **Forget** in the app deletes them, and so does removing the computer. iOS checks your face or
 fingerprint for each approval and never gives it to the app. The app gets the result, and stores a code
@@ -180,7 +180,8 @@ devices. The watch gets it from your iPhone. They do not send it anywhere else.
 ## Other services
 
 - **GitHub.** When you install or update Beacon, the app reads Beacon's release information from
-  the Pteron project on GitHub, and your computer downloads Beacon and its updates from there.
+  the Pteron project on GitHub, and your computer downloads Beacon and its updates from there. It also downloads the program for
+  root commands from there, if you set those up.
   GitHub's privacy policy applies to those downloads.
 - **Tailscale and Rex.** Unless you use SSH, your devices reach your computers through Tailscale.
   Your sessions run in Rex. Their own privacy policies apply to them.
