@@ -641,7 +641,7 @@ mod tests {
     }
 
     fn block(b: &str) -> BlockRef {
-        BlockRef { server: SERVER.into(), session_id: "session:s1".into(), block_id: b.into() }
+        BlockRef { server: SERVER.into(), at: String::new(), session_id: "session:s1".into(), block_id: b.into() }
     }
 
     fn event(category: PushCategory, record: &str, text: &str) -> PushIntent {

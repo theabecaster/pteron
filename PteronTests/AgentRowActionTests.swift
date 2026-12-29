@@ -11,7 +11,7 @@ import Testing
     static let block = "block:1a"
     static let write = "\(ServerEventsTests.terminal).write"
 
-    static func asks(_ at: String?) -> JSONObject {
+    nonisolated static func asks(_ at: String?) -> JSONObject {
         var r: JSONObject = ["id": "claude", "app": "claude", "state": "blocked", "kind": "permission", "msg": "Run it?"]
         r["updated_at"] = at
         return r
@@ -27,8 +27,8 @@ import Testing
         var only: String?
         var onScreen = false
 
-        init(_ record: JSONObject) async throws {
-            rig = try await ServerEventsTests.Rig(revision: 33)
+        init(_ record: JSONObject, lock: AppLock? = nil) async throws {
+            rig = try await ServerEventsTests.Rig(revision: 33, lock: lock)
             rig.setStatus(AgentRowActionTests.block, [record])
             rig.fake.reply(AgentRowActionTests.write, [:])
             await rig.connect()
@@ -222,6 +222,30 @@ import Testing
             w.hears(news)
             #expect(await channel.write("\u{1b}", session: "session:1", block: Self.block, within: 60) { true } == .refused)
             #expect(w.typed.isEmpty)
+        }
+    }
+
+    /// The app locks while the pane is read: what was tapped before that is not typed after it.
+    @Test func aLockEndsWhatHasntLeft() async throws {
+        for locks in [false, true] {
+            let world = AppLockTests.World()
+            let lock = AppLock(on: true, parts: world.parts)
+            lock.unlock()
+            await world.settle()
+            world.answer(.passed)
+            await world.settle()
+            #expect(lock.state == .open)
+            let w = try await World(Self.asks("1"), lock: lock)
+            defer { w.rig.stop() }
+            let shown = try #require(w.shown)
+            let status = GlanceActionsTests.status
+            w.rig.fake.onRequest { r in
+                guard r.method == status else { return nil }
+                DispatchQueue.main.sync { MainActor.assumeIsolated { AppLockTests.away(lock, world, locks ? 60 : 59) } }
+                return .result(["records": [AgentRowActionTests.asks("1")]])
+            }
+            await w.rig.model.act(.enter, on: AgentKey(sessionID: "session:1", windowID: "window:1", blockID: Self.block), showing: shown, server: w.server)
+            #expect(w.typed == (locks ? [] : ["\r"]) && lock.locks == (locks ? 1 : 0))
         }
     }
 

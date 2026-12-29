@@ -75,11 +75,11 @@ struct LastAnswerSheet: View {
     private func content(_ theme: TermTheme, _ style: AnswerStyle) -> some View {
         switch model.phase {
         case .permission(let problem):
-            AnswerQuestion(computer: model.computer, problem: problem, theme: theme, onAllow: model.allow, onNotNow: onClose)
+            AgentAccessQuestion(offer: model.offer, computer: model.computer, problem: problem, theme: theme, onAllow: model.allow, onNotNow: onClose)
         case .allowing(let tab):
-            AllowPane(server: server, tab: tab, text: AnswerCopy.allowing(model.computer), theme: theme, onNotNow: onClose)
-        case .allowed:
-            StatusLine(glyph: "checkmark.circle", text: AnswerCopy.notNext, theme: theme, button: ("Show Pane", onPane))
+            AllowPane(server: server, tab: tab, text: AccessCopy.allowing(model.computer), theme: theme, onNotNow: onClose)
+        case .allowed(let note):
+            StatusLine(glyph: "checkmark.circle", text: note.map { AccessCopy.allowed(note: $0) + "\n\n" + AnswerCopy.notNext } ?? AnswerCopy.notNext, theme: theme, button: ("Show Pane", onPane))
         case .reading, .closed:
             SlowSpinner()
         case .failed(let why):
@@ -142,78 +142,6 @@ struct LastAnswerSheet: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-    }
-}
-
-/// "Read Answers From <computer>?", once for each computer.
-private struct AnswerQuestion: View {
-    let computer: String
-    let problem: String?
-    let theme: TermTheme
-    let onAllow: () -> Void
-    let onNotNow: () -> Void
-
-    var body: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(spacing: 14) {
-                    Text(AnswerCopy.askTitle(computer)).font(.title3.weight(.semibold)).foregroundStyle(theme.fg)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(AnswerCopy.ask).font(.callout).foregroundStyle(theme.chrome.secondary)
-                    if let problem { Text(problem).font(.callout).foregroundStyle(theme.chrome.blocked) }
-                    Button(action: onAllow) {
-                        Text("Allow").fontWeight(.semibold)
-                            .foregroundStyle(theme.bg)
-                            .frame(maxWidth: 280, minHeight: 34)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.top, 8)
-                    Button("Not Now", action: onNotNow).frame(minHeight: 44)
-                }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-                .padding(24)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
-    }
-}
-
-/// The tab of the computer in which Allow runs, live, while it does. It takes no touches, so nothing
-/// can be typed into it.
-private struct AllowPane: View {
-    let server: ServerConnection
-    let tab: AllowTab?
-    let text: String
-    let theme: TermTheme
-    let onNotNow: () -> Void
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        VStack(spacing: 14) {
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small).accessibilityLabel("Allowing")
-                Text(text).font(.callout).foregroundStyle(theme.chrome.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            ZStack {
-                theme.bg
-                if let tab {
-                    SetupDetailsTerminal.Mirror(server: server, sessionID: tab.session, blockID: tab.block, theme: theme)
-                        .padding(8)
-                        .allowsHitTesting(false)
-                }
-            }
-            .clipShape(shape)
-            .overlay(shape.stroke(theme.chrome.divider, lineWidth: 1))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("The tab on the computer")
-            Button("Not Now", action: onNotNow).frame(minHeight: 44)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
     }
 }
 

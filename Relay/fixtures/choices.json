@@ -1,0 +1,271 @@
+{
+ "about": "What the app signs for an agent's requests, and the requests as Beacon gives them (Relay/README.md, step 13). Beacon's tests make this and the app's read it. The key and the ids are those of agents.json.",
+ "allow": {
+  "names": [
+   "answers",
+   "choices",
+   "hooks"
+  ],
+  "seal": "1KSg5GSa6HdR2y2gcX6Yuh8GSSeBoEMG7PMEKHKSiCU=",
+  "signed": "rexduo-agents-allow-v1\nanswers,choices,hooks\n84WE7uq7ZlmWE4KUtSYgwYGf0vAVtBfoZSys/Bz9cqs=\nabcd1234\nrelay-1\napp-client-1"
+ },
+ "answers": [
+  {
+   "action_id": "0123456789abcdef0123456789abcdef",
+   "answer": "{\"decision\":\"d0\"}",
+   "id": "00112233445566ff",
+   "signature": "rLiNOlqJiR7gzYraKsKNDpreTy+ee58LZjNm2fRQXkpL7YFWKNe3P9ZqIXzeUL6XSrkbWAnyhNqAdWDYNKJdDQ==",
+   "signed": "rexduo-agents-choice-answer-v1\nrelay-1\napp-client-1\n00112233445566ff\n0123456789abcdef0123456789abcdef\n3895edd81791c9d2c91ed47da82dcafc8abcf1217ae67dc9bbe78cc2208547b9"
+  },
+  {
+   "action_id": "0123456789abcdef0123456789abcdef",
+   "answer": "{\"answers\":[{\"question\":\"q0\",\"options\":[\"o1\"],\"text\":null},{\"question\":\"q1\",\"options\":[\"o0\",\"o1\"],\"text\":\"é 漢\"}]}",
+   "id": "00112233445566ff",
+   "signature": "xgYoILWZ8JeKtF/xQv1bY7zExBMmsl9o5ZVMV6Z+csrugHP5/vKJxKoGZV5+/PrRck2ZSh5lvAJ9BkdGd+XeBQ==",
+   "signed": "rexduo-agents-choice-answer-v1\nrelay-1\napp-client-1\n00112233445566ff\n0123456789abcdef0123456789abcdef\n5afa96184529407a1fa54761ce4f7dc685d9d05cf8dbfe3d9cb4d08beb9f2cad"
+  }
+ ],
+ "choices": {
+  "ask": {
+   "signature": "6/+Xw/V3qG4XT/yWf/5CvZwBTJjVpZ+y5PJWj1f4pr8aWObUsOP8uoZqD9/Ltdr2VqVC6g63ci1KU96eRV3PAg==",
+   "signed": "rexduo-agents-choices-v1\nrelay-1\napp-client-1\nask:00112233445566ff"
+  },
+  "pane": {
+   "signature": "mEJ25wipc1GkqZu1YN/hGhNKqMq9DDrUnHnvCANiHMqrfKSq76xRepjLagDJ9yYL5ZsHA0rmbMPqhYddpUQYDQ==",
+   "signed": "rexduo-agents-choices-v1\nrelay-1\napp-client-1\npane:session:1\nblock:1"
+  }
+ },
+ "requests": {
+  "a change": {
+   "agent": "claude-code",
+   "asked_at": "2026-12-27T10:00:00Z",
+   "block": "block:1",
+   "decisions": [
+    {
+     "id": "d0",
+     "label": "Allow Once",
+     "role": "allow"
+    },
+    {
+     "id": "d1",
+     "label": "Deny",
+     "role": "deny"
+    }
+   ],
+   "details": [
+    {
+     "name": "file",
+     "text": "/app/a"
+    },
+    {
+     "name": "change",
+     "text": "- one"
+    },
+    {
+     "name": "change",
+     "text": "+ two\n+ three"
+    },
+    {
+     "name": "input",
+     "text": "replace_all: true"
+    }
+   ],
+   "id": "00112233445566ff",
+   "kind": "permission",
+   "questions": [],
+   "session": "session:1",
+   "summary": {
+    "findings": [],
+    "text": "Change a: 1 line out, 2 lines in, everywhere they are"
+   },
+   "title": "Change a file?",
+   "whole": true
+  },
+  "a command": {
+   "agent": "claude-code",
+   "asked_at": "2026-12-27T10:00:00Z",
+   "block": "block:1",
+   "decisions": [
+    {
+     "id": "d0",
+     "label": "Allow Once",
+     "role": "allow"
+    },
+    {
+     "id": "d1",
+     "label": "Deny",
+     "role": "deny"
+    }
+   ],
+   "details": [
+    {
+     "name": "command",
+     "text": "rm -r build‹U+202E›"
+    },
+    {
+     "name": "folder",
+     "text": "/app"
+    },
+    {
+     "name": "reason",
+     "text": "Clean up"
+    }
+   ],
+   "id": "00112233445566ff",
+   "kind": "permission",
+   "questions": [],
+   "session": "session:1",
+   "summary": {
+    "findings": [
+     {
+      "name": "unclear",
+      "text": "Hard to check. Read it closely."
+     },
+     {
+      "name": "deletes",
+      "text": "Deletes files"
+     }
+    ],
+    "text": "Run a command"
+   },
+   "title": "Run a command?",
+   "whole": true
+  },
+  "a short command": {
+   "agent": "claude-code",
+   "asked_at": "2026-12-27T10:00:00Z",
+   "block": "block:1",
+   "decisions": [
+    {
+     "id": "d0",
+     "label": "Allow Once",
+     "role": "allow"
+    },
+    {
+     "id": "d1",
+     "label": "Deny",
+     "role": "deny"
+    }
+   ],
+   "details": [
+    {
+     "name": "command",
+     "text": "npm test"
+    },
+    {
+     "name": "folder",
+     "text": "/app"
+    },
+    {
+     "name": "reason",
+     "text": "Look around"
+    }
+   ],
+   "id": "00112233445566ff",
+   "kind": "permission",
+   "notice": "Run the project's script \"test\" with npm\nnpm test\nIn /app",
+   "questions": [],
+   "session": "session:1",
+   "summary": {
+    "findings": [],
+    "text": "Run the project's script \"test\" with npm"
+   },
+   "title": "Run a command?",
+   "whole": true
+  },
+  "questions": {
+   "agent": "claude-code",
+   "asked_at": "2026-12-27T10:00:00Z",
+   "block": "block:1",
+   "decisions": [],
+   "details": [],
+   "id": "00112233445566ff",
+   "kind": "question",
+   "questions": [
+    {
+     "header": "Header",
+     "id": "q0",
+     "multiple": false,
+     "options": [
+      {
+       "description": "The first",
+       "id": "o0",
+       "label": "A"
+      },
+      {
+       "description": "The second",
+       "id": "o1",
+       "label": "B"
+      }
+     ],
+     "other": true,
+     "text": "Which one?"
+    },
+    {
+     "header": "Header",
+     "id": "q1",
+     "multiple": true,
+     "options": [
+      {
+       "description": "The first",
+       "id": "o0",
+       "label": "A"
+      },
+      {
+       "description": "The second",
+       "id": "o1",
+       "label": "B"
+      }
+     ],
+     "other": true,
+     "text": "Which ones?"
+    }
+   ],
+   "session": "session:1",
+   "title": "Claude has a question.",
+   "whole": true
+  },
+  "too long to be shown whole": {
+   "agent": "claude-code",
+   "asked_at": "2026-12-27T10:00:00Z",
+   "block": "block:1",
+   "decisions": [
+    {
+     "id": "d1",
+     "label": "Deny",
+     "role": "deny"
+    }
+   ],
+   "details": [
+    {
+     "name": "command",
+     "text": "x"
+    },
+    {
+     "name": "folder",
+     "text": "/app"
+    }
+   ],
+   "id": "00112233445566ff",
+   "kind": "permission",
+   "questions": [],
+   "session": "session:1",
+   "summary": {
+    "findings": [
+     {
+      "name": "unclear",
+      "text": "Hard to check. Read it closely."
+     }
+    ],
+    "text": "Run a long command"
+   },
+   "title": "Run a command?",
+   "whole": false
+  }
+ },
+ "results": [
+  "sent",
+  "ended",
+  "unsure"
+ ]
+}

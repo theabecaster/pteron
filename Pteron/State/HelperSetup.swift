@@ -286,18 +286,21 @@ enum SetupSeal {
 enum PushRegistration {
     /// What this app can take in a push. 2: a question whose status record has no id, named by
     /// its report (`PushAction.target`). 3: a finish that names its report, with Reply
-    /// (`PushAction.finished`). A Beacon before 0.11.0 reads nothing of it.
-    static let version = 3
+    /// (`PushAction.finished`). 4: a request with its id, and the questions of Rex's own actions
+    /// (`PushAction.choice`, `pick`, `question`). A Beacon before 0.11.0 reads nothing of it.
+    static let version = 4
 
     /// `setup` is where the server's install stands and `code` that install's setup code. The
     /// seal is added only for the helper that showed the install's proof. `presenceKey` is the
     /// phone's presence key, given only for a computer confirmed as the person's own; without
-    /// it the argument is left out, and a helper that held a key lets it go.
+    /// it the argument is left out, and a helper that held a key lets it go. `knownAs` is what the
+    /// pushes are to call the computer (`PushRoute.name`), where they can't call it by its address.
     static func arguments(gateway: String, secret: String, environment: String, deviceName: String, deviceID: String,
-                          setup: HelperAdmission.Setup = .none, code: String? = nil, presenceKey: PresenceKey? = nil) -> JSONObject {
+                          setup: HelperAdmission.Setup = .none, code: String? = nil, presenceKey: PresenceKey? = nil, knownAs: String? = nil) -> JSONObject {
         var args: JSONObject = ["gateway": gateway, "push_secret": secret, "environment": environment,
                                 "device_name": deviceName, "device_id": deviceID, "push_version": version]
         if let presenceKey { args["presence_key"] = presenceKey.wireValue }
+        if let knownAs { args["known_as"] = knownAs }
         if setup == .proven(sameKey: true), let code, let seal = SetupSeal.make(code: code, secret: secret, device: deviceID) {
             args["setup_seal"] = seal
         }

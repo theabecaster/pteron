@@ -70,15 +70,18 @@ enum HelperIdentity {
 struct HelperFailure: Error, Equatable {
     var code: String
     var message: String
+    /// The call never left this phone (`RexError.neverSent`).
+    var neverSent = false
 
-    init(code: String, message: String) {
+    init(code: String, message: String, neverSent: Bool = false) {
         self.code = code
         self.message = message
+        self.neverSent = neverSent
     }
 
     init(_ error: Error) {
         if let e = error as? RexError {
-            self.init(code: e.code, message: e.message)
+            self.init(code: e.code, message: e.message, neverSent: e.neverSent)
         } else {
             self.init(code: "", message: error.localizedDescription)
         }

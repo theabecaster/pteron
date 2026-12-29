@@ -160,6 +160,8 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     private(set) var rightCaps: [KeyCap] = []
     /// Every key of the bar, left to right. Internal for tests.
     var allCaps: [KeyCap] { leftCaps + caps + pinnedCaps + rightCaps }
+    /// Ends whatever a finger holds down on the bar (`KeyCap.letGo`).
+    func letGo() { for cap in allCaps { cap.letGo() } }
     private weak var composeCap: KeyCap?
     private weak var hideCap: KeyCap?
     /// A hairline between the scrolling keys and Return: keys scroll under it.
@@ -1500,6 +1502,13 @@ final class KeyCap: UIControl {
     private func stopRepeat() {
         repeatTimer?.invalidate()
         repeatTimer = nil
+    }
+
+    /// The finger on the key counts no more: no repeat, no hold, and nothing when it lifts.
+    func letGo() {
+        stopRepeat()
+        held = true
+        isHighlighted = false
     }
 
     override func accessibilityActivate() -> Bool {

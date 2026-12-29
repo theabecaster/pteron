@@ -546,6 +546,13 @@ extension GhosttyTerminalView {
         isFirstResponder && window != nil && UIApplication.shared.applicationState == .active
     }
 
+    /// Keys that are down now were not typed at the screen that comes: their release says nothing.
+    func forgetKeysDown() {
+        stopKeyRepeat()
+        inputState.pending = nil
+        inputState.down.removeAll()
+    }
+
     func stopKeyRepeat() {
         inputState.keyRepeat.stop()
     }

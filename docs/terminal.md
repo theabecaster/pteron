@@ -41,6 +41,34 @@ in the theme's text color. It fades in over 180 ms only after 400 ms, and out ov
 fast pane shows nothing. "Connecting…" under it waits 2.5 s. Core Animation runs it: no
 main-thread work per frame. A pane that has a screen never shows it.
 
+### The early picture
+
+A snapshot begins with the screen, up to its READY record; the history behind it can take many
+seconds on a slow connection. When the end has not come 1 s after READY, the pane shows that screen
+as one still image (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn:
+[ghostty-engine.md](ghostty-engine.md), Restoring the snapshot). On a good link this costs one
+timer.
+
+- **None is made** when more than 256 KB came in that second (the rest will be here soon), for a
+  READY part over 1 MB, off screen, under the agent board or the lock, with VoiceOver on (it can't
+  read a picture), or while the user reads an old screen: scrolled up, selecting, finding, a finger
+  down on it. The same is asked again before it shows. There is one try per snapshot.
+- **Place.** An opaque view over the whole pane, above the loader and below the status chip. The
+  screen lies in it at its own grid, made narrower to fit the pane and never larger: at the top, or
+  with its last row above the keyboard or a sheet, as far as the cursor's row stays in view. The
+  keyboard only moves it.
+- **It is only a picture.** Nothing typed or pasted while it shows is held or sent (The catch-up
+  fence, Under a picture), a key held down, on a keyboard or the key bar, counts no more once
+  it comes or goes, and no gesture reaches the pane under it. A touch makes the pane the active one. Over an old screen a
+  touch also uncovers that screen, and so do find, Copy, Select All and the scroll keys, which then
+  do their work there; on a pane that had no screen those do nothing.
+- **It goes** in the turn the fence comes down, before anything the fence kept is let go. The live
+  screen is drawn under it by then: the engine's hold ends after 1 s, and the frame kept for an app
+  that was away ends as the picture comes. It also goes with whatever makes it wrong or unseen: a
+  new snapshot, one that fails or is refused, a lost connection, parking, warming, stopping, the
+  agent board, the background, another theme, font, text size or width.
+- **"Loading history…"** shows at the top 2.5 s after the picture, unless another chip is up.
+
 ### The early socket
 
 A fresh start opens its data socket in the same turn it asks for the ticket, and sends the HELLO
@@ -71,7 +99,7 @@ with a new ticket up to 6 times, 50 ms apart.
 ### If the snapshot can't be restored
 
 The host returns false for a part, the snapshot ends incomplete, or the restore fails afterwards
-(`TerminalStream.snapshotRestoreFailed()`). The data stream stays open. Once the snapshot's bytes
+(`TerminalStream.snapshotRestoreFailed(of:)`). The data stream stays open. Once the snapshot's bytes
 have gone by, the stream reads `terminal.size` and `terminal.format` (`vt`, then `blob_read` until
 `eof`: the screen and the newest 1 MB of scrollback as escape sequences) and the host resets and
 feeds that. Output during the read is dropped. From then on that stream reads the screen this way
@@ -81,7 +109,11 @@ sample computer, which sends no snapshot. A size the stream itself has said stan
 read: the claim's own resize can come between the two calls, and the size from before it, reported
 last, would read as another client's (the chip, Fit and mirror). A text read for another size than
 that is read again, three reads at most (`TerminalStream.screenReads`), then drawn as it is. A
-read a park or a drop cut into runs again after the RESUME, and the fence waits for it.
+read is owed across a drop or a park: one that was cut runs again after the RESUME, and one runs
+for a restore that failed meanwhile. The fence waits for it. A failure names its snapshot
+(`snapshotSerial`), so one from before a restart is ignored. Until a cold pane's snapshot is
+decoded the stream counts the pane as having no screen. A pane that parks and returns while one is
+being decoded treats it as something that arrived: keys go only if the screen comes back the same.
 
 ## Output
 
@@ -185,9 +217,10 @@ from a program state the user has not seen.
 - **Up**: from `start()` until the first screen, and on every data socket drop, wake, return from
   the park and fresh restart. Raising it while up keeps the same fence.
 - **Down**, only when all hold:
-  1. the stream has arrived: a RESUME's WELCOME, the end of a fresh snapshot (or the screen read
-     that stands in for it), or a wake's pong. A snapshot still coming in has not arrived,
-     whatever else answers;
+  1. the stream has arrived: a RESUME's WELCOME with no snapshot and no screen read outstanding,
+     the end of a fresh snapshot (or the screen read that stands in for it), or a wake's pong. A
+     snapshot still coming in has not arrived, whatever else answers: after a drop in the middle
+     of one, the RESUME brings the rest, and its end is the arrival;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
@@ -218,6 +251,9 @@ from a program state the user has not seen.
   in the queue: sent if the screen was exact, dropped with the notice otherwise. With keys held as
   well, both are judged as one: sent in the order typed, or both dropped, so a Return never
   arrives without its line under "Nothing was sent". A request that had left is never sent again.
+- **Under a picture** (`screenCovered`; Start, The early picture) the keys held so far are dropped,
+  with the notice, and nothing more is held or sent until the fence is down, also when the picture
+  goes first and even if the screen comes back the same.
 - **Dropped while up, never held**: mouse and wheel reports, focus reports and the keys a tap or
   drag makes (`engineSendReport`, `TerminalStream.send(report:)`), silently; key-bound server
   actions, forwarded keys, palette runs and Insert Path, with the notice; `sendOnce` (the watch)

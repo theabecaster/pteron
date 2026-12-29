@@ -92,7 +92,13 @@
       "claude",
       "codex",
       "pi"
-     ]
+     ],
+     "choices": [
+      "codex"
+     ],
+     "hooks": {
+      "claude-code": false
+     }
     }
    },
    "allowed": {
@@ -107,7 +113,13 @@
       "claude",
       "codex",
       "pi"
-     ]
+     ],
+     "choices": [
+      "codex"
+     ],
+     "hooks": {
+      "claude-code": false
+     }
     }
    },
    "allowed, notifications off": {
@@ -122,7 +134,13 @@
       "claude",
       "codex",
       "pi"
-     ]
+     ],
+     "choices": [
+      "codex"
+     ],
+     "hooks": {
+      "claude-code": false
+     }
     }
    }
   },

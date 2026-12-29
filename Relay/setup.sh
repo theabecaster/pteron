@@ -36,7 +36,7 @@
 # app, 21 macOS is older than 14. A removal's record titles are `stop`, `remove` and `done`.
 #
 # Everything is a function and the last line starts it, so a copy that broke off half way runs
-# nothing. Relay/test-install.sh tests this file. Tests keep it under 62,000 bytes: the app
+# nothing. Relay/test-install.sh tests this file. Tests keep it under 63,000 bytes: the app
 # runs no copy over 64 KiB.
 set -eu
 set -f
@@ -126,6 +126,7 @@ ENTRIES=""
 OLD_OK=0
 EARLIER_AGENT=0
 TTY_STATE=""
+HOOKED=""
 DIRS=""
 LS=""
 BASE64=""
@@ -197,12 +198,11 @@ launch_services() {
   fi
 }
 
-# The app that was set aside goes back under the name it had, in place of a new one that did
-# not get as far as running, and is started again if its code signature was accepted. The new
-# one goes from where it was put, and from under the app's name if it took that on starting.
-# Where the names differ, Launch Services first forgets the new path and records the old one.
-# A service that had an earlier name gets it back: what the new app left under other names
-# of the service is stopped and deleted, and the earlier files are back before the start.
+# The app that was set aside goes back under its name, in place of a new one that did not
+# run, and is started again if its code signature was accepted. The new one goes from where it
+# was put, and from under the name it took on starting. Where the names differ, Launch Services
+# forgets the new path first. What the new app left under other names of the service is stopped
+# and deleted, and the earlier files are back before the start.
 put_back() {
   pb_moved=0
   if [ -n "$PLACED" ]; then
@@ -263,9 +263,9 @@ cleanup() {
 }
 
 # The script's surroundings: a fixed PATH, none of the variables that change how a shell or a
-# tool behaves, and the terminal on its own descriptor, 3, so no tool reads from it unless it
-# is handed over: the tab's input when the app started the script, else where the messages
-# go. The helper is always started without it.
+# tool behaves, and the terminal on descriptor 3, so no tool reads from it unless handed it:
+# the tab's input when the app started the script, else where the messages go. The helper
+# never gets it.
 harden() {
   PATH=/usr/bin:/bin:/usr/sbin:/sbin
   LC_ALL=C
@@ -444,13 +444,13 @@ check_args() {
 
 # The setup code: 64 hex digits the app types into this tab, then Return, once the `code`
 # record says the installer waits for it. The echo is off by then, and the code is never
-# printed and never part of a command line: the shell's own `read` takes it, and its own
-# `printf` later writes it to a file for the helper.
+# printed or part of a command line: the shell's own `read` takes it, and its own `printf`
+# later writes it to a file for the helper.
 #
 # POSIX sh has no read with a time limit, so the terminal keeps the time: without line
 # editing and with `min 0 time 10`, a read that gets nothing for a second ends without a
-# line. The loop counts those seconds and keeps what came so far, so a code that arrives in
-# pieces is still one line. No other process is started while it waits.
+# line. The loop counts those seconds and keeps what came so far. No other process is started
+# while it waits.
 read_code() {
   rc_none="$PHONE_APP did not send its setup code. Nothing was installed."
   [ "$(command -v printf)" = printf ] || fail ARCH "The installer needs a shell with its own printf."
@@ -595,8 +595,8 @@ tilde() {
 
 # MARK: One install at a time
 
-# True when the lock is left over: nobody wrote who holds it, that process is gone, or it is
-# older than 30 minutes.
+# True when the lock is left over: it names nobody, that process is gone, or it is older than
+# 30 minutes.
 lock_stale() {
   if [ ! -f "$LOCK/owner" ]; then
     sleep 1
@@ -657,7 +657,7 @@ stage_root() {
 make_stage() {
   STAGE_ROOT="$(stage_root)" || STAGE_ROOT=""
   [ -n "$STAGE_ROOT" ] || fail WRITE "The installer found no folder to keep the download in."
-  # This run holds the lock, so a staging folder already there is from a run that was cut short.
+  # This run holds the lock, so a staging folder already there is left over.
   set +f
   for ms_old in "$STAGE_ROOT"/rexduo-setup.*; do
     if [ -d "$ms_old" ] && [ ! -L "$ms_old" ]; then rm -rf "$ms_old"; fi
@@ -774,9 +774,9 @@ asset_field() {
 }
 
 # Run by hand on a Mac. Its openssl does not check an ed25519 signature, so what is installed
-# is decided by Apple's checks of the app (code signature, our team and identifier,
-# notarization) and by the published copy's two values: no version below MANUAL_MAC_FLOOR,
-# nothing after MANUAL_MAC_EXPIRES. A copy without them installs nothing.
+# is decided by Apple's checks of the app (signature, our team and identifier, notarization)
+# and the published copy's two values: no version below MANUAL_MAC_FLOOR, nothing after
+# MANUAL_MAC_EXPIRES. A copy without them installs nothing.
 manual_mac() {
   mm_page="${BASE%/download}"
   if ! is_version "$MANUAL_MAC_FLOOR" || ! is_stamp "$MANUAL_MAC_EXPIRES"; then
@@ -787,8 +787,8 @@ manual_mac() {
   fi
 }
 
-# Run by hand: reads the release list and checks it as the helper's updater does (signature,
-# contents, then expiry). Sets the version and this computer's file.
+# Run by hand: reads the release list and checks it as the updater does (signature, contents,
+# then expiry). Sets the version and this computer's file.
 read_release() {
   rr_none="Nothing was installed."
   say "Getting the list of releases…"
@@ -1040,10 +1040,9 @@ look() {
 
 # MARK: Download, check, put in place
 
-# Gets this computer's file. A release has one for Linux and three for a Mac, and which of
-# the three the wanted SHA-256 describes depends on the release and on who read its list:
-# they are tried newest first until one is that file. Nothing is believed of a file but its
-# size and its SHA-256, which verify checks again.
+# Gets this computer's file. A release has one for Linux and three for a Mac. Which of those
+# the wanted SHA-256 describes depends on the release and who read its list: they are tried,
+# newest first. Only a file's size and SHA-256 count, and verify checks them again.
 download() {
   step download 10 "Downloading $BEACON $VERSION…"
   d_rc=1
@@ -1109,16 +1108,15 @@ verify() {
   esac
 }
 
-# Puts the checked app beside its place under another name, checks that copy, and renames it
-# to the folder name it came under, which is on the list of allowed names: a version from
-# before a name looks for itself under the name it knows, and a newer one takes its name
-# when it starts. An app already there, under any of the names, is first renamed to
-# PREVIOUS_NAME and stays beside the new one until that runs. From then on, any way the
-# script ends other than with the new helper running puts it back (cleanup). A folder there
-# that is not the app (not_ours) is never cleared away: the install stops, or leaves it.
+# Puts the checked app beside its place under another name, checks that, and renames it to
+# the folder name it came under, one of the allowed names: a version from before a name
+# looks for itself under the one it knows, and a newer one takes its name when it starts. An
+# app already there, under any name, first becomes PREVIOUS_NAME and stays until the new one
+# runs. If the script ends before that, it is put back (cleanup). A folder there that is not
+# the app (not_ours) is never cleared away: the install stops, or leaves it.
 #
-# In place of an app under another name, Launch Services forgets that path and records the
-# new one here, before the helper starts and writes its LaunchAgent for the new path.
+# In place of an app under another name, Launch Services forgets that path and records the new
+# one before the helper starts and writes its LaunchAgent.
 place_app() {
   pa_full="This Mac couldn't save $BEACON in $(tilde "$DEST"). Check it has free space, then try again."
   if not_ours "$DEST/.$ZIP_APP.new-$$"; then fail WRITE "$pa_full"; fi
@@ -1162,8 +1160,8 @@ install_mac() {
   if [ -n "$OLD_APP" ]; then
     DEST="${OLD_APP%/*}"
     # macOS lets an app be replaced by its own maker's code, so an installed helper updates
-    # itself. One that can't is set aside while the new one takes its place and starts. A
-    # folder of the app's name that does not pass the check stays, and nothing is installed.
+    # itself. One that can't is set aside while the new one starts in its place. A folder of
+    # its name that does not pass the check stays, and nothing is installed.
     if sig_ok "$OLD_APP"; then
       OLD_OK=1
       say "An older $BEACON is installed. Asking it to update itself…"
@@ -1316,10 +1314,9 @@ updating() {
   [ -z "$(find "$u_lock" -prune -mmin +30 2>/dev/null)" ]
 }
 
-# Sets HELPER to the helper that may be run to stop its own service. On a Mac it is the app,
-# under its name or an earlier one, looked for only where an install puts it: a real folder
-# that passes the check an install makes of an app already there. On Linux nothing installed
-# is run, so it is empty there, as on a Mac without such an app.
+# Sets HELPER to the helper that may be run to stop its own service: on a Mac the app, under
+# any of its names, where an install puts it and if it passes that check. On Linux nothing
+# installed is run: it is empty.
 find_helper() {
   HELPER=""
   [ "$OS" = Darwin ] || return 0
@@ -1369,6 +1366,11 @@ service_up() {
   esac
 }
 
+stays() {
+  if [ -n "$STAYED" ]; then STAYED="$STAYED, "; fi
+  STAYED="$STAYED$1"
+}
+
 # erase <path>: deletes one file or folder of the helper, named in full. A link is deleted as
 # a link, and what it points to stays. What is still there after is added to STAYED.
 erase() {
@@ -1379,13 +1381,12 @@ erase() {
     rm -rf "$1" 2>/dev/null || :
   fi
   if [ -e "$1" ] || [ -L "$1" ]; then
-    if [ -n "$STAYED" ]; then STAYED="$STAYED, "; fi
-    STAYED="$STAYED$(tilde "$1")"
+    stays "$(tilde "$1")"
   fi
 }
 
-# erase_like <folder> <start of a name> [erase_app]: the same, or erase_app, for every entry of
-# the folder whose name starts so.
+# erase_like <folder> <start of a name> [function]: erase, or that function, for every entry
+# whose name starts so.
 erase_like() {
   case "$1" in *[\*\?\[]*) return 0 ;; esac
   set +f
@@ -1402,20 +1403,54 @@ erase_app() {
   if not_ours "$1"; then
     case ", $STAYED, " in *", $(tilde "$1"), "*) return 0 ;; esac
     say "$(tilde "$1") did not pass the code signature check, so it stays where it is."
-    if [ -n "$STAYED" ]; then STAYED="$STAYED, "; fi
-    STAYED="$STAYED$(tilde "$1")"
+    stays "$(tilde "$1")"
   else
     erase "$1"
   fi
 }
 
+# True when a file that the helper's note of its hooks (hooks.json) names has one, or may have.
+# HOOKED says where. A note that can't be read whole stands for them: nothing is certain then.
+hooked() {
+  HOOKED=""
+  hk_note="$STATE/hooks.json"
+  [ -e "$hk_note" ] || return 1
+  hk_count="$(grep -o '"agent":"' "$hk_note" | grep -c .)" || :
+  grep -q '\]$' "$hk_note" || hk_count=-1
+  while read -r hk; do
+    [ -n "$hk" ] || continue
+    hk_count=$((hk_count - 1))
+    hk_file="$(printf '%s' "$hk" | sed 's/^"path":"//; s/","state.*//; s/\\\(.\)/\1/g')"
+    case "$hk" in *'"away"') continue ;; esac
+    [ -e "$hk_file" ] || continue
+    hk=0
+    grep -q "$BIN_NAME.* agent-event" "$hk_file" || hk=$?
+    if [ "$hk" != 1 ]; then hook_stays "in $(tilde "$hk_file")"; fi
+  done <<EOF
+$(grep -oE '"path":"/([^"\\]|\\["\\])*","state":"(adding|there|away)"' "$hk_note")
+EOF
+  if [ "$hk_count" != 0 ]; then hook_stays "noted in $(tilde "$hk_note")"; fi
+  [ -n "$HOOKED" ]
+}
+
+hook_stays() {
+  if [ -n "$HOOKED" ]; then HOOKED="$HOOKED, "; fi
+  HOOKED="${HOOKED}the $BIN_NAME agent-event hook $1"
+}
+
 # On a Mac the app's own `uninstall` stops its service and removes the launchd entry, under
-# every name of the service it knows. With no app that may be run, when that fails, or when a
-# file of the service is left (an app from before a name of the service knows the earlier
-# ones alone), launchctl does the same for every name. On Linux systemctl stops and disables
-# the service, and its unit file is deleted.
+# every name it knows. With no app that may be run, when that fails, or when a file of the
+# service is left (an older app knows the earlier names alone), launchctl does it for every
+# name. On Linux systemctl stops and disables the service, and its unit file is deleted.
 stop_helper() {
   step stop 20 "Stopping $BEACON…"
+  # The running helper takes its hooks out.
+  if hooked; then : >"$STATE/hooks_off" || :; fi
+  sh_left=5
+  while hooked && [ "$sh_left" -gt 0 ]; do
+    sleep 1
+    sh_left=$((sh_left - 1))
+  done
   sh_done=0
   if [ -n "$HELPER" ] && "$HELPER" uninstall </dev/null >/dev/null 2>&1 3<&-; then sh_done=1; fi
   if [ "$OS" = Darwin ]; then
@@ -1493,8 +1528,16 @@ remove_files() {
       erase_like "$HOME/.local/bin" ".$BIN_NAME.new"
       ;;
   esac
-  erase "$STATE"
+  if hooked; then
+    # The next install goes by the note.
+    stays "$HOOKED"
+    erase_like "$STATE" "" erase_state
+  else
+    erase "$STATE"
+  fi
 }
+
+erase_state() { case "$1" in */hooks.json | "$LOCK") ;; *) erase "$1" ;; esac; }
 
 # The two arguments `3 -`: stops the helper and deletes what an install put here.
 remove() {

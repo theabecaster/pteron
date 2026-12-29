@@ -166,6 +166,9 @@ struct PushRoute: Equatable, Sendable {
     var blockID: String?
     /// The pane opens with Compose: a reply that wasn't sent waits there.
     var compose = false
+    /// The request the notification is about (`AgentChoice.id`): its sheet opens over the pane. Nil also
+    /// for one that Beacon says only the notification's own buttons can answer (`opens`).
+    var ask: String?
 
     init(server: String, sessionID: String, windowID: String? = nil, blockID: String? = nil) {
         self.server = server
@@ -181,21 +184,34 @@ struct PushRoute: Equatable, Sendable {
         }
         guard let server = text("server"), let session = text("session_id") else { return nil }
         self.init(server: server, sessionID: session, windowID: text("window_id"), blockID: text("block_id"))
+        if userInfo["opens"] == nil { ask = text("ask").flatMap { AgentChoice.isID($0) ? $0 : nil } }
     }
 
-    /// True when the push came from this server: its address as entered in the app, or the
-    /// Tailscale name the server reported. Hosts compare without case, scheme or trailing dot.
-    /// An SSH address names a computer's own sshd, not a Rex server, so only the reported name counts.
-    func matches(serverURL: String, hostName: String?) -> Bool {
+    /// What a push from the computer with this id says as its `server`, where the app told its Beacon so
+    /// (`PushRegistration.arguments`, `knownAs`): the id is the app's own, says nothing of the computer
+    /// and is known before anything is connected.
+    static func name(of computer: String) -> String { namePrefix + computer }
+    private static let namePrefix = "pteron-computer:"
+
+    /// Whether `server` is such a name. It fits the computer with that id and no other.
+    static func isName(_ server: String) -> Bool { server.hasPrefix(namePrefix) }
+
+    /// True when the push came from this server: by the name the app gave it, and else by its address as
+    /// entered in the app, or the Tailscale name the server reported. Hosts compare without case, scheme or
+    /// trailing dot. An SSH address names a computer's own sshd, not a Rex server, so only the reported name
+    /// counts.
+    func matches(id: String, serverURL: String, hostName: String?) -> Bool {
+        if Self.isName(server) { return server == Self.name(of: id) }
         guard let want = Self.host(server) else { return false }
         if !SSHAddress.isSSH(serverURL), Self.host(serverURL) == want { return true }
         if let hostName, Self.host(hostName) == want { return true }
         return false
     }
 
+    /// Nil for the path of a socket too (`unix:/…`), which is what a Beacon calls a server without Tailscale.
     static func host(_ s: String) -> String? {
         let t = s.trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty else { return nil }
+        guard !t.isEmpty, !t.hasPrefix("unix:/") else { return nil }
         let withScheme = t.contains("://") ? t : "https://" + t
         guard var h = URLComponents(string: withScheme)?.host?.lowercased(), !h.isEmpty else { return nil }
         while h.hasSuffix(".") { h.removeLast() }

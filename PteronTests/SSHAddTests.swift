@@ -55,9 +55,9 @@ struct SSHAddTests {
         #expect(try find("ssh://sam@studio.tail1234.ts.net") == nil)
         // A push names a Rex server: an SSH address is no such name, the reported one is.
         let push = PushRoute(server: "https://studio.tail1234.ts.net", sessionID: "s")
-        #expect(push.matches(serverURL: tailnet.url, hostName: nil))
-        #expect(!push.matches(serverURL: ssh.url, hostName: nil))
-        #expect(push.matches(serverURL: ssh.url, hostName: "studio.tail1234.ts.net."))
+        #expect(push.matches(id: "x", serverURL: tailnet.url, hostName: nil))
+        #expect(!push.matches(id: "x", serverURL: ssh.url, hostName: nil))
+        #expect(push.matches(id: "x", serverURL: ssh.url, hostName: "studio.tail1234.ts.net."))
         #expect(TailscaleApp.isTailnetAddress(ssh.url) && !TailscaleApp.isTailnetAddress(Self.place.url))
     }
 

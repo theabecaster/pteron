@@ -82,6 +82,10 @@ cargo test --manifest-path Relay/Cargo.toml       # the helper
 - `scripts/ssh-check.sh` starts an `sshd` of its own on 127.0.0.1 with its own keys and
   configuration in a temporary folder, and stops it at the end. It never reads `~/.ssh` or touches
   the system's `sshd`, and the server allows nothing but the tests' own sockets.
+- A slow or lossy link is a model on the tests' clock, in RexKit's tests: `WeakLink` (delay, rate,
+  loss), `WeakTransport` (a connection per WebSocket, or one for all as over SSH), `WeakRexServer`
+  and `WeakRig`, which joins them to a real `RexControl` and its panes. `WeakScenarios` holds what
+  happens on such a link; a rule for a weak link is proven with one of them, on both transports.
 - After a change in `Packages/NIOSSH` run `swift test --package-path Packages/NIOSSH` (upstream's
   tests) and `scripts/check-nio-ssh.sh`, which fails when the copy isn't upstream plus the patches.
 - A change to the terminal's feed path, renderer or main-thread work also runs the benchmark,

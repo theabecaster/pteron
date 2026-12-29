@@ -311,26 +311,29 @@ final class GhosttyTerminalView: UIView {
         t.withUTF8 { core.feed(UnsafeRawBufferPointer($0)) }
     }
 
-    /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; `failed` runs on the main
-    /// thread if decoding fails later.
-    func restoreSnapshot(_ bytes: [UInt8], failed: @escaping @MainActor () -> Void) -> Bool {
-        restoreSnapshot(bytes, trailing: nil, failed: failed)
+    /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; else `done` runs once on the
+    /// main thread: true when the restored terminal is in place, false when decoding failed.
+    func restoreSnapshot(_ bytes: [UInt8], done: @escaping @MainActor (Bool) -> Void) -> Bool {
+        restoreSnapshot(bytes, trailing: nil, done: done)
     }
 
-    /// Like `restoreSnapshot(_:failed:)`, for bytes that go on after the snapshot (a capture of
+    /// Like `restoreSnapshot(_:done:)`, for bytes that go on after the snapshot (a capture of
     /// a stream): once the snapshot is restored, `trailing` gets the bytes behind it and what it
     /// returns is parsed before anything fed later (`GhosttyCore.restore`).
     func restoreSnapshot(_ bytes: [UInt8], trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])?,
-                         failed: @escaping @MainActor () -> Void) -> Bool {
+                         done: @escaping @MainActor (Bool) -> Void) -> Bool {
         guard GhosttyCore.isSnapshot(bytes) else { return false }
         builtScroller?.stopCoast()
         restoreEpoch = gridEpoch
         core.restore(snapshot: bytes, trailing: trailing) { [weak self, core] used in
             if used != nil {
                 PerfProbe.active?.ghosttyRestored(core)  // PERF: the restored terminal is in place
-                DispatchQueue.main.async { [weak self] in self?.terminalRestored() }
+                DispatchQueue.main.async { [weak self] in
+                    self?.terminalRestored()
+                    done(true)
+                }
             } else {
-                DispatchQueue.main.async { failed() }
+                DispatchQueue.main.async { done(false) }
             }
         }
         return true
@@ -402,13 +405,16 @@ final class GhosttyTerminalView: UIView {
         backgroundColor = t.uiBG
         metalView.backgroundColor = t.uiBG
         keyboardAppearance = t.isDark ? .dark : .light
-        core.setColors(GhosttyThemeColors(
-            foreground: Self.rgb(t.foreground), background: Self.rgb(t.background), cursor: Self.rgb(t.cursor),
-            ansi: (0..<16).map { Self.rgb(t.ansi[safe: $0] ?? t.foreground) }))
+        core.setColors(Self.colors(t))
         // A 55% wash, as TermTheme.uiSelection is.
         let s = Self.rgb(t.selectionBackground)
         renderer.setSelectionColor(GhosttyRowBuilder.pack(UInt8((s >> 16) & 0xff), UInt8((s >> 8) & 0xff), UInt8(s & 0xff), 140))
         renderer.setFindColors(Self.findColors(t))
+    }
+
+    static func colors(_ t: TermTheme) -> GhosttyThemeColors {
+        GhosttyThemeColors(foreground: rgb(t.foreground), background: rgb(t.background), cursor: rgb(t.cursor),
+                           ansi: (0..<16).map { rgb(t.ansi[safe: $0] ?? t.foreground) })
     }
 
     /// Find's tints from the theme: ANSI yellow for every match, bright yellow for the current one.
