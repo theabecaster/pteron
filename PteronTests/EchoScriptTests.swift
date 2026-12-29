@@ -236,9 +236,8 @@ final class EchoScriptTests: XCTestCase {
         /// How many of `made` the program has shown.
         private var shown = 0
         private var answered = (through: 0, at: -1.0)
-        /// Keys that are in no line: the character, nil for anything else, and when each was answered, until
-        /// then typed.
-        private var owed: [(letter: UInt32?, seq: Int, at: Double)] = []
+        /// Keys that are in no line: the character, nil for anything else, and when each was answered.
+        private var owed: [(letter: UInt32?, seq: Int, at: Double?)] = []
         /// The last key, when it was a character.
         private var last: UInt32?
         /// A Return on a field with text, and no key but letters before it in `owed`.
@@ -249,20 +248,24 @@ final class EchoScriptTests: XCTestCase {
 
         /// `row` has just what was typed on the line, up to `col`.
         func isTyped(_ row: ArraySlice<UInt32>, through col: Int) -> Bool {
-            let typed = text.typed.prefix(max(0, col + 1 - text.start))
-            return !typed.isEmpty && row.dropFirst(text.start).elementsEqual(typed)
+            col >= text.start && row.dropFirst(text.start).enumerated().allSatisfy { $1 == (text.typed.indices.contains($0) ? text.typed[$0] : 0) }
         }
 
-        /// The guesses are what the keys typed so far made of the line. An older state of it only while the
-        /// key after it is held back: typed `overdue` after the answer to a key that the program still
-        /// hasn't shown.
-        func explains(_ cells: [EchoOverlay.Cell]) -> Bool {
-            made.indices.contains { n in
-                n == made.count - 1 || made[min(shown, n + 1)..<(n + 1)].contains { $0.answered.map { $0 + EchoPredictor.overdue <= made[n + 1].at } ?? false }
-                    ? cells.allSatisfy { cell in
-                        let i = cell.col - text.start, typed = made[n].typed
-                        return !cell.hasGlyph && cell.mask == nil || (cell.hasGlyph ? cell.scalar : 0) == (typed.indices.contains(i) ? typed[i] : 0)
-                    } : false
+        /// What the user sees of the line, guesses and program's text together, is what the keys typed so far
+        /// made of it. An older state of it only while the key after it is held back: typed `overdue` after
+        /// the answer to a key that the program still hasn't shown. Then the program may be ahead, where
+        /// nothing is drawn.
+        func explains(_ frame: EchoFrame) -> Bool {
+            guard let overlay = frame.overlay, let row = overlay.cells.first?.row ?? overlay.cursor?.row else { return true }
+            let seen = frame.seen(row).dropFirst(text.start), drawn = Set(overlay.cells.map(\.col))
+            let width = max(made.map(\.typed.count).max() ?? 0, (overlay.cells.filter(\.hasGlyph).map(\.col).max() ?? 0) + 1 - text.start)
+            func at(_ n: Int, _ i: Int) -> UInt32 { made[n].typed.indices.contains(i) ? made[n].typed[i] : 0 }
+            return made.indices.contains { n in
+                guard n == made.count - 1 || made[min(shown, n + 1)..<(n + 1)].contains(where: { $0.answered.map { $0 + EchoPredictor.overdue <= made[n + 1].at } ?? false })
+                else { return false }
+                return seen.prefix(width).enumerated().allSatisfy { i, have in
+                    have == at(n, i) || !drawn.contains(text.start + i) && made.indices[(n + 1)...].contains { have == at($0, i) }
+                }
             }
         }
 
@@ -282,20 +285,22 @@ final class EchoScriptTests: XCTestCase {
         mutating func see(_ m: EchoPlayer.Moment, before frame: EchoFrame?) {
             guard let seq = m.seq else { return }
             guard case .typed(let kind) = m.event else {
-                for i in owed.indices where owed[i].seq > answered.through && owed[i].seq <= seq { owed[i].at = m.time }
+                for i in owed.indices where owed[i].at == nil && owed[i].seq <= seq { owed[i].at = m.time }
                 for i in made.indices where made[i].seq <= seq && made[i].answered == nil { made[i].answered = m.time }
                 answered = (seq, m.time)
                 return
             }
+            func mayShow(_ answered: Double?) -> Bool { answered.map { m.time - $0 < EchoPredictor.memory } ?? true }
             let backspaces: Int, typed: [UInt8]
             switch kind {
             case .char(let b): (backspaces, typed) = (0, [b])
             case .backspace: (backspaces, typed) = (1, [])
             case .edit(let n, let t): (backspaces, typed) = (n, Array(t))
-            case .boundary(let newLine, _):
-                let isClean = !owed.contains { $0.letter == nil && m.time - $0.at < EchoPredictor.memory }
-                returned = newLine && isClean && frame.map { !Self.isEmpty($0) } ?? false ? seq : nil
-                owed.append((nil, seq, m.time))
+            case .focus: return line = nil
+            case .boundary(_, let isReturn):
+                let isClean = !owed.contains { $0.letter == nil && mayShow($0.at) }
+                returned = isReturn && isClean && frame.map { !Self.isEmpty($0) } ?? false ? seq : nil
+                owed.append((nil, seq, nil))
                 last = nil
                 return line = nil
             }
@@ -304,11 +309,11 @@ final class EchoScriptTests: XCTestCase {
                 owed.removeAll { $0.seq <= through }
                 returned = nil
             }
-            let isOwed = owed.contains { ($0.letter == nil || $0.letter == seen.first) && m.time - $0.at < EchoPredictor.memory }
+            let isOwed = owed.contains { ($0.letter == nil || $0.letter == seen.first) && mayShow($0.at) }
             let last = last
             self.last = seen.last
             var placed = false
-            defer { if !placed { owed += Array(repeating: (nil, seq, m.time), count: backspaces) + seen.map { ($0, seq, m.time) } } }
+            defer { if !placed { owed += Array(repeating: (nil, seq, nil), count: backspaces) + seen.map { ($0, seq, nil) } } }
             if let (start, cursor) = line {
                 let left = cursor - backspaces, end = left + text
                 guard left > start || left == start && text == 0, text == 0 || end <= cols - 2 else { return line = nil }
@@ -351,23 +356,42 @@ final class EchoScriptTests: XCTestCase {
             seq += 1
             allowed.see(.init(time: time, event: .typed(kind), seq: seq), before: frame)
         }
-        func cells(_ text: String) -> [EchoOverlay.Cell] { text.utf8.enumerated().map { .init(col: 2 + $0, row: 2, scalar: UInt32($1)) } }
+        /// The program shows `text`, and these guesses are drawn on it from column `at`: `#` covers a cell.
+        func sees(_ text: String, _ guesses: String, at: Int = 0) throws -> Bool {
+            core.feed(Array(AgentScreens.codex(text).utf8))
+            core.sync()
+            var frame = try XCTUnwrap(EchoFrame(core))
+            let row = try XCTUnwrap(frame.programCursor).row
+            frame.overlay = EchoOverlay(cells: guesses.utf8.enumerated().map { i, b in
+                .init(col: 2 + at + i, row: row, scalar: b == 0x23 ? 0 : UInt32(b), mask: .default)
+            }, cursor: nil, unsettled: true)
+            return allowed.explains(frame)
+        }
         for letter in "teh".utf8 { type(.char(letter), at: 0) }
-        XCTAssertTrue(allowed.explains(cells("teh")))
+        XCTAssertTrue(try sees("t", "eh", at: 1))
         type(.edit(backspaces: 2, text: Array("he".utf8)), at: 0)
-        XCTAssertTrue(allowed.explains(cells("the")))
-        XCTAssertFalse(allowed.explains(cells("teh")))
+        XCTAssertTrue(try sees("t", "he", at: 1))
+        XCTAssertFalse(try sees("t", "eh", at: 1))
+        // Where the old text stands it has to be covered, whatever else is drawn.
+        XCTAssertTrue(try sees("teh", "he", at: 1))
+        XCTAssertFalse(try sees("teh", "e", at: 2))
         // The next correction is held back, by a key that was answered long before and still isn't shown.
         allowed.see(.init(time: 0.1, event: .answered, seq: seq), before: frame)
         type(.edit(backspaces: 1, text: Array("is".utf8)), at: 0.1 + EchoPredictor.overdue)
-        XCTAssertTrue(allowed.explains(cells("this")))
-        XCTAssertTrue(allowed.explains(cells("the")))
-        XCTAssertFalse(allowed.explains(cells("teh")))
+        XCTAssertTrue(try sees("t", "his", at: 1))
+        XCTAssertTrue(try sees("t", "he", at: 1))
+        XCTAssertFalse(try sees("t", "eh", at: 1))
         // The program shows that key: nothing is held back any more.
         core.feed(Array(AgentScreens.codex("the").utf8))
         core.sync()
         allowed.look(try XCTUnwrap(EchoFrame(core)))
-        XCTAssertFalse(allowed.explains(cells("the")))
+        XCTAssertFalse(try sees("t", "he", at: 1))
+        // What Backspace took back stays covered while more is typed.
+        type(.backspace, at: 0.5)
+        type(.char(0x20), at: 0.5)
+        type(.char(0x61), at: 0.5)
+        XCTAssertTrue(try sees("this", "#a", at: 3))
+        XCTAssertFalse(try sees("this", "a", at: 4))
     }
 
     /// What one recording of an agent's field showed, frame by frame.
@@ -407,7 +431,7 @@ final class EchoScriptTests: XCTestCase {
                 }
                 // The frame that is kept while an update is open has the guesses from before it.
                 if overlay != last?.overlay || player.core.echo.updates.isFinished {
-                    XCTAssertTrue(allowed.explains(overlay.cells), "\(at): \(overlay.cells) is not what was typed")
+                    XCTAssertTrue(allowed.explains(frame), "\(at): \(overlay.cells) make something else than what was typed")
                 }
                 if m.mark == "secret" { run.afterMark += overlay.cells.count }
             }
@@ -419,7 +443,6 @@ final class EchoScriptTests: XCTestCase {
             // moved to, with all that stood before it. Or a later key changed the line up to there, and what
             // is seen is what it made of it.
             guard let before = last, let old = before.overlay else { return }
-            if case .typed = m.event { return }
             for cell in old.cells where cell.hasGlyph {
                 let line = before.seen(cell.row)[...cell.col]
                 let kept = frame.rows.indices.contains { frame.seen($0)[...cell.col] == line }

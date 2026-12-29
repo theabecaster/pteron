@@ -34,7 +34,7 @@ final class EchoHostGateTests: XCTestCase {
 
     func testABoundaryPassesAsItIs() {
         for conditions in [shell, EchoHostConditions(agent: .claude, agentInFront: true, foreground: "claude")] {
-            XCTAssertEqual(EchoHostGate.admit(.boundary(newLine: true), at: conditions.place), .boundary(newLine: true))
+            for kind in [EchoInputKind.boundary(newLine: true, isReturn: true), .focus] { XCTAssertEqual(EchoHostGate.admit(kind, at: conditions.place), kind) }
             XCTAssertEqual(EchoHostGate.admit(.boundary(newLine: false), at: conditions.place), .boundary(newLine: false))
         }
     }
@@ -67,7 +67,7 @@ final class EchoHostGateTests: XCTestCase {
             guard case .boundary = edit(other) else { return XCTFail(other) }
         }
         XCTAssertEqual(edit("ab\r"), .boundary(newLine: true))
-        XCTAssertEqual(edit("a\rb"), .boundary(newLine: true, more: true))
+        XCTAssertEqual(edit("a\rb"), .boundary(newLine: true))
         XCTAssertEqual(EchoInputClassifier.classify(Array("\u{7f}\u{7f}he".utf8)), .boundary(newLine: false), "a paste of the same bytes")
     }
 }

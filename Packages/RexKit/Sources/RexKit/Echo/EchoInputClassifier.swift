@@ -13,9 +13,11 @@ public enum EchoInputKind: Equatable, Sendable {
     case edit(backspaces: Int, text: [UInt8])
     /// Anything else: control bytes, escape sequences, several bytes in one call (a paste, a long
     /// dictation), reports, server actions. `newLine` marks the end of the prompt's input: Enter,
-    /// Ctrl-C, Ctrl-D, Ctrl-Z, and every server action, whose effect is unknown. `more`: something was
-    /// typed behind it in the same call.
-    case boundary(newLine: Bool, more: Bool = false)
+    /// Ctrl-C, Ctrl-D, Ctrl-Z, and every server action, whose effect is unknown. `isReturn`: the Return key
+    /// alone.
+    case boundary(newLine: Bool, isReturn: Bool = false)
+    /// A focus report: nobody typed it and it shows no letter. It ends a line, and is no input besides.
+    case focus
 
     public var isNewLine: Bool {
         if case .boundary(true, _) = self { return true }
@@ -33,6 +35,7 @@ public enum EchoInputClassifier {
             let b = bytes[0]
             if b >= 0x20 && b <= 0x7e { return .char(b) }
             if b == 0x7f { return .backspace }
+            if b == 0x0d { return .boundary(newLine: true, isReturn: true) }
         }
         return boundary(bytes)
     }
@@ -53,12 +56,7 @@ public enum EchoInputClassifier {
     /// `bytes` as a boundary, whatever they hold: a report, keys the fence held or released,
     /// input sent once.
     public static func boundary(_ bytes: some Sequence<UInt8>) -> EchoInputKind {
-        var newLine = false, last = false
-        for b in bytes {
-            last = b == 0x0d || b == 0x0a || b == 0x03 || b == 0x04 || b == 0x1a
-            newLine = newLine || last
-        }
-        return .boundary(newLine: newLine, more: newLine && !last)
+        .boundary(newLine: bytes.contains { $0 == 0x0d || $0 == 0x0a || $0 == 0x03 || $0 == 0x04 || $0 == 0x1a })
     }
 }
 
@@ -153,6 +151,7 @@ public enum EchoClearReason: Equatable, Sendable {
 /// Hears every input call, classified, before it is queued (`TerminalStream.inputObserver`).
 @MainActor
 public protocol EchoInputObserver: AnyObject {
+    /// `seq` is a new number, but for `.focus`: that comes with the one before it.
     func input(_ kind: EchoInputKind, seq: Int)
 }
 

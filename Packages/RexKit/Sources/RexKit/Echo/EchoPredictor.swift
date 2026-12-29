@@ -302,10 +302,10 @@ public final class EchoPredictor {
         /// Return.
         var letter: UInt32?
         var seq: Int
-        /// When it was answered, until then when it was typed.
-        var at: Double
+        /// When it was answered or dropped. Nil until then, however long that takes.
+        var at: Double?
     }
-    /// The last `memory` seconds, whatever was answered or shown since.
+    /// All that `mayShow`, whatever was answered or shown since.
     private var owed: [Owed] = []
     /// The last key in a field, guessed or not, when it was a character.
     private var lastLetter: UInt32?
@@ -347,14 +347,15 @@ public final class EchoPredictor {
     private var slowWanted = false
 
     /// `lastSeq` and `answeredThrough` describe the stream when the predictor is made; `settled`
-    /// says whether its last answer is 50 ms old. `now` is when, for what was typed before.
-    public init(level: EchoLevel, lastSeq: Int = 0, answeredThrough: Int = 0, settled: Bool = true, at now: Double = 0) {
+    /// says whether its last answer is 50 ms old, and `typedInto` whether anything was typed at all. `now` is
+    /// when, for what was typed before.
+    public init(level: EchoLevel, lastSeq: Int = 0, answeredThrough: Int = 0, settled: Bool = true, typedInto: Bool = true, at now: Double = 0) {
         self.level = level
         self.lastSeq = lastSeq
         self.answeredThrough = answeredThrough
         settledAtStart = settled
         // A stream that was typed into, or that is only now listened to: nobody knows what was typed.
-        if !settled || lastSeq > 0 { owed = [Owed(letter: nil, seq: lastSeq, at: now)] }
+        if typedInto, !settled || lastSeq > 0 { owed = [Owed(letter: nil, seq: lastSeq, at: lastSeq > answeredThrough ? nil : now)] }
     }
 
     /// A key is tracked and not confirmed yet (drawn or not). A line whose keys are all
@@ -403,13 +404,15 @@ public final class EchoPredictor {
             return publish(grid: grid, now: now)
         }
         switch kind {
-        case .boundary(let newLine, let more):
-            returned = newLine && !more && onlyReturnEmpties(place, grid, now: now) ? seq : nil
+        case .boundary(let newLine, let isReturn):
+            returned = isReturn && onlyReturnEmpties(place, grid, now: now) ? seq : nil
             owes([.backspace], seq: seq, now: now)
             lastLetter = nil
             boundary(newLine: newLine, seq: seq)
         case .edit:
             boundary(newLine: false, seq: seq)
+        case .focus:
+            endEpoch(newLine: false)
         case .char, .backspace:
             if !self.place(kind == .backspace ? .backspace : .char(Self.byte(kind)), seq: seq, at: now, grid: grid) {
                 // A key that fails a gate is a boundary, but not one that ends a lockout.
@@ -553,7 +556,7 @@ public final class EchoPredictor {
     /// The stream answered the item holding input through `seq`. Runs after every byte the app
     /// received before the answer.
     public func answered(through seq: Int, at time: Double, now: Double, grid: some EchoGrid) {
-        for i in owed.indices where owed[i].seq > answeredThrough && owed[i].seq <= seq { owed[i].at = time }
+        ends(through: seq, at: time)
         answeredThrough = max(answeredThrough, seq)
         lastAnswerAt = time
         if let s = newLineSeq, seq >= s {
@@ -584,12 +587,13 @@ public final class EchoPredictor {
     /// stream itself stopped, parked or came back over a new connection, the pane was not
     /// watched all along: the program in front may be another, so the prompt has to be proven
     /// again (`unprove`). `lastB` is the newest `133;B` at that moment.
-    public func cleared(_ reason: EchoClearReason, through seq: Int, lastB: Int? = nil) {
+    public func cleared(_ reason: EchoClearReason, through seq: Int, lastB: Int? = nil, at now: Double) {
+        if let e = epoch { owes(e) }
         if reason.dropsInput {
+            ends(through: seq, at: now)
             answeredThrough = max(answeredThrough, seq)
             lastSeq = max(lastSeq, seq)
         }
-        if let e = epoch { owes(e) }
         epoch = nil
         overlay = nil
         if reason == .stopped || reason == .reconnected { unprove(lastB: lastB) }
@@ -931,7 +935,7 @@ extension EchoPredictor {
         case .char(let b): return [.char(b)]
         case .backspace: return [.backspace]
         case .edit(let backspaces, let text): return Array(repeating: .backspace, count: backspaces) + text.map { .char($0) }
-        case .boundary: return nil
+        case .boundary, .focus: return nil
         }
     }
 
@@ -980,27 +984,34 @@ extension EchoPredictor {
     }
 
     private func owes(_ ops: [Op], seq: Int, now: Double) {
-        owed.removeAll { now - $0.at >= Self.memory }
-        owed += ops.map { Owed(letter: Self.letter($0), seq: seq, at: now) }
+        owed.removeAll { !Self.mayShow($0, now) }
+        owed += ops.map { Owed(letter: Self.letter($0), seq: seq) }
     }
 
     /// The pending keys of a line that goes are owed like any other.
     private func owes(_ e: Epoch) {
         guard e.field != nil else { return }
-        owed += e.keys[e.confirmed...].map { Owed(letter: Self.letter($0.op), seq: $0.seq, at: $0.answeredAt ?? $0.typedAt) }
+        owed += e.keys[e.confirmed...].map { Owed(letter: Self.letter($0.op), seq: $0.seq, at: $0.answeredAt) }
     }
+
+    /// The keys through `seq` were answered or dropped: their `memory` seconds begin.
+    private func ends(through seq: Int, at time: Double) {
+        for i in owed.indices where owed[i].at == nil && owed[i].seq <= seq { owed[i].at = time }
+    }
+
+    private static func mayShow(_ key: Owed, _ now: Double) -> Bool { key.at.map { now - $0 < memory } ?? true }
 
     /// A line that starts with `first` can be proven by its own echo only. An answer may be here long before
     /// its echo, and a line that starts before the screen has all earlier keys stands in the wrong column.
     /// The echo of an equal letter would prove it there, so such a letter opens no line.
     private func isOwn(_ first: UInt32, now: Double) -> Bool {
-        !owed.contains { ($0.letter ?? first) == first && now - $0.at < Self.memory }
+        !owed.contains { ($0.letter ?? first) == first && Self.mayShow($0, now) }
     }
 
     /// The field shows text, and nothing on its way but a Return can take it away.
     private func onlyReturnEmpties(_ place: EchoPlace, _ grid: some EchoGrid, now: Double) -> Bool {
         guard case .field(let program) = place, grid.updates.isFinished,
-              !owed.contains(where: { $0.letter == nil && now - $0.at < Self.memory }),
+              !owed.contains(where: { $0.letter == nil && Self.mayShow($0, now) }),
               !(epoch.map { $0.keys[$0.confirmed...].contains { $0.op == .backspace } } ?? false) else { return false }
         return grid.field(program)?.first != nil
     }

@@ -88,7 +88,7 @@ final class EchoPredictorTests: XCTestCase {
             let s = ready()
             s.type("b")
             XCTAssertEqual(s.guesses, "b", "\(reason)")
-            s.p.cleared(reason, through: s.seq, lastB: s.grid.marks.lastB)
+            s.p.cleared(reason, through: s.seq, lastB: s.grid.marks.lastB, at: s.now)
             XCTAssertNil(s.p.overlay, "\(reason): nothing from before is drawn")
             s.echo("b")
             s.answerAll()
@@ -110,7 +110,7 @@ final class EchoPredictorTests: XCTestCase {
         let s = ready(markers: true)
         s.type("b")
         XCTAssertEqual(s.guesses, "b")
-        s.p.cleared(.stopped, through: s.seq, lastB: s.grid.marks.lastB)
+        s.p.cleared(.stopped, through: s.seq, lastB: s.grid.marks.lastB, at: s.now)
         s.echo("b")
         s.answerAll()
         let placed = s.p.counters.placed
@@ -457,7 +457,7 @@ final class EchoPredictorTests: XCTestCase {
         s.tick()
         XCTAssertEqual(s.guesses, "bcd", "no answer, no cap: they stay")
         XCTAssertTrue(s.p.takeSlowSignal(), "and are underlined by the 300 ms rule")
-        s.p.cleared(.reconnected, through: s.seq)
+        s.p.cleared(.reconnected, through: s.seq, at: s.now)
         XCTAssertNil(s.p.overlay)
     }
 
@@ -857,7 +857,7 @@ final class EchoPredictorTests: XCTestCase {
             let s = ready()
             s.type("bc")
             XCTAssertNotNil(s.overlay)
-            s.p.cleared(reason, through: s.seq)
+            s.p.cleared(reason, through: s.seq, at: s.now)
             XCTAssertNil(s.p.overlay, "\(reason)")
             XCTAssertFalse(s.p.hasPending)
             XCTAssertEqual(s.p.answeredThrough == s.seq, reason.dropsInput, "\(reason): dropped input counts as answered")

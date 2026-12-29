@@ -651,11 +651,14 @@ public final class TerminalStream {
         return (inputSeq, hasPendingInput ? answeredSeq : inputSeq, settled)
     }
 
+    /// This phone typed in the pane before, here or through an earlier stream. Focus reports don't count.
+    public var wasTypedInto: Bool { control.inputActivity.typed(in: blockID) > 0 }
+
     /// An observer was set. Input still queued or out was never numbered: one number stands for
     /// all of it, so nothing new counts as acknowledged before it is answered. Answers that
     /// came unobserved left no time, so the stream counts as settled only 50 ms from now.
     private func echoAttached() {
-        if hasPendingInput {
+        if wasTypedInto, inFlight || queueHoldsInput {
             inputSeq += 1
             unseenThrough = inputSeq
         } else {
@@ -671,22 +674,22 @@ public final class TerminalStream {
 
     /// The number the answer to `item` acknowledges. The number that stands for unseen input
     /// is acknowledged only by the answer that covers all of it: an item that also holds
-    /// numbered input (it left after everything unseen), or the last item of the queue. An
+    /// numbered input (it left after everything unseen), or the last input of the queue. An
     /// earlier unseen item's answer acknowledges nothing new, so no guess starts on a screen
     /// that still lacks the echo of input on its way.
     private func acknowledged(by item: InputItem) -> Int {
-        if item.through >= unseenThrough || inputQueue.isEmpty { return seq(item) }
+        if item.through >= unseenThrough || !queueHoldsInput { return seq(item) }
         return unseenThrough - 1
     }
 
     /// Counts an input call, numbers it and tells the observer what it is. Without an observer it
     /// only counts: the item carries the last number given, and `echoAttached` covers it.
-    /// `typing` false: the terminal said it by itself (`isFocusReport`).
+    /// `typing` false: the terminal said it by itself (`isFocusReport`), so it gets no number of its own.
     @inline(__always)
     private func noteInput(_ kind: @autoclosure () -> EchoInputKind, typing: Bool = true) -> Int {
         if typing { control.inputActivity.noteTyped(in: blockID) }
         guard let observer = inputObserver else { return inputSeq }
-        inputSeq += 1
+        if typing { inputSeq += 1 }
         observer.input(kind(), seq: inputSeq)
         return inputSeq
     }
@@ -742,10 +745,7 @@ public final class TerminalStream {
             guard let self else { return }
             // A focus report made before it may be for another program by now: the sink says anew where
             // the pane is, to one that asks.
-            if !up, self.inputQueue.contains(where: Self.isFocusReport) {
-                self.inputQueue.removeAll(where: Self.isFocusReport)
-                self.echoCleared(.dropped)
-            }
+            if !up { self.inputQueue.removeAll(where: Self.isFocusReport) }
             self.sink?.streamFence(up, screen: self.hasScreen)
             // What waited in the queue behind the fence goes now.
             if !up { self.pump() }
@@ -2857,7 +2857,7 @@ public final class TerminalStream {
         }
         work.once = { _ in }
         work.focusReport = Self.isFocusReport(bytes)
-        enqueue(work, kind: EchoInputClassifier.boundary(bytes), typing: !Self.isFocusReport(bytes))
+        enqueue(work, kind: work.focusReport ? .focus : EchoInputClassifier.boundary(bytes), typing: !work.focusReport)
         return true
     }
 

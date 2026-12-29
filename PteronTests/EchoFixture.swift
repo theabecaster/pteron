@@ -229,7 +229,8 @@ final class EchoPlayer {
                 } else if let hex = step.edit {
                     kind = EchoInputClassifier.classify(edit: EchoFixture.bytes(hex: hex))
                 } else {
-                    kind = .boundary(newLine: step.newLine ?? false)
+                    // To an agent, Return is the only one with a new line that a script types.
+                    kind = .boundary(newLine: step.newLine ?? false, isReturn: step.newLine ?? false)
                 }
                 core.echoTyped(kind, in: place, seq: seq, at: step.t)
                 after(.typed(kind), seq: seq)

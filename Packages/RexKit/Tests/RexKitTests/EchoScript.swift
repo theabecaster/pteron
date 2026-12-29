@@ -127,10 +127,10 @@ final class EchoScript {
     /// Where the keys are typed.
     var place = EchoPlace.prompt
 
-    /// `listened`: the predictor was there from the pane's first key on.
-    init(level: EchoLevel = .slow, cols: Int = 80, rows: Int = 24, listened: Bool = true) {
+    /// `listened`: the predictor was there from the pane's first key on. `typedInto`: if not, there were keys.
+    init(level: EchoLevel = .slow, cols: Int = 80, rows: Int = 24, listened: Bool = true, typedInto: Bool = true) {
         grid = FakeEchoGrid(cols: cols, rows: rows)
-        p = EchoPredictor(level: level, settled: listened, at: now)
+        p = EchoPredictor(level: level, settled: listened, typedInto: typedInto, at: now)
     }
 
     var overlay: EchoOverlay? { p.overlay }
@@ -177,6 +177,12 @@ final class EchoScript {
     }
 
     func boundary(newLine: Bool = false) -> Int { key(.boundary(newLine: newLine)) }
+
+    /// The pane comes to the front or leaves it: no number of its own.
+    func focus() {
+        p.typed(.focus, in: place, seq: seq, at: now, grid: grid)
+        record()
+    }
 
     /// The write holding input through `seq` is answered now.
     func answer(_ through: Int) {

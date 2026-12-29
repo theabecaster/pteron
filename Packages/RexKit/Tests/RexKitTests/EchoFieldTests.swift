@@ -12,8 +12,8 @@ final class EchoFieldTests: XCTestCase {
         var row: Int
         var text: String
 
-        init(_ agent: AgentKind = .codex, text: String = "", row: Int = 10, cols: Int = 40, level: EchoLevel = .slow, listened: Bool = true) {
-            s = EchoScript(level: level, cols: cols, listened: listened)
+        init(_ agent: AgentKind = .codex, text: String = "", row: Int = 10, cols: Int = 40, level: EchoLevel = .slow, listened: Bool = true, typedInto: Bool = true) {
+            s = EchoScript(level: level, cols: cols, listened: listened, typedInto: typedInto)
             s.place = .field(agent)
             self.agent = agent
             self.row = row
@@ -631,6 +631,62 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertEqual(p.line, "> banas")
     }
 
+    /// The 10 s of a letter begin with its answer, or when it is dropped.
+    func testALetterThatWaitsForItsAnswerIsNotForgotten() {
+        for dropped in [false, true] {
+            let p = Pane(text: "ban")
+            _ = p.s.boundary()
+            p.s.answerAll()
+            p.s.advance(EchoPredictor.memory - 0.2)
+            p.s.type("a")
+            p.s.advance(EchoPredictor.memory + 2)
+            p.s.type("n")
+            XCTAssertEqual(p.c.placed, 0)
+            if dropped { p.s.p.cleared(.unknown, through: p.s.seq, at: p.s.now) }
+            p.s.answerAll()
+            p.s.type("as")
+            p.show("bana")
+            p.s.answerAll()
+            XCTAssertNil(p.s.overlay, "dropped \(dropped): \(p.line)")
+            XCTAssertEqual(p.c.placed, 0)
+            p.s.advance(EchoPredictor.memory)
+            p.show("banas")
+            p.s.type("a")
+            XCTAssertEqual(p.c.placed, 1)
+        }
+        // The letters of a line that went.
+        let p = Pane()
+        p.proven("a")
+        p.s.type("b")
+        p.s.p.reset()
+        p.s.advance(EchoPredictor.memory + 2)
+        p.show("ab")
+        p.s.answerAll()
+        let placed = p.c.placed
+        p.s.type("b")
+        XCTAssertEqual(p.c.placed, placed)
+    }
+
+    /// A pane that comes to the front types nothing: it stands in no line's way, but ends the one there is.
+    func testAFocusReportIsNoKey() {
+        // The predictor came after a report and nothing else.
+        let p = Pane(text: "ban", listened: false, typedInto: false)
+        p.s.p.settled(after: 0)
+        p.s.focus()
+        p.s.type("as")
+        p.show("bana")
+        p.s.answerAll()
+        XCTAssertEqual(p.line, "> banas")
+        p.show("banas")
+        p.s.focus()
+        p.s.type("ed")
+        XCTAssertNil(p.s.overlay, "the next letter needs a proof")
+        p.show("banase")
+        p.s.answerAll()
+        XCTAssertEqual(p.line, "> banased")
+        XCTAssertEqual(p.c.placed, 4)
+    }
+
     /// The screen a cancelled line leaves is the one from before it.
     func testACancelledLineIsNotShownByAnUnchangedScreen() {
         for hinted in [false, true] {
@@ -682,7 +738,7 @@ final class EchoFieldTests: XCTestCase {
 
     /// A Return that empties the field takes all with it that was typed before.
     func testAnEmptyFieldAfterItsReturnForgetsWhatWasTyped() {
-        let enter = EchoInputKind.boundary(newLine: true)
+        let enter = EchoInputClassifier.classify([0x0d])
         func opens(_ text: String, _ typed: String, _ end: EchoInputKind, after: String = "") -> Bool {
             let p = Pane(text: text)
             p.unguessed("h", late: 0.3)
@@ -700,7 +756,8 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertFalse(opens("oh", "", enter, after: "oh"), "it is not empty yet")
         XCTAssertFalse(opens("", "", enter), "it was empty before, so this may be the screen from then")
         XCTAssertFalse(opens("h", "\u{7f}", enter), "the Backspace may have emptied it")
-        XCTAssertFalse(opens("oh", "", .boundary(newLine: true, more: true)), "more was typed behind it")
+        XCTAssertFalse(opens("oh", "", EchoInputClassifier.action), "it may have emptied the field and typed on")
+        for bytes in [[0x03], [0x15, 0x0d], [0x0d, 0x61], [0x0a]] as [[UInt8]] { XCTAssertFalse(opens("oh", "", EchoInputClassifier.classify(bytes)), "\(bytes)") }
         XCTAssertFalse(opens("oh", "", .boundary(newLine: false)))
     }
 
@@ -715,7 +772,7 @@ final class EchoFieldTests: XCTestCase {
         p.s.type("b")
         XCTAssertEqual(p.c.placed, 3)
         p.show("abcb")
-        p.s.p.cleared(.fence, through: p.s.seq)
+        p.s.p.cleared(.fence, through: p.s.seq, at: p.s.now)
         p.s.answerAll()
         p.s.type("d")
         XCTAssertEqual(p.c.placed, 4)
