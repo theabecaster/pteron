@@ -52,7 +52,7 @@ final class StreamScreenReadTests: XCTestCase {
         link.replies[Self.size] = ["columns": 80, "rows": 24, "owner": "client:mac"]
         link.replies[Self.format] = ["content": "first"]
         link.held = [Self.format]
-        s.snapshotRestoreFailed()
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
         let asked = await eventually { link.waitingCount == 1 }
         XCTAssertTrue(asked)
         return (s, sink)

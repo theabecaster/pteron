@@ -506,7 +506,7 @@ final class GhosttyRenderTests: XCTestCase {
             XCTAssertTrue(drew)
             XCTAssertEqual(thread.paneCount, panes.before + 1)
             view.feed(text: String(repeating: "a line of output that scrolls\r\n", count: 100_000))
-            XCTAssertTrue(view.restoreSnapshot(snapshot, failed: {}))
+            XCTAssertTrue(view.restoreSnapshot(snapshot, done: { _ in }))
             view.feed(text: "more\u{1b}[?2026hheld and never released")
             view.beginSelection(at: CGPoint(x: 20, y: 8), word: true)
             view.extendSelection(to: CGPoint(x: 120, y: 40), autoscroll: false)

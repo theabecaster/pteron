@@ -625,14 +625,13 @@ struct RootView: View {
         case .renameSession:
             stripDialogs.rename(.init(server: server, sessionID: sid, label: label), current: label)
         case .closeSession:
-            commandDialogs.closing = .init(server: server, sessionID: sid, label: label)
+            commandDialogs.closeSession(.init(server: server, sessionID: sid, label: label))
         default:
             let others = server.orderedWindowIDs(sid).filter { $0 != cur.window.id }
             guard !others.isEmpty else { Haptic.bump(); return }
-            let agent = others.contains { id in cur.view.window(id).map { server.windowHasAgent($0) } ?? false }
-            commandDialogs.closingOthers = .init(target: .init(server: server, sessionID: sid, windowID: cur.window.id,
-                                                               label: cur.window.label),
-                                                 tabs: others, agent: agent)
+            let agent = cur.view.windows.contains { $0.id != cur.window.id && server.windowHasAgent($0) }
+            commandDialogs.closeOthers(.init(server: server, sessionID: sid, windowID: cur.window.id, label: cur.window.label),
+                                       tabs: others, agent: agent)
         }
     }
 

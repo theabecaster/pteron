@@ -237,10 +237,11 @@ final class SavedTabTests: XCTestCase {
             await close()
             return Notice.shared.message == Messages.notClosed
         }
+        let q = s.closeQuestion("work", .tabs(["w2", "w1"], keeping: "w3"), says: .several(2, agent: false))
         let block = await refused { await s.closeBlock("work", "bw1") }
         let blocks = await refused { await s.closeBlocks("work", ["bw1"]) }
         let tab = await refused { _ = await s.closeWindow("work", "w1") }
-        let tabs = await refused { await s.closeWindows("work", ["w2", "w1"]) }
+        let tabs = await refused { await s.closeWindows("work", ["w2", "w1"], asked: q) }
         let session = await refused { await s.destroySession("work") }
         XCTAssertTrue(block && blocks && tab && tabs && session)
         XCTAssertTrue(s.mayClose("work") { $0 == "w2" })

@@ -155,7 +155,7 @@ struct SessionsList: View {
                             appWindow.addTab(server, session: sid)
                         },
                     ], trailing: [
-                        SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) { actions.closing = target },
+                        SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) { actions.closeSession(target) },
                         SwipeAction(title: "Rename", symbol: "pencil", tint: theme.chrome.secondary) {
                             actions.rename(target, current: entry.label)
                         },
@@ -372,6 +372,14 @@ final class SidebarActions {
         var sessionID: String
         var windowID: String?
         var label: String = ""
+        /// A close question's: what it was asked about (`CloseQuestion`).
+        var asked: CloseQuestion?
+
+        /// Whether the question's answer may still close it; if not, a notice says why.
+        @MainActor func mayClose() async -> Bool {
+            guard let asked else { return false }
+            return await server.mayClose(asked)
+        }
     }
 
     @ObservationIgnored var onSelect: (Selection) -> Void = { _ in }
@@ -403,12 +411,35 @@ final class SidebarActions {
         renaming = t
     }
 
+    /// Close Session: always asks.
+    func closeSession(_ t: Target) {
+        var t = t
+        t.asked = t.server.closeQuestion(t.sessionID, .session, says: .session(name: t.label))
+        closing = t
+    }
+
+    /// Close Tab's question.
+    func askCloseTab(_ t: Target, _ ask: CloseTabAsk) {
+        guard let w = t.windowID else { return }
+        var t = t
+        t.asked = t.server.closeQuestion(t.sessionID, .tab(w), says: .tab(ask))
+        closingTabAsk = ask
+        closingTab = t
+    }
+
+    /// Close Other Tabs: always asks. `t` is the tab that stays.
+    func closeOthers(_ t: Target, tabs: [String], agent: Bool) {
+        guard let w = t.windowID else { return }
+        var t = t
+        t.asked = t.server.closeQuestion(t.sessionID, .tabs(tabs, keeping: w), says: .several(tabs.count, agent: agent))
+        closingOthers = Others(target: t, tabs: tabs, agent: agent)
+    }
+
     /// Destructive: a confirmation when an agent would stop or several panes close (`CloseTabAsk`).
     func closeTab(_ t: Target, hasAgent: Bool, panes: Int = 1) {
         guard let w = t.windowID else { return }
         if let ask = CloseTabAsk.decide(panes: panes, agent: hasAgent) {
-            closingTabAsk = ask
-            closingTab = t
+            askCloseTab(t, ask)
         } else {
             Task { await t.server.closeWindow(t.sessionID, w) }
         }
@@ -438,7 +469,9 @@ struct SidebarDialogs: ViewModifier {
     var shows: Set<Question> = Set(Question.allCases)
     /// What Close Tab runs: closes `actions.closingTab` and clears it.
     var closeTab: @MainActor (SidebarActions) -> Void = { actions in
-        if let c = actions.closingTab, let w = c.windowID { Task { await c.server.closeWindow(c.sessionID, w) } }
+        if let c = actions.closingTab, let w = c.windowID {
+            Task { if await c.mayClose() { await c.server.closeWindow(c.sessionID, w) } }
+        }
         actions.closingTab = nil
     }
 
@@ -463,7 +496,7 @@ struct SidebarDialogs: ViewModifier {
                                 isPresented: Binding(get: { shows.contains(.closeSession) && actions.closing != nil }, set: { if !$0 { actions.closing = nil } }),
                                 titleVisibility: .visible) {
                 Button("Close Session", role: .destructive) {
-                    if let c = actions.closing { Task { await c.server.destroySession(c.sessionID) } }
+                    if let c = actions.closing { Task { if await c.mayClose() { await c.server.destroySession(c.sessionID) } } }
                     actions.closing = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closing = nil }
@@ -482,8 +515,10 @@ struct SidebarDialogs: ViewModifier {
                                 isPresented: Binding(get: { shows.contains(.closeOthers) && actions.closingOthers != nil }, set: { if !$0 { actions.closingOthers = nil } }),
                                 titleVisibility: .visible, presenting: actions.closingOthers) { c in
                 Button(c.tabs.count == 1 ? "Close Other Tab" : "Close Other Tabs", role: .destructive) {
-                    let server = c.target.server, sid = c.target.sessionID
-                    Task { await server.closeWindows(sid, c.tabs) }
+                    let t = c.target
+                    if let asked = t.asked {
+                        Task { if await t.mayClose() { await t.server.closeWindows(t.sessionID, c.tabs, asked: asked) } }
+                    }
                     actions.closingOthers = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closingOthers = nil }
@@ -575,7 +610,7 @@ struct SessionRow: View, Equatable {
             .contextMenu {
                 Button(action: newTab) { Label("New Tab", systemImage: "plus.square") }
                 Button { actions.rename(target, current: s.label) } label: { Label("Rename Session…", systemImage: "pencil") }
-                Button(role: .destructive) { actions.closing = target } label: { Label("Close Session", systemImage: "xmark") }
+                Button(role: .destructive) { actions.closeSession(target) } label: { Label("Close Session", systemImage: "xmark") }
             }
             .modifier(SidebarLift(enabled: canDrag) { actions.drag.lift(.session(server: server.id, session: s.id)) })
             .padding(.top, topGap)
