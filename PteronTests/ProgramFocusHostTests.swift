@@ -126,6 +126,30 @@ final class ProgramFocusHostTests: XCTestCase {
         XCTAssertEqual(bSpy.reports.count, 1)
     }
 
+    /// The tab's saved text comes over the pane and goes: the program hears once where it is, whatever
+    /// happened meanwhile, and nothing when another one that doesn't ask took its place.
+    func testUnderTheTabsSavedTextNothingIsSaidAndOnceAfterwards() async {
+        let (host, stream, spy) = await makeHost()
+        host.isActive = true
+        XCTAssertEqual(spy.sent, [Self.gained])
+        host.setUnderSaved(true)
+        XCTAssertFalse(host.isFrontPane)
+        host.appActiveChanged(false)
+        host.appActiveChanged(true)
+        host.streamFence(true, screen: true)
+        host.streamFence(false, screen: true)
+        XCTAssertEqual(spy.reports.count, 1)
+        host.setUnderSaved(false)
+        XCTAssertEqual(spy.reports.count, 2)
+        XCTAssertEqual(spy.reports.last?.text, Self.gained)
+        host.setUnderSaved(true)
+        feed(host, "\u{1b}[?1004l")
+        await settle()
+        host.setUnderSaved(false)
+        XCTAssertEqual(spy.reports.count, 2, "this program doesn't ask")
+        withExtendedLifetime(stream) {}
+    }
+
     func testAnotherAppInFrontTakesTheFocusAndTheReturnGivesItBack() async {
         let (host, _, spy) = await makeHost()
         host.isActive = true

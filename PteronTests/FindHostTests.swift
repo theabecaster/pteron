@@ -300,6 +300,43 @@ final class FindHostTests: XCTestCase {
         XCTAssertNil(host.findHold)
     }
 
+    /// The tab's saved text takes the keyboard from a pane on the alternate screen and gives it back: the
+    /// program is not resized for it. A new width is a new grid all the same.
+    func testTheSavedTextOverAPaneKeepsItsGridUntilTheKeyboardIsBack() async throws {
+        hardware = false
+        defer { hardware = true }
+        let transport = Transport()
+        let host = makeHost(sizing: .fit, claim: FitClaim(transport: transport, settle: {}), small: false)
+        host.isActive = true
+        host.term.feed(text: "\u{1b}[?1049h")
+        host.term.core.sync()
+        host.layoutIfNeeded()
+        host.focusKeyboard()
+        try await settle(10)
+        try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
+        let resizes = transport.resizes.count, height = host.frame.height
+        host.setUnderSaved(true)
+        XCTAssertFalse(host.term.isFirstResponder)
+        // The keyboard's room is the pane's, and then the keyboard's again.
+        host.frame.size.height = height + 200
+        forceLayout(host)
+        try await settle(10)
+        host.setUnderSaved(false)
+        host.frame.size.height = height
+        forceLayout(host)
+        try await Task.sleep(for: .seconds(TerminalHost.uncoverSettle + 0.1))
+        try await settle(10)
+        XCTAssertEqual(transport.resizes.count, resizes, "\(transport.calls)")
+
+        host.setUnderSaved(true)
+        host.frame.size = CGSize(width: 300, height: height + 200)
+        forceLayout(host)
+        try await settle(10)
+        XCTAssertEqual(transport.resizes.count, resizes + 1, "\(transport.calls)")
+        host.setUnderSaved(false)
+        host.stop()
+    }
+
     /// The hold is taken for a hand-over, but the field never edits (find closes before the bar
     /// shows, or the terminal loses the keyboard first): the hold goes with it.
     func testAHoldWhoseFieldNeverEditsIsReleased() async throws {

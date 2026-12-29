@@ -219,6 +219,7 @@ struct WindowScreen: View {
                                         blocks: window.map { visiblePanes($0, p) } ?? [],
                                         covered: window.map { coveredPanes($0, p) } ?? []),
                   initial: true) { _, panes in appWindow.shownPanes = panes }
+        .onChange(of: window.flatMap { places($0, p) }, initial: true) { _, places in appWindow.panePlaces = places }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
         // The server's view put the raised float in front: its order holds from here.
@@ -286,6 +287,7 @@ struct WindowScreen: View {
             .padding(.bottom, bottom.trim)
             // The keyboard's region too: as it goes, SwiftUI keeps it for a layout or two.
             .ignoresSafeArea([.container, .keyboard], edges: bottom.reachesEdge ? .bottom : [])
+            .accessibilityHidden(appWindow.saved != nil)
             // The terminal's color runs on to the window's bottom: no band of chrome under the
             // panes, and the key bar's glass floats on the terminal with the keyboard up.
             .background(theme.bg.ignoresSafeArea(.all, edges: .bottom))
@@ -432,6 +434,25 @@ struct WindowScreen: View {
         return p.covered(in: w, canvas: legibleCanvas,
                          sheet: .init(detent: PhoneState.shared.sheets[windowID]?.detent ?? .large, keyboardUp: keyboardUp,
                                       mediumAllowed: vSize != .compact && !w.tiledPageIDs.isEmpty))
+    }
+
+    /// How they stand with the keyboard down; nil under floating windows, whose places the saved text of
+    /// a tab doesn't take over.
+    private func places(_ w: WindowInfo, _ p: TabPresentation?) -> PanePlaces? {
+        guard p == nil, canvasSize != .zero, let active = activeBlock(w) else { return nil }
+        let tab = Selection(serverID: server.id, sessionID: sessionID, windowID: windowID)
+        guard useSplits(w), let layout = w.layout else {
+            return PanePlaces(tab: tab, canvas: canvasSize, reach: restReach, panes: [.init(block: active, rect: nil)])
+        }
+        // As `canvas` draws them, on a bent fold too.
+        let pad = PaneLayout.splitPadding
+        let book = canvasMaxX.flatMap {
+            BookSplit.decide(leaves: layout.leaves.map(\.rect), splits: layout.splits, areaWidth: canvasSize.width - pad * 2,
+                             areaMinX: $0 - canvasSize.width + pad - rootOrigin.x,
+                             crease: bookCrease, canvas: legibleCanvas, fontSize: prefs.fontSize)
+        }
+        return PanePlaces(tab: tab, canvas: canvasSize, reach: restReach,
+                          panes: layout.leaves.map { .init(block: $0.id, rect: book?.rect($0.rect) ?? $0.rect) })
     }
 
     private func activeBlock(_ w: WindowInfo) -> String? { ActivePane.of(w, phone: model.focusedPane[w.id]) }
@@ -988,6 +1009,7 @@ struct WindowScreen: View {
     private func handle(_ r: CommandRequest) {
         guard r.command.isWindowCommand, appWindow.claim(r) else { return }
         guard let w = window else { return }
+        guard appWindow.saved == nil || r.command.runsOverSavedTab else { return Haptic.bump() }
         switch r.command {
         case .newTab: newTab()
         case .splitRight: split(vertical: false)
@@ -1026,7 +1048,7 @@ struct WindowScreen: View {
 
     /// Opens the palette on this tab's active pane: its commands and actions run there.
     private func openGoTo(_ scope: GoToScope, _ w: WindowInfo) {
-        appWindow.palette.open(scope, target: GoToTarget(serverID: server.id, sessionID: sessionID, windowID: windowID,
+        appWindow.palette.open(scope, target: appWindow.saved != nil ? nil : GoToTarget(serverID: server.id, sessionID: sessionID, windowID: windowID,
                                                      blockID: activeBlock(w), canZoom: canZoom(w),
                                                      canSwitchPane: activeBlock(w).map { paneGroup(w, from: $0).count > 1 }))
     }
@@ -1046,7 +1068,7 @@ struct WindowScreen: View {
     /// Keyboard where the bar fits three.
     @ToolbarContentBuilder
     private func barItems(_ theme: TermTheme, _ p: TabPresentation?) -> some ToolbarContent {
-        if barEdge != nil, let w = window, let b = activeBlock(w) {
+        if barEdge != nil, appWindow.saved == nil, let w = window, let b = activeBlock(w) {
             let room = TabActions.keyBarRoom(column: barColumn, compactHeight: vSize == .compact)
             // The same test the root's Hide Keyboard uses, so the bar counts what it shows.
             let items = TabActions.tabItems(prefs.navigation, zoomed: zoomedHere, hidesKeyboard: windowPanes?.hideKeyboard.pane != nil,
@@ -1078,7 +1100,7 @@ struct WindowScreen: View {
     @ViewBuilder
     private func bar(_ w: WindowInfo?, _ theme: TermTheme, _ p: TabPresentation?) -> some View {
         switch prefs.navigation {
-        case .sidebar: titleHeader(w, theme, p)
+        case .sidebar: titleHeader(w, theme, p).accessibilityHidden(appWindow.saved != nil)
         case .tabs: tabStrip(w, theme, p)
         }
     }
@@ -1093,10 +1115,12 @@ struct WindowScreen: View {
 
     /// Tab mode's bar (`TabStrip`): the session's tabs as chips, with what the title bar holds.
     private func tabStrip(_ w: WindowInfo?, _ theme: TermTheme, _ p: TabPresentation?) -> some View {
-        let block = w.flatMap { activeBlock($0) }
+        // Under the tab's saved text the strip holds nothing that acts on it: no pane, no new tab.
+        let live = appWindow.saved == nil
+        let shown = w.flatMap { activeBlock($0) }, block = live ? shown : nil
         // The panes on screen and the panes the dots page through, as the title bar has them.
         var visible: Set<String> = [], dots: [String] = []
-        if let w, block != nil {
+        if let w, shown != nil {
             let single = p == nil && !useSplits(w)
             visible = visiblePanes(w, p)
             dots = (p.map(\.pageIDs) ?? (single ? w.pageBlockIDs : nil)) ?? []
@@ -1116,9 +1140,9 @@ struct WindowScreen: View {
             jump: jump,
             sessions: { strip?.run($0) })
         return TabStrip(target: StripTarget(server: server, sessionID: sessionID, windowID: w?.id, block: block),
-                        dots: dots, dotsCurrent: p?.pageCurrent, visible: visible, zoomed: zoomedHere, bar: barEdge != nil,
+                        dots: dots, dotsCurrent: p?.pageCurrent, visible: visible, zoomed: live && zoomedHere, newTab: live, bar: barEdge != nil,
                         height: barHeight, theme: theme, actions: actions,
-                        floats: w.flatMap { floatsControl($0, p, style: .titleBar, height: barHeight) }, routes: strip) {
+                        floats: !live ? nil : w.flatMap { floatsControl($0, p, style: .titleBar, height: barHeight) }, routes: strip) {
             if let w, let block {
                 paneMenu(w, block: block, p)
                     .confirmationDialog(confirmTitle, isPresented: confirmShown(confirmInStrip), titleVisibility: .visible,

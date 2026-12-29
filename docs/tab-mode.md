@@ -145,7 +145,9 @@ tall enough.
 - With no tab on screen the strip stays, for its session chip, and the screen says "Pick a
   session." with Change Session, which opens the palette's sessions. A computer that is down
   shows its offline screen below the strip, so another computer's sessions stay a tap away; its
-  Show Sidebar is Change Session.
+  Show Sidebar is Change Session. So does the saved text of a tab (docs/architecture.md, Last tab),
+  with "Last seen…" as a chip over the panes: the strip then has no pane menu, dots, Unzoom, floats
+  or New Tab, and that tab's chip changes nothing.
 - Nothing in tab mode writes the sidebar's state (`SidebarState.write`): not a tab that is
   shown, not book mode, not a key. Back in sidebar mode it shows as it was left, except that the
   list starts at its top and the tab on screen has its row, session and computer unfolded.

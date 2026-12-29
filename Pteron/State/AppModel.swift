@@ -446,6 +446,9 @@ final class AppModel {
                 s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
+                s.savedTabs = { [weak self] s in
+                    (self?.windows ?? []).compactMap { $0.saved?.tab.selection }.filter { $0.serverID == s.id }
+                }
                 s.opensWindows = front.offersNewWindow
                 s.shownTabs = { [weak self, weak s] in
                     (self?.windows ?? []).compactMap { w in

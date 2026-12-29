@@ -44,7 +44,7 @@ final class GoToModel {
     }
 
     private(set) var scope: GoToScope
-    let target: GoToTarget?
+    private(set) var target: GoToTarget?
     /// Where the panel's top goes, in global coordinates: 8 pt below the title bar as it was at
     /// open. Nil: below the status bar.
     let anchor: CGFloat?
@@ -96,6 +96,13 @@ final class GoToModel {
     /// the main actor. A query typed meanwhile waits for the index.
     func start() {
         rebuild(first: true)
+    }
+
+    /// The tab's saved text came over the pane this was opened on: no row acts on it any more.
+    func dropTarget() {
+        guard target != nil else { return }
+        target = nil
+        rebuild()
     }
 
     /// Closed: nothing more runs.

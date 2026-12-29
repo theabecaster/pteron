@@ -406,6 +406,18 @@ the live terminal, which goes on as it is underneath.
   and the pane not closed. `GhosttyTerminalView.afterNextFrame` says when a frame begun after the
   question is on its way to the screen.
 
+### Under the saved text
+
+While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane is locked
+(`TerminalHost.setUnderSaved`), and besides:
+
+- The program hears nothing of its focus. When the text goes, it is told once where it is, by the
+  modes it has then.
+- A paste, Insert Path and files whose turn comes are refused with a notice; files keep Try Again.
+- A keyboard that was up goes and comes back. Meanwhile the pane keeps the grid it asked for, as
+  under find's hold, so a program on the alternate screen isn't resized twice for nothing. The hold
+  ends with a new width or font, or 0.4 s after the text went.
+
 ## Fit and mirror
 
 - Fit: after layout settles (120 ms), `session.own_block` (take), then `terminal.resize` to the

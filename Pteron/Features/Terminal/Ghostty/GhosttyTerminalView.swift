@@ -138,6 +138,9 @@ final class GhosttyTerminalView: UIView {
     /// Whether the pane is the front pane, as the host last said, and what the program was last
     /// told about it (`setProgramFocus`, `sayFocus`).
     var programFocus = ProgramFocus()
+    /// The pane's saved text lies over it (`TerminalHost.setUnderSaved`): the program is told nothing of
+    /// its focus until that has gone.
+    var focusUntold = false
     private var restoreEpoch = -1
     private var inForeground = true
     /// The app is active: not under Control Center, the app switcher or a call.
@@ -150,8 +153,8 @@ final class GhosttyTerminalView: UIView {
     var covered = false {
         didSet { if covered != oldValue { updateVisibility() } }
     }
-    /// The app is locked (`AppLock`): no key, text or paste is taken. Drawing goes on, so the
-    /// pane is there at once when the lock's cover goes.
+    /// The app is locked (`AppLock`), or the pane's saved text shows: no key, text or paste is taken.
+    /// Drawing goes on, so the pane is there at once when what lies over it goes.
     var locked = false
     /// A message of Compose is being saved before it goes (`TerminalHost.sendCompose`), for some
     /// milliseconds: a key taken now would overtake it. The keyboard stays.

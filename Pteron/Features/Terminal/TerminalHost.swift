@@ -134,6 +134,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 guard let self else { return body() }
                 self.stream.whenCurrent(body)
             }
+            files?.underSaved = { [weak self] in self?.underSaved == true }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
             files?.drafts.slot = { [weak self] in self?.composeSlot }
@@ -380,8 +381,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var backgroundGraceTask: BackgroundTask?
     /// The agent board lies over the pane (`setCovered`).
     private(set) var covered = false
-    /// The app is locked (`setLocked`).
+    /// The pane takes no key, text or paste: the app is locked (`setLocked`), or the tab's saved text
+    /// lies over it (`setUnderSaved`).
     private(set) var locked = false
+    private var appLocked = false
+    /// The tab's saved text lies over the pane.
+    private(set) var underSaved = false
+    /// The grid the pane keeps while the saved text takes the keyboard from it, and the width it is for.
+    private var savedHold: (grid: (cols: Int, rows: Int), width: CGFloat)?
+    private var savedHoldEnd: DispatchWorkItem?
     /// A sheet, an alert or a menu lies over the pane, as UIKit's dimmed tint last said
     /// (`coverChanged`).
     private var dimmed = false
@@ -1687,6 +1695,42 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The app was locked, or opened again (`TerminalHostPool.setLocked`). Locked, the pane gives
     /// up the keyboard and takes no key, text or paste; its stream, size and drawing go on.
     func setLocked(_ on: Bool) {
+        appLocked = on
+        lockMoved()
+    }
+
+    /// The tab's saved text came over the pane, or went (`WindowPanes.setUnderSaved`). The pane is
+    /// locked under it, and while it shows the program hears nothing of its focus, once afterwards
+    /// where it is; and a keyboard that goes away meanwhile doesn't resize a program on the alternate
+    /// screen, twice for nothing: the pane keeps its grid until the keyboard has had time to be back.
+    func setUnderSaved(_ on: Bool) {
+        guard on != underSaved else { return }
+        underSaved = on
+        savedHoldEnd?.cancel()
+        savedHoldEnd = nil
+        if on {
+            let keyboard = term.isFirstResponder || composeHoldsKeyboard || findFieldHoldingKeyboard != nil
+            if savedHold == nil, keyboard, fitted, let grid = claimWanted { savedHold = (grid, bounds.width) }
+            term.focusUntold = true
+        }
+        lockMoved()
+        guard !on else { return }
+        term.focusUntold = false
+        term.sayFocus(.current)
+        guard savedHold != nil else { return }
+        let end = DispatchWorkItem { [weak self] in self?.releaseSavedHold() }
+        savedHoldEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.uncoverSettle, execute: end)
+    }
+
+    private func releaseSavedHold() {
+        guard savedHold != nil else { return }
+        savedHold = nil
+        relayoutAfterHold()
+    }
+
+    private func lockMoved() {
+        let on = appLocked || underSaved
         guard on != locked else { return }
         locked = on
         if !on { term.locked = false }
@@ -2048,6 +2092,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         fontSize = s
         // A new font ends find's hold: the grid that fits changes anyway.
         releaseFitHold(deferrable: false)
+        savedHold = nil
         // The server's grid at the new cell size. The terminal keeps its modes and its content;
         // fit mode then claims the grid that fits now and the program redraws itself.
         term.setFont(face: f, size: s)
@@ -2394,6 +2439,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         guard bounds.size != lastBounds else { return }
         // A new width ends find's hold: the grid that fits is another one.
         releaseFitHoldIfWidthChanged()
+        if let hold = savedHold, abs(hold.width - bounds.width) > 0.5 { savedHold = nil }
         lastBounds = bounds.size
         layoutTerminal()
     }
@@ -2538,7 +2584,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     private func noteCurrent() {
-        if !stream.isFenced { lastCurrent = nil }
+        guard !stream.isFenced else { return }
+        lastCurrent = nil
+        windowPanes?.screenNews()
     }
 
     private func endLoader() {
@@ -2578,7 +2626,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// down, unless the program is on the alternate screen.
     private func fitGrid() -> (Int, Int) {
         let g = TerminalLayout.fitGrid(bounds: bounds.size, rest: restSize, alternateScreen: alternateScreen, cell: cellSize(),
-                                       held: findHold)
+                                       held: findHold ?? savedHold?.grid)
         return (g.cols, g.rows)
     }
 
@@ -3045,6 +3093,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func streamStatus(_ status: TerminalStream.Status) {
         PerfProbe.active?.status(status, host: self)  // PERF
         if case .ended = status { paneClosed = true } else { paneClosed = false }
+        windowPanes?.screenNews()
         // A fresh start says the size again, after its snapshot: until then none is known.
         if status == .connecting { serverSizeReported = false }
         switch status {
@@ -3190,6 +3239,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Insert Path: a path picked for the program on screen. Behind the fence it is dropped,
     /// and the user is told: the program may be another by now.
     func insertPath(_ text: String) {
+        guard !refusesUnderSaved() else { return }
         guard !stream.isFenced else { return stream.noteFenceDrop() }
         paste(text)
     }
@@ -3198,6 +3248,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// paste. When it didn't, every line end is the Return key and a shell runs each line: such a
     /// paste is asked about first (`PasteConfirmation`), with a preview and the line count.
     func paste(_ s: String) {
+        guard !refusesUnderSaved() else { return }
         guard term.pasteNeedsConfirmation(s) else { return term.pasteText(s) }
         let stamp = stampNow()
         let answer: @MainActor (Bool) -> Void = { [weak self] yes in
@@ -3209,6 +3260,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             TerminalPrompt.ask(over: self, title: PasteConfirmation.title(s), message: PasteConfirmation.message(s),
                                confirm: "Paste", answer: answer)
         }
+    }
+
+    /// Nothing is pasted into a pane whose saved text shows, and a notice says so.
+    private func refusesUnderSaved() -> Bool {
+        if underSaved { Notice.shared.show(Messages.stillReconnecting, style: .neutral) }
+        return underSaved
     }
 
     /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only

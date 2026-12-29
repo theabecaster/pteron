@@ -46,6 +46,8 @@ struct TabStrip<PaneMenu: View>: View {
     /// The panes on screen: agents waiting there are in view already.
     var visible: Set<String> = []
     var zoomed = false
+    /// New Tab is offered: not over a tab's saved text.
+    var newTab = true
     /// The system's vertical bar holds the pane menu and Unzoom.
     var bar = false
     var height: CGFloat = 44
@@ -70,7 +72,7 @@ struct TabStrip<PaneMenu: View>: View {
         GeometryReader { geo in
             let input = StripLayout.Input(width: geo.size.width, height: height,
                                           originX: geo.frame(in: .global).minX - rootOrigin.x, crease: bookCrease,
-                                          bar: bar, hasSession: session != nil, hasPane: target?.block != nil,
+                                          bar: bar, hasSession: session != nil, hasNewTab: newTab, hasPane: target?.block != nil,
                                           zoomed: zoomed, panes: dots.count, waiting: waiting,
                                           hasFloatsControl: floats != nil)
             // What each part shows is decided without the session's name; where the parts sit

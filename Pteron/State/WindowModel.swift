@@ -29,6 +29,7 @@ final class WindowModel {
             panes.appWindow = self
             panes.setAway(!onScreen)
             panes.setOtherInUse(joined && app.front !== self)
+            panes.setUnderSaved(saved != nil)
         }
     }
     /// The keyboard its palette owes a pane, which outlives the root that showed the palette.
@@ -171,6 +172,26 @@ final class WindowModel {
     @ObservationIgnored private(set) lazy var answers = LastAnswers(appWindow: self)
     /// What an agent asks, in a sheet (docs/agent-choices.md).
     @ObservationIgnored private(set) lazy var choices = AgentChoices(appWindow: self)
+
+    // MARK: The tab as it was last seen
+
+    struct SavedView {
+        let id = UUID()
+        let tab: SavedTab
+    }
+
+    /// Set, the tab's saved text shows and the live tab under it takes nothing; nil, neither. The one
+    /// place for both, so the tab is never locked with nothing over it (`SavedTabs`).
+    var saved: SavedView? {
+        didSet {
+            guard (saved == nil) != (oldValue == nil) else { return }
+            panes?.setUnderSaved(saved != nil)
+            if saved != nil { goTo?.dropTarget() }
+        }
+    }
+    @ObservationIgnored private(set) lazy var savedTabs = SavedTabs(appWindow: self)
+    /// How the panes of the tab on screen stand. Written by `WindowScreen`, read as they are saved.
+    @ObservationIgnored var panePlaces: PanePlaces?
 
     // MARK: The tab on screen
 

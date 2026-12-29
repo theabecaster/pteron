@@ -245,6 +245,21 @@ final class PaneFilesTests: XCTestCase {
         Notice.shared.dismiss()
     }
 
+    /// The pane is current again under the tab's saved text: the files that waited stay on the phone.
+    func testASendWhoseTurnComesUnderTheSavedTextDoesNotGo() async throws {
+        let (rig, files, wake) = try await waitingPane()
+        defer { rig.stop(); wake(); Notice.shared.dismiss() }
+        var current: (@MainActor () -> Void)?
+        files.whenCurrent = { current = $0 }
+        files.underSaved = { true }
+        files.send([stagedFile()])
+        XCTAssertNil(Notice.shared.message)
+        current?()
+        XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["notes.txt"]))
+        XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+        XCTAssertEqual(rig.fake.count(Self.upload), 0)
+    }
+
     /// The pane's tab moved to another session after its files were made: a send goes through the
     /// session it is in now. A draft's file that wasn't taken is back in the draft, with no Try
     /// Again beside it.

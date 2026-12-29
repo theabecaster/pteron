@@ -487,6 +487,9 @@ final class ServerConnection: Identifiable {
     /// A tab moved to another session of this computer, by this iPhone or any other client. Told
     /// in the turn the views show it, before `viewsChanged`. Set by `AppModel`.
     @ObservationIgnored var tabMoved: (@MainActor (ServerConnection, TabMoves.Move) -> Void)?
+    /// The tabs of this computer whose saved text a window shows now (`WindowModel.saved`). Set by
+    /// `AppModel`.
+    @ObservationIgnored var savedTabs: (@MainActor (ServerConnection) -> [Selection])?
     /// This iPhone's move of a tab began or failed, with the tab's panes. Set by `AppModel`.
     @ObservationIgnored var tabMoving: (@MainActor (ServerConnection, TabMoves.Moving) -> Void)?
     // Coalescing and status hold.
@@ -1752,6 +1755,7 @@ final class ServerConnection: Identifiable {
     }
 
     func closeBlock(_ sid: String, _ bid: String) async {
+        guard mayClose(sid, { $0 == self.views[sid]?.windowContaining(block: bid)?.id }) else { return }
         let undo = beginClose(sid, [bid])
         guard await act("close the pane", session: sid, {
             try await self.control.call("block.close", self.personsClose(["session_id": sid, "block_id": bid]))
@@ -1762,6 +1766,7 @@ final class ServerConnection: Identifiable {
     /// True when the server closed it.
     @discardableResult
     func closeWindow(_ sid: String, _ wid: String) async -> Bool {
+        guard mayClose(sid, { $0 == wid }) else { return false }
         let undo = beginClose(sid, views[sid]?.window(wid)?.allBlocks.map(\.id) ?? [])
         guard await sendClose(sid, wid) else { return false }
         offerUndo(undo, "Tab closed.")
@@ -1770,6 +1775,7 @@ final class ServerConnection: Identifiable {
 
     /// Close Other Tabs. Several closes are several undos, so only a single one offers it.
     func closeWindows(_ sid: String, _ ids: [String]) async {
+        guard mayClose(sid, { ids.contains($0) }) else { return }
         if ids.count == 1 {
             await closeWindow(sid, ids[0])
             return
@@ -1780,6 +1786,15 @@ final class ServerConnection: Identifiable {
         }
     }
 
+    /// False, and said so, when the close would end a tab whose saved text shows: what runs in it now,
+    /// nobody sees. Without a connection the close fails in its own words. `tab`: whether it would end
+    /// that tab of the session.
+    func mayClose(_ sid: String, _ tab: (String) -> Bool) -> Bool {
+        guard phase.problem == nil, savedTabs?(self).contains(where: { $0.sessionID == sid && tab($0.windowID) }) == true else { return true }
+        Notice.shared.show(Messages.notClosed, style: .neutral)
+        return false
+    }
+
     private func sendClose(_ sid: String, _ wid: String) async -> Bool {
         await act("close the tab", session: sid) {
             try await self.control.call("session.close_window", self.personsClose(["session_id": sid, "window_id": wid]))
@@ -1787,6 +1802,7 @@ final class ServerConnection: Identifiable {
     }
 
     func destroySession(_ sid: String) async {
+        guard mayClose(sid, { _ in true }) else { return }
         let undo = beginClose(sid, views[sid]?.windows.flatMap(\.allBlocks).map(\.id) ?? [])
         // Only drop it locally once the server agrees.
         guard await act("close the session", session: nil, {

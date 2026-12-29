@@ -26,6 +26,7 @@ final class WindowPanes {
         host.setWindowAway(away)
         host.setOtherWindowInUse(otherInUse)
         host.setCovered(covered)
+        host.setUnderSaved(underSaved)
         host.setUnderDrawer(false, restore: false)
         if host.barHidesKeyboard { hideKeyboard.set(key, shown: true) }
     }
@@ -34,6 +35,7 @@ final class WindowPanes {
     func drop(_ host: TerminalHost, key: TerminalHostPool.Key) {
         hosts.remove(host)
         host.windowPanes = nil
+        host.setUnderSaved(false)
         hideKeyboard.set(key, shown: false)
     }
 
@@ -83,6 +85,22 @@ final class WindowPanes {
         guard c != covered else { return }
         covered = c
         for host in hosts.allObjects { host.setCovered(c, softwareKeyboard: softwareKeyboard) }
+    }
+
+    /// The tab's saved text lies over them (`WindowModel.saved`), also over the ones made later.
+    @ObservationIgnored private var underSaved = false
+
+    func setUnderSaved(_ on: Bool) {
+        guard on != underSaved else { return }
+        underSaved = on
+        for host in hosts.allObjects { host.setUnderSaved(on) }
+    }
+
+    /// A pane has news of its screen: it is current, or it closed. The saved text over it may go.
+    func screenNews() {
+        guard underSaved else { return }
+        // Not in the stream's own turn.
+        Task { [weak self] in self?.appWindow?.savedTabs.look() }
     }
 
     /// The sidebar's drawer came over the panes with the software keyboard up, or went
