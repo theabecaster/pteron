@@ -54,6 +54,8 @@ final class EchoHostTests: XCTestCase {
         let stream = link.stream(control: control, sessionID: "s", blockID: "b", echoGate: gate)
         let settles = Settles()
         stream.sleep = settles.sleep
+        // In an agent's field a line starts only this long after the last answer.
+        if agent != nil { stream.echoNow = { EchoClock.now - EchoPredictor.overdue } }
         let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
         if context { host.echoContext = { (agent: agent, inFront: inFront, foreground: foreground) } }
         stream.start()

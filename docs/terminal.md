@@ -1318,8 +1318,13 @@ other program on the alternate screen draw no guess, typed ahead or not.
   of its text, by the same rules that allow a reply to clear it: a question, a list, a side
   conversation or another agent's field is none. Then the line's first key must show with the cursor
   behind it, also when the line has ended meanwhile. It is never drawn as a guess. While an empty
-  field's hint still stands, the screen is from before the key and says nothing. The tty is not read. A line that starts with `/`, `!`, `#` or `?` is a
-  command and gets no guesses, and an emptied field needs a new proof.
+  field's hint still stands, the screen is from before the key and says nothing. The tty is not
+  read. A line that starts with `/`, `!`, `#` or `?` is a command and gets no guesses, and an emptied
+  field needs a new proof.
+- **Only its own echo proves a line.** A key that is no guess may show long after its answer
+  (`EchoPredictor.owed`). A line starts only right behind the letter typed last, not with a letter
+  that was typed unguessed and answered less than 1.5 s ago, and 0.3 s after the answer to a key that
+  is no letter (Backspace, a paste, Return). A part of a swiped word on screen proves nothing.
 - **The cursor** (`EchoFieldProgram`). Codex shows the terminal's cursor. Claude Code hides it and
   paints an inverse cell: that cell is covered and one like it is drawn after the last guess, so one
   cursor is on screen at any time. If the cursor is neither, or stands on text or would, nothing is

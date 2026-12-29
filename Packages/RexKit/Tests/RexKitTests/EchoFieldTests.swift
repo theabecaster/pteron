@@ -199,6 +199,7 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertNil(p.s.overlay)
         XCTAssertEqual(p.c.mismatched, 0)
         XCTAssertEqual(p.c.confirmed, 4)
+        p.s.advance(EchoPredictor.overdue)
         p.s.type("c")
         XCTAssertEqual(p.c.placed, 5, "the next line starts")
     }
@@ -210,10 +211,10 @@ final class EchoFieldTests: XCTestCase {
         let placed = p.c.placed
         p.s.type("xy")
         XCTAssertEqual(p.c.placed, placed, "nothing starts until everything is answered")
-        p.show("")
+        p.show("xy")
         p.s.answerAll()
         XCTAssertNil(p.s.overlay)
-        p.s.advance(EchoPredictor.patience)
+        p.s.advance(EchoPredictor.overdue)
         p.s.tick()
         p.s.type("z")
         XCTAssertEqual(p.c.placed, placed + 1)
@@ -246,8 +247,8 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertEqual(p.c.resets, 1)
         XCTAssertEqual(p.c.mismatched, 0)
         p.s.answerAll()
-        p.text = "bcdefghi"
-        p.show("x", row: 12)
+        p.show("i", row: 12)
+        p.s.advance(EchoPredictor.overdue)
         p.s.type("y")
         XCTAssertGreaterThan(p.c.placed, 8, "the next line starts")
     }
@@ -470,6 +471,10 @@ final class EchoFieldTests: XCTestCase {
             q.s.advance(end.isEmpty ? EchoPredictor.cap : EchoPredictor.patience)
             q.s.tick()
             q.s.type("s")
+            q.show("s")
+            q.s.answerAll()
+            q.s.advance(EchoPredictor.overdue)
+            q.s.type("t")
             XCTAssertEqual(q.c.placed, 2, end)
             XCTAssertEqual(q.c.mismatched, 0)
         }
@@ -485,6 +490,7 @@ final class EchoFieldTests: XCTestCase {
         p.s.tick()
         XCTAssertEqual(p.c.mismatched, 0)
         p.show("r")
+        p.s.advance(EchoPredictor.overdue)
         p.s.type("e")
         XCTAssertEqual(p.c.placed, 2)
     }
@@ -540,6 +546,89 @@ final class EchoFieldTests: XCTestCase {
         p.s.type("p")
         XCTAssertEqual(p.line, "> abcdefghijklmnop")
         XCTAssertEqual(p.c.capped, 0)
+    }
+
+    /// A key that is no guess shows long after its answer. A line that starts before would take its letter
+    /// for its own first key, and stand one column off.
+    func testALetterThatIsStillOwedOpensNoLine() {
+        // What was typed before with an answer for each, the next keys, and the screens that come then.
+        for (text, before, keys, screens) in [
+            ("w", "e", "ek", ["we", "wee", "week"]),
+            // Two writes answered while the screen stands still.
+            ("s", "ne", "ne", ["sn", "sne", "snen"]), ("s", "ee", "e", ["se", "see", "seee"]),
+        ] {
+            for late in [0.0, 0.3, 1] {
+                for answerFirst in [true, false] {
+                    let p = Pane(text: text)
+                    _ = p.s.boundary()
+                    for seq in p.s.type(before) { p.s.answer(seq) }
+                    p.s.settle()
+                    p.s.advance(late)
+                    p.s.type(keys)
+                    for screen in screens {
+                        if answerFirst { p.s.answerAll() }
+                        p.show(screen)
+                        XCTAssertNil(p.s.overlay, "\(before) then \(keys), \(late) s late: \(p.line)")
+                        p.s.answerAll()
+                        XCTAssertNil(p.s.overlay, "\(before) then \(keys), \(late) s late: \(p.line)")
+                    }
+                    XCTAssertEqual(p.c.mismatched, 0)
+                }
+            }
+        }
+    }
+
+    /// Any other letter opens one, as soon as the letter typed last is on the screen.
+    func testAnotherLetterOpensALineBehindTheLetterTypedLast() {
+        let p = Pane(text: "s")
+        _ = p.s.boundary()
+        p.s.type("ee")
+        p.s.answerAll()
+        p.s.advance(EchoPredictor.overdue)
+        p.s.type("n")
+        XCTAssertEqual(p.c.placed, 0)
+        p.show("seen")
+        p.s.answerAll()
+        p.s.type("!")
+        XCTAssertEqual(p.c.placed, 1)
+        p.show("seen!")
+        p.s.answerAll()
+        p.s.type("e")
+        XCTAssertEqual(p.line, "> seen!e", "nothing is owed behind a proven line")
+    }
+
+    /// The keys of a line that went are owed too, and dropped input stands in no way for long.
+    func testWhatALineLeavesBehindIsOwed() {
+        let p = Pane()
+        p.proven("a")
+        p.s.type("bc")
+        p.s.output { _ in }
+        p.s.p.reset()
+        p.s.answerAll()
+        p.s.type("b")
+        XCTAssertEqual(p.c.placed, 3)
+        p.show("abcb")
+        p.s.p.cleared(.fence, through: p.s.seq)
+        p.s.answerAll()
+        p.s.type("d")
+        XCTAssertEqual(p.c.placed, 4)
+    }
+
+    /// What is no letter may show one: a line waits `overdue` for it.
+    func testALineWaitsForWhatIsNoLetter() {
+        for (text, before, key, screens) in [("ss", "\u{7f}", "s", ["s", "ss", "sss"]), ("@fil", "\t", "e", ["@file", "@filee"])] {
+            let p = Pane(text: text)
+            p.s.type(before)
+            p.s.answerAll()
+            p.s.advance(0.2)
+            p.s.type(key)
+            for screen in screens {
+                p.show(screen)
+                p.s.answerAll()
+                p.s.type(key)
+                XCTAssertNil(p.s.overlay, "\(before.debugDescription) then \(key): \(p.line)")
+            }
+        }
     }
 
     // MARK: Several characters in one write
