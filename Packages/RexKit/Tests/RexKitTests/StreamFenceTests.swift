@@ -1419,6 +1419,31 @@ final class StreamFenceTests: XCTestCase {
         }
     }
 
+    /// A focus report alone waits as the screen changes behind the fence: nobody typed it, so nothing
+    /// is said and nothing counts as typed or lost.
+    func testAFocusReportTheFenceDropsIsNoInput() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.held = [Self.write]
+        s.send(text: "a")
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(report: Array("\u{1b}[I".utf8))
+        let socket = await dropAndWaitForResume(link, s)
+        link.held = []
+        link.release()
+        await settle()
+        let stamp = s.inputStamp, typed = s.control.inputActivity.typed(in: s.blockID)
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, ["a"])
+        XCTAssertEqual(notices, [])
+        XCTAssertFalse(s.inputStamp.lostInput(since: stamp))
+        XCTAssertEqual(s.control.inputActivity.typed(in: s.blockID), typed)
+    }
+
     // MARK: A key that would leave in its own turn (`StreamLink.start`)
 
     /// Behind the fence no request starts, in the key's turn or later; when the fence comes

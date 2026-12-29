@@ -748,9 +748,9 @@ public final class TerminalStream {
             guard let self, !self.inputQueue.isEmpty else { return false }
             // The fence's notice says that nothing was sent. A message that had begun to leave
             // says itself what became of it (`Message`).
-            let begun = self.queueHoldsBegunMessage
-            self.dropBehind(.dropped)
-            return !begun
+            let tells = self.queueHoldsInput && !self.queueHoldsBegunMessage
+            self.dropQueue(ended: true, echo: .dropped)
+            return tells
         }
         // Held keys go out through the same queue as any typed key.
         fence.onFlush = { [weak self] bytes in self?.enqueueHeld(bytes) }
@@ -769,7 +769,7 @@ public final class TerminalStream {
             sink.streamWhenParsed(done)
         }
         fence.sameScreen = { [weak self] in self?.sink?.streamShowsScreenItHeld() ?? false }
-        fence.inputWaits = { [weak self] in self?.inputQueue.isEmpty == false }
+        fence.inputWaits = { [weak self] in self?.queueHoldsInput == true }
     }
 
     /// The host asked the server for a new size for this pane (true), or that ended: the pane
@@ -2382,6 +2382,9 @@ public final class TerminalStream {
         fence.countLoss()
         message.ends(.unsent)
     }
+
+    /// Whether something waits in the queue that isn't a focus report alone.
+    private var queueHoldsInput: Bool { inputQueue.contains { !Self.isFocusReport($0) } }
 
     /// Whether a message in the queue has a piece that arrived or is out.
     private var queueHoldsBegunMessage: Bool {
