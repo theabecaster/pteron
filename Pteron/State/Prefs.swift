@@ -245,6 +245,8 @@ final class Prefs {
     // (back at 50 ms with nothing pending, mosh's values), or once a drawn guess waits 300 ms,
     // unconfirmed characters carry a solid underline in their own colour at 50% (100% with
     // Increase Contrast), removed per cell on confirmation, no animation.
+    // Nor has the view of a tab that isn't current (`SavedTabView`): the last 500 rows of each pane
+    // with the screen, at most 256 KB (`GhosttyCore.savedText`).
     // Find has no settings: tints from the theme's yellows, the current match's text black or
     // white by contrast, refreshes at most every 24 ms, needles under 3 characters searched after
     // 300 ms, at most 1 KB of needle, 2,048 pages converted per refresh (`GhosttyFind`,

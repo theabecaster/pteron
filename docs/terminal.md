@@ -387,6 +387,25 @@ is not a cold start.
   being kept. A pane let go
   stops: status 1000, claim released.
 
+## Saved text
+
+What a pane showed can be read while its computer doesn't answer. It is drawn from text, never from
+the live terminal, which goes on as it is underneath.
+
+- **The text** (`GhosttyCore.savedText`): the last 500 rows with the screen among them, as VT text.
+  Soft-wrapped rows are one line, so Copy gives a command as it was typed and another width reflows
+  it. Blank rows at the bottom and the cursor's place are kept, so a replay puts every row where it
+  was. Over 256 KB it takes half the rows, then the screen alone, then nothing. Text and grid come
+  from one `termLock` section, off the main thread.
+- **The view** (`SavedPaneView`): a `GhosttyTerminalView` with no delegate and `locked` set. It
+  scrolls, selects and copies as a pane does; its menu is Copy and Select All. Nothing in it can
+  reach a program. It draws the same pixels as the live pane does at the same grid.
+- **How old it is** (`TerminalHost.lastCurrent`): the moment the pane's fence went up, it parked, or
+  the app left with it. Nil while the pane is current. Coming back from a park changes nothing.
+- **When the pane is live again** (`TerminalHost.hasLiveScreen`): a live stream, no fence, a screen,
+  and the pane not closed. `GhosttyTerminalView.afterNextFrame` says when a frame begun after the
+  question is on its way to the screen.
+
 ## Fit and mirror
 
 - Fit: after layout settles (120 ms), `session.own_block` (take), then `terminal.resize` to the

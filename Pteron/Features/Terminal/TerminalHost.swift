@@ -457,6 +457,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var confirmPaste: ((String, @escaping @MainActor (Bool) -> Void) -> Void)?
 
     private var backgroundedAt: CFTimeInterval?
+    /// When the app left with this pane, until it is back: what the screen shows is as old as that.
+    private var leftAt: Date?
+    /// When the screen on show was last the program's: set as the stream falls behind (its fence
+    /// goes up) and as the pane parks. Nil while it is current.
+    private(set) var lastCurrent: Date?
     /// Transient chips wait until this time: in the background (infinity), and for the wake's grace
     /// after it, while the connection is made again (`ForegroundWake`). The title bar says so then.
     private var quietUntil: CFTimeInterval = 0
@@ -1876,6 +1881,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // It left with its window.
         guard !windowAway else { return }
         backgroundedAt = CACurrentMediaTime()
+        leftAt = Date()
         quietUntil = .infinity
         // Said when the app left the front; again here for a background that came without it.
         appActiveChanged(false)
@@ -1915,6 +1921,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             scheduleTransient(s, after: Self.statusDelay)
         }
         backgroundedAt = nil
+        leftAt = nil
         // Back inside the grace: the claim is still in place, and the layout below finds it at
         // the size that fits and sends nothing.
         endBackgroundGrace()
@@ -2232,6 +2239,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Before the stream goes: a parked pane's program is told it lost the focus, if that
         // was not said yet. The stream may still drop it with the rest of its queue.
         refreshProgramFocus()
+        noteNotCurrent()
         stoppingStream = true
         stream.park()
         stoppingStream = false
@@ -2338,6 +2346,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         loader?.removeFromSuperview()
         loader = nil
         hasScreen = false
+        lastCurrent = nil
         cancelGraceWork()
         endBackgroundGrace()
         stopKeyRepeats()
@@ -2502,6 +2511,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func screenArrived() {
         hasScreen = true
         if !holdsForCatchUp { endLoader() }
+        noteCurrent()
+    }
+
+    /// The pane shows what its program shows now: a live stream that has caught up, over a screen.
+    var hasLiveScreen: Bool { stream.isLive && !stream.isFenced && hasScreen && !paneClosed }
+
+    private func noteNotCurrent() {
+        if hasScreen, lastCurrent == nil { lastCurrent = leftAt ?? Date() }
+    }
+
+    private func noteCurrent() {
+        if !stream.isFenced { lastCurrent = nil }
     }
 
     private func endLoader() {
@@ -2931,7 +2952,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// cursor is hollow, and the screen holds still until the catch-up can be shown as one
     /// frame. Keys typed meanwhile are held by the stream.
     func streamFence(_ up: Bool, screen: Bool) {
-        if up { fencesRaised += 1 }
+        if up {
+            fencesRaised += 1
+            noteNotCurrent()
+        } else if !stoppingStream {
+            // A pane that parks or stops lets its fence go too, and is no more current for it.
+            noteCurrent()
+        }
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         holdsForCatchUp = up

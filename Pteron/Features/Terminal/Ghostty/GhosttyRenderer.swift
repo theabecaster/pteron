@@ -148,6 +148,8 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// The layer, its size or its visibility changed: what was learned about its drawables
     /// (`drawableRetryAt`) no longer holds.
     private var drawableChanged = false
+    /// Told of the next whole frame (`afterNextFrame`), in the order they asked.
+    private var frameWaiters: [@Sendable () -> Void] = []
 
     // Render thread state.
     private var buffers: [Buffers] = []
@@ -297,6 +299,10 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// Increase Contrast: predicted echo's underline at full alpha instead of half.
     func setIncreaseContrast(_ on: Bool) { configure { pendingContrast = on } }
 
+    /// Calls `done` once, on the render thread, when a frame that was begun after this call has
+    /// been handed to the GPU with every glyph in place. A pane that isn't drawn answers once it is.
+    func afterNextFrame(_ done: @escaping @Sendable () -> Void) { configure { frameWaiters.append(done) } }
+
     // MARK: Cursor blink (render thread)
 
     /// True while this pane shows a cursor that should blink.
@@ -335,6 +341,8 @@ final class GhosttyRenderer: @unchecked Sendable {
             drawableRetryAt = 0
             drawableBackoff = 0
         }
+        // Who asked before this pass began: the frame it draws is theirs.
+        let waiting = frameWaiters.count
         configLock.unlock()
         // Hidden, or no area: nothing is built, and above all no drawable is asked for.
         guard visible, let layer, size.x > 0, size.y > 0, let metal = GhosttyMetal.shared else { return .idle }
@@ -393,9 +401,18 @@ final class GhosttyRenderer: @unchecked Sendable {
         lastPresent = CACurrentMediaTime()
         lastEncodeSeconds = lastPresent - start
         frameCount.add(1, ordering: .relaxed)
+        if waiting > 0, frame.rowsAwaitingGlyphs == 0 { tellFrameWaiters(waiting) }
         PerfProbe.active?.ghosttyPass(self, built: built, presented: true)  // PERF: frame handed to the GPU
         EchoProbe.active?.pass(core: core, built: built, presented: true)  // PERF
         return .presented
+    }
+
+    private func tellFrameWaiters(_ count: Int) {
+        configLock.lock()
+        let told = frameWaiters.prefix(count)
+        frameWaiters.removeFirst(count)
+        configLock.unlock()
+        for done in told { done() }
     }
 
     /// Draws the current state into `target` and waits for the GPU. For tests and benchmarks.
@@ -445,7 +462,8 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// Applies pending configuration and rebuilds rows. Returns true if a frame must be drawn.
     private func prepare(now: CFTimeInterval) -> Bool {
         configLock.lock()
-        var mustDraw = redraw
+        // Somebody waits for a frame: a pass begun before they asked may have used up `redraw`.
+        var mustDraw = redraw || !frameWaiters.isEmpty
         redraw = false
         let atlas = pendingAtlas, selection = pendingSelection, findColors = pendingFindColors, contrast = pendingContrast
         pendingAtlas = nil

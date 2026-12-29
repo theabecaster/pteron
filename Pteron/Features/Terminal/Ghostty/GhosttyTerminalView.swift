@@ -165,7 +165,8 @@ final class GhosttyTerminalView: UIView {
         return 3
     }()
 
-    init(frame: CGRect, face: TerminalFace? = nil, fontSize: CGFloat, cols: Int = 80, rows: Int = 24) {
+    init(frame: CGRect, face: TerminalFace? = nil, fontSize: CGFloat, cols: Int = 80, rows: Int = 24,
+         drawables: Int = GhosttyTerminalView.drawableCount) {
         self.fontSize = fontSize
         self.face = face
         self.cols = cols
@@ -189,7 +190,7 @@ final class GhosttyTerminalView: UIView {
         layer.framebufferOnly = true
         layer.isOpaque = true
         layer.contentsScale = displayScale
-        layer.maximumDrawableCount = Self.drawableCount
+        layer.maximumDrawableCount = drawables
         // `nextDrawable` runs on the render thread every pane shares. With the timeout it comes
         // back with nil after a second when no drawable is free; without it, it never would.
         // The renderer then leaves the pane alone for a while (`GhosttyRenderer.drawableRetryAt`).
@@ -272,6 +273,12 @@ final class GhosttyTerminalView: UIView {
     /// Calls `done` on the main thread once everything fed so far has been parsed.
     func whenParsed(_ done: @escaping @MainActor () -> Void) {
         core.enqueue { DispatchQueue.main.async { done() } }
+    }
+
+    /// Calls `done` once on the main thread when a frame begun after this call has been handed to
+    /// the GPU (`GhosttyRenderer.afterNextFrame`).
+    func afterNextFrame(_ done: @escaping @MainActor () -> Void) {
+        renderer.afterNextFrame { DispatchQueue.main.async { done() } }
     }
 
     /// The pane's stream is catching up (true) or current again: the cursor is hollow
