@@ -545,7 +545,7 @@ import Testing
 
     private func unlock(_ rig: GoToModelTests.Rig, _ world: AppLockTests.World) async {
         rig.model.lock.unlock()
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         await world.settle()
         #expect(rig.model.lock.state == .open)
@@ -665,7 +665,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(500))
         #expect(said.value.isEmpty && desk.clock.waiting(RunActionModel.lingers) == 0)
         model.lock.unlock()
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         await Self.until { desk.clock.waiting(RunActionModel.lingers) == 1 }
         #expect(said.value == ["Deploy ran on Studio."])
@@ -687,7 +687,7 @@ import Testing
         model.actionList.computers = { [.init(id: "A", name: "Studio", actions: [("deploy", "Ship It")]), .init(id: "B", name: "Attic", actions: nil)] }
         func turn(_ on: Bool) async {
             async let done = model.requireFaceID(on)
-            await world.settle()
+            await world.question()
             world.answer(.passed)
             #expect(await done)
         }

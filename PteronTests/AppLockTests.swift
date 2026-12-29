@@ -206,7 +206,7 @@ import UIKit
     @Test func aRemovedPasscodeIsNoDeadEnd() async {
         let world = World(), lock = AppLock(on: true, parts: world.parts)
         lock.becameActive()
-        await world.settle()
+        await world.question()
         world.answer(.noPasscode)
         await world.settle()
         #expect(lock.state == .locked && lock.needsPasscode)
@@ -392,7 +392,7 @@ import UIKit
         away(model.lock, world, 60)
         #expect(model.lock.state == .locked && LockWindow.isUp && look.phase == .closed)
         #expect(await eventually { window.rootViewController?.presentedViewController == nil })
-        await world.settle()
+        await world.question()
         world.answer(.passed)
         await world.settle()
         #expect(!LockWindow.isUp)

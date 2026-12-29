@@ -488,7 +488,7 @@ struct ChoiceLookTests {
         shows()
         #expect(model.front.choices.shown == nil)
         model.lock.unlock()
-        await lock.settle()
+        await lock.question()
         lock.answer(.passed)
         await lock.settle()
         let first = try await Hosted.eventually { model.front.choices.shown }
