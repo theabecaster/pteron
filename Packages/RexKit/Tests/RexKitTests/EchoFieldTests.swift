@@ -437,6 +437,20 @@ final class EchoFieldTests: XCTestCase {
         }
     }
 
+    /// A hint that comes or changes before the echo is no wrong guess: the next key may start a line.
+    func testAnotherHintBeforeTheFirstKeyShows() {
+        let p = Pane()
+        p.s.type("r")
+        p.show("") { g in for (i, u) in "Try this".unicodeScalars.enumerated() { g.cells[10][2 + i].scalar = u.value } }
+        p.s.answerAll()
+        p.s.advance(EchoPredictor.patience)
+        p.s.tick()
+        XCTAssertEqual(p.c.mismatched, 0)
+        p.show("r")
+        p.s.type("e")
+        XCTAssertEqual(p.c.placed, 2)
+    }
+
     /// Text that contradicts a key whose answer is still to come is hidden, and judged after it.
     func testContraryCellsWaitForTheLastAnswer() {
         let p = Pane()

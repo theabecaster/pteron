@@ -1049,7 +1049,9 @@ extension EchoPredictor {
             let other = isPlace(e.row, of: e, f, grid) && text(e, e.row, grid).enumerated().contains { i, have in
                 have != 0 && !expected(e, x: e.start + i, have: have, from: e.confirmed, through: e.states.count - 1)
             }
-            if other, e.confirmed < e.keys.count { wrong(e) } else { drop() }
+            // With the cursor still at the start nothing typed has shown: it is another hint.
+            let untouched = e.tentative && grid.cursorX == e.start
+            if other, !untouched, e.confirmed < e.keys.count { wrong(e) } else { drop() }
             return
         }
         e.row = seen.row
