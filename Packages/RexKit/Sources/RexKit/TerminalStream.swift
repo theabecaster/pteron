@@ -2066,7 +2066,6 @@ public final class TerminalStream {
     /// One thing to send, however many writes it takes, and who hears what became of it.
     @MainActor
     private final class Message {
-        private var leaving: [@MainActor () -> Void] = []
         private var ended: [@MainActor (Delivery) -> Void] = []
         private var stills: [@MainActor () -> Bool] = []
         /// The server took a piece of it.
@@ -2074,21 +2073,13 @@ public final class TerminalStream {
         /// What was left of it was dropped while a piece was out: that piece's answer ends it.
         var cut = false
 
-        func add(still: (@MainActor () -> Bool)?, leaving: (@MainActor () -> Void)?, ended: @escaping @MainActor (Delivery) -> Void) {
+        func add(still: (@MainActor () -> Bool)?, ended: @escaping @MainActor (Delivery) -> Void) {
             if let still { stills.append(still) }
-            if let leaving { self.leaving.append(leaving) }
             self.ended.append(ended)
         }
 
         /// Its sender still wants it sent. Asked right before each piece leaves.
         var isWanted: Bool { stills.allSatisfy { $0() } }
-
-        /// A piece is about to leave: said for the first one.
-        func leaves() {
-            let told = leaving
-            leaving = []
-            for tell in told { tell() }
-        }
 
         /// It is over; only the first word counts. A message that stops after a piece of it
         /// arrived was neither unsent nor refused.
@@ -2201,8 +2192,7 @@ public final class TerminalStream {
     /// The two are one message with one fate, also when `bytes` takes several writes. `still` is
     /// asked in the turn each of its writes would leave, right before it does, however long the
     /// message waited (other input, a connection, the fence): false drops it there, `.unsent`
-    /// when nothing of it had left, and what is queued behind it goes on. `leaving`
-    /// is called once, in the turn its first write leaves and before it does. `ended` is told
+    /// when nothing of it had left, and what is queued behind it goes on. `ended` is told
     /// once what became of it, now or much later, and is the only one told: `.unsent` when it
     /// was dropped here (the fence, a queue that was emptied, a stream that stopped) and
     /// `.refused` when the server took none of it, `.partial` when that happened after a piece
@@ -2210,7 +2200,6 @@ public final class TerminalStream {
     /// which would answer whatever is on screen.
     @discardableResult
     public func send(_ bytes: [UInt8], thenAlone after: [UInt8], still: (@MainActor () -> Bool)? = nil,
-                     leaving: (@MainActor () -> Void)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
         guard !stopped, let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
@@ -2220,12 +2209,12 @@ public final class TerminalStream {
         if fence.isUp {
             // First: a fence that holds nothing any more drops it at once (`onDiscarded`).
             let message = heldMessage ?? Message()
-            message.add(still: still, leaving: leaving, ended: ended)
+            message.add(still: still, ended: ended)
             heldMessage = message
             return send(bytes + after)
         }
         let message = Message()
-        message.add(still: still, leaving: leaving, ended: ended)
+        message.add(still: still, ended: ended)
         // Both are queued before anything leaves: the first answer may come at once.
         if !text.isEmpty { inputQueue.append(.text(text, through: noteInput(EchoInputClassifier.classify(bytes)), of: message)) }
         inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message))
@@ -2319,7 +2308,6 @@ public final class TerminalStream {
         if let observer = writeObserver { observer.left(through: seq(item)) }
         switch item {
         case .text(let text, _, let message):
-            message?.leaves()
             // The round trip runs from here, so time spent waiting in the queue never counts.
             // Without a gate nothing is timed.
             let timed = echoGate.map { _ in Flight(started: echoNow(), syncMark: syncCalls?.mark) }

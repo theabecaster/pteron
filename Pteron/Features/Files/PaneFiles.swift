@@ -705,8 +705,7 @@ final class PaneFiles {
             return Notice.shared.show("Couldn't read \(file.name) on this \(DeviceWord.current).")
         }
         guard let message = slot.startSend(file: file.id) else { return FileStaging.discard([copy]) }
-        sendAsFiles([copy], for: .init(refusal: refusal, leaves: { slot.sendLeaves(message) },
-                                       ended: { _ = slot.sendEnded(message, $0, joins: true) }))
+        sendAsFiles([copy], for: .init(refusal: refusal, ended: { _ = slot.sendEnded(message, $0, joins: true) }))
     }
 
     /// The message with its files' paths under it, one a line, as the pane's program takes them.

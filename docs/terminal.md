@@ -979,12 +979,16 @@ and paths stay as typed. Only a tap on ✎ opens it.
   bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern shells
   do), so it arrives whole and the following Return is a Return; plain text otherwise. Return (CR)
   goes as its own write after the message's write was answered
-  (`TerminalStream.send(_:thenAlone:leaving:ended:)`), so a program reading a quick burst as a paste
+  (`TerminalStream.send(_:thenAlone:still:ended:)`), so a program reading a quick burst as a paste
   can't swallow it. Single-line text to a shell without bracketed paste is the text and CR. A
   message with a line end to a program without bracketed paste would run each line, so it is asked
   about first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
   first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
+- **On disk first.** The message is written with the drafts before it goes (docs/architecture.md,
+  Drafts), which takes some milliseconds. The pane takes no key meanwhile (`GhosttyTerminalView.saving`),
+  as it would overtake the message; what is typed in the field is the next draft, and Compose stays
+  open for it. The sample computer's messages are never written and go at once.
 - **The catch-up fence** applies as to any key: the message and its Return are held together and
   go as one write only over an exact screen.
 - **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
@@ -993,10 +997,12 @@ and paths stay as typed. Only a tap on ✎ opens it.
     write refused): it is the pane's draft again and compose reopens with it, never sent by
     itself. Where something newer is in the field by then, the message waits behind it
     (`ComposeSlot.unsent`) and comes back once the field is empty;
-  - the connection broke before an answer: nobody knows whether it ran. It doesn't come back, and
-    the notice says to check the pane;
+  - the connection broke before an answer: nobody knows whether it ran. It is the draft
+    again, or waits behind one, and Compose says over it that it may be in the pane already
+    (`ComposeDraft.maybeTyped`), until it is sent or emptied. Compose doesn't open for it: the notice
+    says to check the pane;
   - a piece arrived and a later one was refused or dropped: nothing further of it goes, above all
-    not the Return, which would answer whatever is on screen. It doesn't come back, and the notice
+    not the Return, which would answer whatever is on screen. It comes back in the same way, and the notice
     says that only a part was sent (the fence's "Nothing was sent" is left out).
 - **One program.** A message goes to the program the person saw in front at the tap (its process
   and name, `FrontProgram`) and to no other. It is looked at again, by the newest word of it, in the

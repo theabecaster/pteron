@@ -18,11 +18,11 @@ private func b(_ s: String) -> [UInt8] { Array(s.utf8) }
 struct ComposeTests {
     private final class Writes {
         var all: [(bytes: [UInt8], then: [UInt8])] = []
-        /// Asks whether the newest write may leave, says that it does, and what became of it, as
-        /// the stream does.
+        /// Asks whether the newest write may leave, and says what became of it, as the stream does.
         var still: (@MainActor () -> Bool)?
-        var leave: (@MainActor () -> Void)?
         var end: (@MainActor (TerminalStream.Delivery) -> Void)?
+        /// The table of the host's slot, which only the app holds.
+        var slots: ComposeSlots?
     }
 
     private func makeHost(_ setup: String = "") -> (TerminalHost, Writes, Spy) {
@@ -34,10 +34,9 @@ struct ComposeTests {
             host.term.core.sync()
         }
         let writes = Writes()
-        host.composeWrite = { bytes, then, still, leaving, ended in
+        host.composeWrite = { bytes, then, still, ended in
             writes.all.append((bytes, then))
             writes.still = still
-            writes.leave = leaving
             writes.end = ended
         }
         let spy = Spy()
@@ -221,26 +220,114 @@ struct ComposeTests {
         writes.end = nil
         // All of it was refused: nothing arrived.
         host.sendCompose()
-        writes.leave?()
         writes.end?(.refused)
         #expect(host.composeSlot.text == "keep me")
     }
 
-    /// It arrived, may have, or did in part: it doesn't come back, and where the pane has to be
-    /// looked at the notice says so.
-    @Test func aMessageThatLeftNeverComesBack() {
+    /// It may have arrived, or did in part: it is the draft again and says so. Compose doesn't open
+    /// over what the person does, and the notice says that the pane has to be looked at.
+    @Test func aMessageThatMayHaveArrivedIsADraftThatSaysSo() {
         let (host, writes, _) = makeHost()
-        for (end, words) in [(TerminalStream.Delivery.delivered, nil), (.unknown, Messages.sentUnknown),
-                             (.partial, Messages.sentPartly)] as [(TerminalStream.Delivery, String?)] {
+        defer { Notice.shared.dismiss() }
+        for (end, words) in [(TerminalStream.Delivery.delivered, nil), (.unknown, Messages.messageUnknown),
+                             (.partial, Messages.messagePartly)] as [(TerminalStream.Delivery, String?)] {
             Notice.shared.show("before", style: .neutral)
             type(host, "gone")
+            host.openCompose()
             host.sendCompose()
-            writes.leave?()
+            #expect(host.composeSlot.draft.maybeTyped == nil)
             writes.end?(end)
-            #expect(host.composeSlot.text.isEmpty && host.composeSlot.unsent.isEmpty)
-            #expect(!host.composeSlot.open)
+            #expect(host.composeSlot.text == (words == nil ? "" : "gone") && host.composeSlot.unsent.isEmpty)
+            #expect(host.composeSlot.draft.maybeTyped == (words == nil ? nil : true) && host.keyBar.compose.maybeTyped == (words != nil))
+            #expect(!host.composeSlot.open && host.keyBar.hasDraft == (words != nil))
             #expect(Notice.shared.message == words ?? "before")
+            // Emptied by hand, the line goes with it.
+            type(host, "")
+            #expect(!host.keyBar.compose.maybeTyped)
         }
+    }
+
+    /// Its session closed meanwhile: there is no Compose it could be in.
+    @Test func aMessageWhosePaneIsGoneIsNotSaidToBeInCompose() {
+        let (host, writes, _) = makeHost()
+        defer { Notice.shared.dismiss() }
+        let slots = ComposeSlots(), key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
+        host.composeSlot = slots.slot(for: key)
+        type(host, "gone")
+        host.sendCompose()
+        slots.keep(servers: []) { _ in nil }
+        writes.end?(.unknown)
+        #expect(host.composeSlot.draft.isEmpty && Notice.shared.message == Messages.sentUnknown)
+    }
+
+    // MARK: On disk first
+
+    /// The write of the drafts, held until a test lets it end.
+    @MainActor private final class Disk {
+        private var waiting: [CheckedContinuation<Bool, Never>] = []
+        var asked = 0
+        func write() async -> Bool {
+            asked += 1
+            return await withCheckedContinuation { waiting.append($0) }
+        }
+        func end(_ saved: Bool = true) {
+            waiting.forEach { $0.resume(returning: saved) }
+            waiting = []
+        }
+    }
+
+    /// A host whose drafts are kept on `Disk`.
+    private func keptHost() -> (TerminalHost, Writes, Spy, Disk) {
+        let (host, writes, spy) = makeHost(), disk = Disk()
+        let slots = ComposeSlots(keptIn: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        slots.secure = { await disk.write() }
+        host.composeSlot = slots.slot(for: .init(server: UUID(), session: "s", block: "b"))
+        // The host holds the slot, and the slot its table weakly.
+        writes.slots = slots
+        return (host, writes, spy, disk)
+    }
+
+    /// Nothing leaves before the message is on disk, and no key overtakes it: the pane takes none,
+    /// and what is typed in the field is the next draft.
+    @Test func noKeyOvertakesAMessageThatIsBeingSaved() async {
+        let (host, writes, spy, disk) = keptHost()
+        let activity = host.stream.control.inputActivity
+        host.openCompose()
+        type(host, "message")
+        host.keyBar.fire("ctrl")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        #expect(writes.all.isEmpty && host.composeSlot.open && host.composeSlot.text.isEmpty)
+        #expect(activity.typed(in: "b") == 1 && activity.busy(in: "b"), "a reply from a notification sees that something is typed")
+        host.keyBar.fire("enter")
+        host.keyBar.fire("ctrl-c")
+        host.term.insertText("x")
+        #expect(host.term.canBecomeFirstResponder, "the keyboard stays")
+        #expect(host.keyBar.typedInCompose("c"), "with the bar's ctrl on, it is not the message's either")
+        type(host, "n")
+        host.sendCompose()
+        #expect(spy.sent.isEmpty && host.composeSlot.text == "n")
+        disk.end()
+        #expect(await eventually { writes.all.count == 1 })
+        #expect(writes.all.first?.bytes == b("message") && disk.asked == 1)
+        #expect(host.composeSlot.open && host.composeSlot.text == "n", "Compose stays with what is being written")
+        #expect(!host.term.takesNothing && !activity.busy)
+        host.keyBar.fire("enter")
+        #expect(spy.sent.count == 1)
+    }
+
+    /// It couldn't be written: it isn't sent, and is the draft again.
+    @Test func aMessageThatCantBeSavedIsNotSent() async {
+        let (host, writes, _, disk) = keptHost()
+        defer { Notice.shared.dismiss() }
+        host.openCompose()
+        type(host, "message")
+        host.sendCompose()
+        #expect(await eventually { disk.asked == 1 })
+        disk.end(false)
+        #expect(await eventually { host.composeSlot.text == "message" })
+        #expect(writes.all.isEmpty && host.composeSlot.open && host.composeSlot.draft.maybeTyped == nil)
+        #expect(Notice.shared.message == Messages.messageNotSaved && !host.term.takesNothing)
     }
 
     /// Several messages that never left stay several, and come back oldest first.
@@ -494,7 +581,6 @@ struct ComposeTests {
             host.confirmPaste = { _, answer in answer(true) }
             host.sendCompose()
             #expect(writes.still?() == true)
-            writes.leave?()
             await settle()
             #expect(sent.isEmpty && reads == 0, "not before it arrived")
             writes.end?(end)
@@ -515,7 +601,6 @@ struct ComposeTests {
         host.term.feed(text: Self.bracketed)
         host.term.core.sync()
         #expect(writes.still?() == true, "it is sent all the same")
-        writes.leave?()
         writes.end?(.delivered)
         await settle()
         #expect(sent == (listed ? ["secret"] : []))
@@ -537,8 +622,7 @@ struct ComposeTests {
         host.sendCompose()
         front.pid = seen[1]
         #expect(writes.still?() == true, "it is sent all the same")
-        writes.leave?()
-        // The write never left, and is tried again; `leave` isn't said twice.
+        // Asked for its Return.
         front.pid = seen[2]
         #expect(writes.still?() == true)
         front.pid = 1
@@ -934,7 +1018,7 @@ struct ComposeHandleTests {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
-        host.composeWrite = { _, _, _, _, _ in }
+        host.composeWrite = { _, _, _, _ in }
         host.openCompose()
         let card = host.keyBar.compose
         card.fit(compact: compact, category: .large)

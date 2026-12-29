@@ -293,13 +293,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
     /// Writes a message: its bytes, then Return as a write of its own. Asks right before each
-    /// write whether it may still go, and says once that it leaves and once what became of it.
-    /// Tests put their own here.
-    lazy var composeWrite: ([UInt8], [UInt8], _ still: @escaping @MainActor () -> Bool, _ leaving: @escaping @MainActor () -> Void,
+    /// write whether it may still go, and says once what became of it. Tests put their own here.
+    lazy var composeWrite: ([UInt8], [UInt8], _ still: @escaping @MainActor () -> Bool,
                             _ ended: @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
-        [weak self] bytes, then, still, leaving, ended in
+        [weak self] bytes, then, still, ended in
         guard let self else { return ended(.unsent) }
-        self.stream.send(bytes, thenAlone: then, still: still, leaving: leaving, ended: ended)
+        self.stream.send(bytes, thenAlone: then, still: still, ended: ended)
     }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
@@ -1237,7 +1236,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A held key repeats only in the active pane, on screen, while it has the keyboard and
     /// nothing covers it. (`KeyRepeater` adds the app's state, the key's own state and a limit.)
     private var mayRepeatKeys: Bool {
-        isActive && window != nil && term.isFirstResponder && !covered && !locked && !KeyboardFocusPolicy.sheetUp(in: window)
+        isActive && window != nil && term.isFirstResponder && !covered && !locked && !term.saving && !KeyboardFocusPolicy.sheetUp(in: window)
     }
 
     /// Ends every key repeat of this pane: the host's (bound keys) and the engine's.
@@ -3133,8 +3132,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A click as an item of its own in the stream's queue: sent now or not at all, once.
     /// Behind the fence, without a connection, or as bytes the server can't take, it never
     /// leaves and `delivered` hears false at once. A fence that went up since the tap drops it
-    /// too: the screen it was made on is gone. Like every such item it holds typing back for
-    /// `TerminalStream.actionHold` at most, which is longer than any `hold`.
+    /// too: the screen it was made on is gone. Typing waits behind it until it is answered.
     func engineSendClick(_ bytes: [UInt8], hold: @escaping @MainActor () -> Double, still: @escaping @MainActor () -> Bool,
                          delivered: @escaping @MainActor (Bool) -> Void) {
         guard let text = String(bytes: bytes, encoding: .utf8) else { return delivered(false) }

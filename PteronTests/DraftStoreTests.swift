@@ -142,76 +142,105 @@ struct DraftStoreTests {
         #expect(third.slots.slot(for: key).text == "typed" && third.slots.slot(for: key).unsent.map(\.text) == ["saved"])
     }
 
-    /// A launch after the app ended at any moment of a send. Waiting to leave, the message is a
-    /// draft again. From its first byte on it may have been sent: it is never offered again, also
-    /// when nothing was written since, and a launch says once that nobody knows.
-    @Test func sentDraftIsGone() async throws {
+    /// The app ends as a message goes, right after the last letter was typed: the next launch has it,
+    /// with its files, and says that it may be in the pane. Known to have arrived, it is gone.
+    @Test func aMessageIsOnDiskBeforeItGoes() async throws {
         defer { clean() }
-        var said: [String] = []
-        func launch() async -> ComposeIntake {
-            let app = ComposeIntake(store: DraftStore(folder: folder), say: { said.append($0) })
-            app.load()
+        for alone in [false, true] {
+            let app = await relaunched(), slot = app.slots.slot(for: key)
+            #expect(app.add(DraftItem(pieces: [.text("mess"), .file(try file("a.txt"))]), to: key, show: .quietly))
+            slot.text = "message"
+            let message = alone ? try #require(slot.startSend(file: slot.draft.files[0].id)) : slot.startSend()
+            #expect(await slot.secure())
+            let next = await relaunched().slots.slot(for: key)
+            let back = alone ? try #require(next.unsent.first) : next.draft
+            #expect(back.maybeTyped == true && back.text == (alone ? "" : "message"))
+            #expect(try String(contentsOf: next.url(of: try #require(back.files.first)), encoding: .utf8) == "x")
+            #expect(next.unsent.count == (alone ? 1 : 0))
+            if alone { #expect(next.text == "message" && next.draft.maybeTyped == nil, "only the file went") }
+            _ = slot.sendEnded(message, .delivered)
+            slot.text = ""
             await app.flush()
-            return app
+            #expect(await relaunched().slots.count == 0 && copies().isEmpty)
         }
-        let first = await launch(), slot = first.slots.slot(for: key)
-        slot.text = "message"
-        let message = slot.startSend()
-        #expect(slot.text.isEmpty)
-        await first.flush()
-        #expect(await launch().slots.slot(for: key).text == "message")
-        #expect(said.isEmpty)
-        // No write after this one: the drafts on disk still hold it.
-        slot.sendLeaves(message)
-        #expect(try onDisk().contains("message"))
-        let second = await launch()
-        #expect(second.slots.count == 0)
-        #expect(said == [Messages.sentUnknown])
-        #expect(try !onDisk().contains("message"))
-        #expect(await launch().slots.count == 0)
-        #expect(said.count == 1, "said once")
     }
 
-    /// Once it is known what became of a message nothing of it is left on disk, and one of which
-    /// nothing arrived is a draft like any other.
-    @Test func theMarkOfASentMessageGoesWithItsFate() async throws {
+    /// What is on disk once a message's fate is known. One of which nothing arrived is a draft like
+    /// any other.
+    @Test func theFateOfAMessageIsOnDisk() async throws {
         defer { clean() }
-        for (end, text) in [(TerminalStream.Delivery.delivered, ""), (.unknown, ""), (.partial, ""), (.refused, "message")] {
-            var said: [String] = []
+        for (end, text, marked) in [(TerminalStream.Delivery.delivered, "", nil), (.unknown, "message", true), (.partial, "message", true),
+                                    (.refused, "message", nil), (.unsent, "message", nil)] as [(TerminalStream.Delivery, String, Bool?)] {
             let app = await relaunched(), slot = app.slots.slot(for: key)
             slot.text = "message"
+            #expect(slot.sendEnded(slot.startSend(), end) == (end == .refused || end == .unsent))
             await app.flush()
-            let message = slot.startSend()
-            slot.sendLeaves(message)
-            #expect(slot.sendEnded(message, end) == !text.isEmpty)
-            await app.flush()
-            #expect(try files() == ["drafts.json"], "\(end)")
-            let next = ComposeIntake(store: DraftStore(folder: folder), say: { said.append($0) })
-            next.load()
-            await next.flush()
-            #expect(next.slots.slot(for: key).text == text && said.isEmpty, "\(end)")
-            next.slots.slot(for: key).text = ""
+            let next = await relaunched(), read = next.slots.slot(for: key)
+            #expect(read.text == text && read.draft.maybeTyped == marked && read.unsent.isEmpty, "\(end)")
+            read.text = ""
             await next.flush()
         }
     }
 
-    /// The mark can't be made: the drafts on disk stay, the other panes' too, until they are written
-    /// without the message. After a crash before that it is a draft again.
-    @Test func aMessageThatCantBeMarkedLeavesTheDraftsThere() async throws {
+    /// The write that a send waits for has to be one with the message in it, whatever another that
+    /// was under way says.
+    @Test func aMessageThatIsNotOnDiskIsNotSaidToBe() async throws {
         defer { clean() }
-        let app = await relaunched(), slot = app.slots.slot(for: key)
-        let other = TerminalHostPool.Key(server: key.server, session: "s", block: "other")
-        app.slots.slot(for: other).text = "half written"
+        let app = ComposeIntake(store: DraftStore(folder: folder), retries: [], say: { _ in })
+        app.load()
+        await app.flush()
+        let slot = app.slots.slot(for: key)
         slot.text = "message"
-        await app.flush()
-        let message = slot.startSend()
-        // A folder in the mark's place.
-        try FileManager.default.createDirectory(at: folder.appendingPathComponent("sent-\(message.id.uuidString)"),
-                                                withIntermediateDirectories: false)
-        slot.sendLeaves(message)
-        #expect(try onDisk().contains("half written") && onDisk().contains("message"))
-        await app.flush()
-        #expect(try onDisk().contains("half written") && !onDisk().contains("message"))
+        try Data().write(to: folder)
+        async let other = app.flush()
+        _ = slot.startSend()
+        let saved = await slot.secure(), before = await other
+        #expect(!saved && !before)
+        try FileManager.default.removeItem(at: folder)
+        #expect(await slot.secure())
+        #expect(try onDisk().contains("message"))
+    }
+
+    /// Not read yet: the drafts are read before a message is said to be with them.
+    @Test func aSendReadsTheDraftsFirst() async throws {
+        defer { clean() }
+        let first = await relaunched()
+        first.slots.slot(for: key).text = "saved"
+        await first.flush()
+        let next = intake(), slot = next.slots.slot(for: key)
+        slot.text = "typed"
+        _ = slot.startSend()
+        #expect(await slot.secure() && slot.text == "saved")
+        #expect(try onDisk().contains("saved") && onDisk().contains("typed"))
+    }
+
+    /// The files an earlier version left for messages on their way, each naming a draft, a file, the
+    /// file one was made from, or what was shared into a draft: that draft is there, and says that
+    /// it may be in the pane. They go with the first write.
+    @Test func anEarlierVersionsMarksMakeDraftsUncertain() async throws {
+        defer { clean() }
+        for named in 0..<5 {
+            let app = await relaunched(), slot = app.slots.slot(for: key)
+            app.add(DraftItem(pieces: [.text("look"), .file(try file("a.txt"))]), to: key, show: .quietly)
+            let original = UUID(), shared = UUID()
+            slot.change(file: slot.draft.files[0].id) { $0.original = original }
+            slot.draft.joined = [shared]
+            await app.flush()
+            let ids = [slot.draft.id, slot.draft.files[0].id, original, shared, UUID()]
+            // The first is the mark's own name; the others are in one with another name.
+            let (name, text) = named == 0 ? (ids[0], "") : (UUID(), [UUID(), ids[named]].map(\.uuidString).joined(separator: "\n"))
+            try Data(text.utf8).write(to: folder.appendingPathComponent("sent-\(name.uuidString)"))
+            let store = DraftStore(folder: folder)
+            let once = try #require(await store.load()), twice = try #require(await store.load())
+            #expect(once.drafts == twice.drafts && once.stale)
+            let next = await relaunched(), read = next.slots.slot(for: key)
+            #expect(read.text == "look" && read.draft.files.count == 1)
+            #expect(read.draft.maybeTyped == (named < 4 ? true : nil), "\(named)")
+            #expect(try files().filter { $0.hasPrefix("sent-") }.isEmpty)
+            #expect(await relaunched().slots.slot(for: key).draft == read.draft)
+            read.draft = ComposeDraft()
+            await next.flush()
+        }
     }
 
     /// A full disk: the person hears of it once, and the drafts are written as soon as they can be.
@@ -351,9 +380,6 @@ struct DraftStoreTests {
         let message = slot.startSend()
         await second.flush()
         #expect(copies().count == 1, "on its way: it may come back")
-        slot.sendLeaves(message)
-        await second.flush()
-        #expect(copies().count == 1, "the server may still refuse it")
         #expect(slot.sendEnded(message, .refused) && slot.draft.files.count == 1)
         await second.flush()
         #expect(copies().count == 1)
@@ -362,48 +388,32 @@ struct DraftStoreTests {
         #expect(copies().isEmpty)
     }
 
-    /// The app ended while a message with a file, or a file that goes by itself, was on its way:
-    /// it may have arrived, so neither is offered again and the copy goes.
-    @Test func aFileThatMayHaveBeenSentIsNeverOfferedAgain() async throws {
-        defer { clean() }
-        for alone in [false, true] {
-            let first = await relaunched()
-            first.add(DraftItem(pieces: [.text("look"), .file(try file("a.txt"))]), to: key, show: .quietly)
-            await first.flush()
-            let slot = first.slots.slot(for: key)
-            // Made ready to go since the last write, which names the copy before it.
-            let ready = try #require(DraftFile(FileStaging.stage(data: Data("y".utf8), as: "a.txt", in: slot.folder)))
-            #expect(slot.change(file: slot.draft.files[0].id) { old in
-                let original = old.id
-                old = ready
-                old.original = original
-            })
-            let message = alone ? try #require(slot.startSend(file: slot.draft.files[0].id)) : slot.startSend()
-            // No write between the last one and this, nor after it.
-            slot.sendLeaves(message)
-            try await Task.sleep(for: .milliseconds(20))
-            let next = await relaunched().slots.slot(for: key)
-            #expect(next.draft.files.isEmpty && next.unsent.isEmpty && next.text == (alone ? "look" : ""))
-            #expect(copies().isEmpty)
-            next.text = ""
-        }
-    }
-
     /// A file that went by itself and never arrived is one of the draft's again, beside what the
-    /// person wrote meanwhile; one whose fate isn't known is not.
-    @Test func aFileSentAloneComesBackOnlyWhenNothingArrived() async throws {
+    /// person wrote meanwhile. One whose fate isn't known is a draft of its own, and stays one after
+    /// another try: only that one may be in the pane.
+    @Test func aFileSentAloneJoinsItsDraftOnlyWhenNothingArrived() async throws {
         defer { clean() }
         let app = await relaunched(), slot = app.slots.slot(for: key)
-        for (end, back) in [(TerminalStream.Delivery.refused, true), (.unsent, true), (.unknown, false)] {
+        for (end, joins) in [(TerminalStream.Delivery.refused, true), (.unsent, true), (.unknown, false)] {
             app.add(DraftItem(pieces: [.file(try file("a.txt"))]), to: key, show: .quietly)
             let message = try #require(slot.startSend(file: slot.draft.files[0].id))
             #expect(slot.startSend(file: message.files[0].id) == nil, "once")
             slot.text = "typed"
-            slot.sendLeaves(message)
-            #expect(slot.sendEnded(message, end, joins: true) == back)
-            #expect(slot.draft.files.count == (back ? 1 : 0) && slot.text == "typed" && slot.unsent.isEmpty)
+            #expect(slot.sendEnded(message, end, joins: true) == joins)
+            #expect(slot.draft.files.count == (joins ? 1 : 0) && slot.text == "typed" && slot.draft.maybeTyped == nil)
+            #expect(slot.unsent.map(\.files.count) == (joins ? [] : [1]))
             slot.draft = ComposeDraft()
         }
+        slot.takeUnsent()
+        #expect(slot.draft.maybeTyped == true)
+        let again = try #require(slot.startSend(file: slot.draft.files[0].id))
+        slot.text = "typed"
+        #expect(!slot.sendEnded(again, .unsent, joins: true))
+        #expect(slot.draft.files.isEmpty && slot.unsent.map(\.maybeTyped) == [true])
+        slot.draft = ComposeDraft()
+        slot.takeUnsent()
+        slot.remove(file: slot.draft.files[0].id)
+        #expect(slot.draft.maybeTyped == nil)
         await app.flush()
         #expect(copies().isEmpty)
     }
@@ -479,7 +489,7 @@ struct DraftStoreTests {
         let sample = TerminalHostPool.Key(server: SampleComputer.id, session: "s", block: "b")
         let slot = app.slots.slot(for: sample)
         slot.text = "try"
-        slot.sendLeaves(slot.startSend())
+        _ = slot.sendEnded(slot.startSend(), .delivered)
         slot.text = "again"
         // Its copies are never in the drafts' folder, and go as soon as nothing needs them.
         #expect(app.add(DraftItem(pieces: [.file(try file("a.txt")), .file(try file("b.txt"))]), to: sample, show: .quietly))

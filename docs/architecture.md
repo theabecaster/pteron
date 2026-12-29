@@ -426,18 +426,16 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   then, unless a list was set aside. The sample computer's copies are in the temporary folder and
   go at once.
 - **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
-  message that never left and what was typed since), the second waits behind the first and comes
+  message that comes back and what was typed since), the second waits behind the first and comes
   back once the field is empty, one at a time.
-- **Sent once.** A message that waits to leave (behind other input, or for a connection) is still
-  a draft on disk. In the turn its first byte leaves, and before it does, `DraftStore.leaves`
-  makes a small file named by the draft's id, with the ids of its files in it, so one that went by
-  itself (Insert) leaves the draft it is still in there. This mark wins over `drafts.json`, which may be
-  half a second old: a launch that finds one never offers that draft again, and says that nobody
-  knows whether it was sent. It is made on the main thread, the one such access, because the
-  message may leave only over the screen that was just checked. If it can't be made (a full disk), the
-  message goes all the same and `drafts.json` is written again without it as soon as that works; should
-  the app end before, the message is offered as a draft once more. The file is never deleted for it: it
-  holds the other drafts. The mark goes with the first write after the message's fate is known.
+- **On disk before it is sent.** A message leaves the field at Send, and is written with the
+  drafts before a byte of it goes (`ComposeIntake.secure`, which compares the number of the write
+  on disk, as another may be under way). It is on disk as a draft that may be in the pane already
+  (`maybeTyped`) from then until it is known to have arrived, so a launch after the app ended at any
+  moment has it, marked. If it can't be written (a full disk), it isn't sent, and a notice says so.
+  A file that goes by itself (Insert) is a message of its own. An earlier version made a small file
+  `sent-<id>` for each message instead: the drafts that one names are marked at the next launch, and
+  the file goes with the write after that.
 - **A reply from a notification** ([notifications.md](notifications.md)) has the opposite rule: it stays a
   draft on disk until it is known to be sent, because nobody sees the screen. `ComposeIntake.hold` returns only
   once it is there, with a `SavedReply` in the same file, and reads the drafts first in a launch that has

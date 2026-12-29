@@ -48,12 +48,9 @@ struct SavedReply: Codable, Equatable, Sendable {
 /// Keeps the drafts in Application Support, so they outlive the app. An actor: the drafts are
 /// read and written off the main thread, one at a time. Nothing of a draft is ever logged.
 ///
-/// A message that leaves gets a mark of its own, a small file named by its draft's id
-/// (`leaves`), because the drafts on disk may be half a second old and still hold it as unsent.
-/// The mark wins over them: a draft with one may have been sent, and is never offered again. It
-/// names the message's files too: one that went by itself is still in its draft on disk, and is
-/// taken out of there with the text left as it is. So it names what was shared into the message,
-/// which may still be a draft of its own there.
+/// A message is on disk before it is sent, as one that may be in its pane already, and stays there
+/// until it is known to have arrived (`ComposeSlot.saved`). An earlier version made a small file for each
+/// instead, named by the draft's id, with the ids of its files and of what was shared into it (`marks`).
 actor DraftStore {
     /// A draft nobody touched for this long goes (`Prefs`, Fixed choices).
     static let life: TimeInterval = 30 * 24 * 3600
@@ -73,6 +70,8 @@ actor DraftStore {
     private var newest = 0
     /// The copies the drafts on disk name.
     private var named: Set<UUID> = []
+    /// The marks an earlier version left. They go once the drafts were written with what they say.
+    private var marks: [String] = []
 
     init(folder: URL) {
         self.folder = folder
@@ -80,10 +79,8 @@ actor DraftStore {
 
     /// What `load` found.
     struct Read: Sendable {
-        /// The drafts to offer: none past its life, none that may have been sent.
+        /// The drafts to offer: none past its life.
         var drafts: SavedDrafts
-        /// The messages that were on their way when the app ended.
-        var left: [UUID]
         /// The disk holds more than `drafts` or marks: it has to be written again.
         var stale: Bool
     }
@@ -95,6 +92,7 @@ actor DraftStore {
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
             for name in names where name.hasPrefix(Self.markPrefix) {
+                if let id = UUID(uuidString: String(name.dropFirst(Self.markPrefix.count))) { sent.insert(id) }
                 let mark = try Data(contentsOf: folder.appendingPathComponent(name))
                 sent.formUnion(String(decoding: mark, as: UTF8.self).split(separator: "\n").compactMap { UUID(uuidString: String($0)) })
             }
@@ -113,20 +111,20 @@ actor DraftStore {
             return nil
         }
         for name in names where name.hasPrefix(Self.asidePrefix) { expireAside(name, now: now) }
-        let left = names.compactMap { $0.hasPrefix(Self.markPrefix) ? UUID(uuidString: String($0.dropFirst(Self.markPrefix.count))) : nil }
+        marks = names.filter { $0.hasPrefix(Self.markPrefix) }
         let onDisk = saved.entries
         for i in saved.entries.indices {
-            for j in saved.entries[i].drafts.indices {
-                saved.entries[i].drafts[j].files.removeAll { sent.contains($0.id) || $0.original.map(sent.contains) == true }
+            for j in saved.entries[i].drafts.indices where saved.entries[i].drafts[j].isNamed(in: sent) {
+                saved.entries[i].drafts[j].maybeTyped = true
             }
-            saved.entries[i].drafts.removeAll { left.contains($0.id) || sent.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
+            saved.entries[i].drafts.removeAll { $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
             if let review = saved.entries[i].review, now.timeIntervalSince(review.edited) > Self.life { saved.entries[i].review = nil }
         }
         saved.entries.removeAll { $0.drafts.isEmpty && $0.review == nil }
         loaded = true
         named = Self.copies(in: onDisk)
         sweep(keeping: saved)
-        return Read(drafts: saved, left: left, stale: saved.entries != onDisk || !left.isEmpty)
+        return Read(drafts: saved, stale: saved.entries != onDisk || !marks.isEmpty)
     }
 
     /// A file set aside holds drafts too, last changed when the file was.
@@ -137,8 +135,8 @@ actor DraftStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// Removes the copies no draft names: their message may have been sent, their draft's life is
-    /// over, or a run that was killed left them. Not while a list that was set aside may name them.
+    /// Removes the copies no draft names: their draft's life is over, or a run that was killed left
+    /// them. Not while a list that was set aside may name them.
     private func sweep(keeping saved: SavedDrafts) {
         let disk = FileManager.default
         guard let names = try? disk.contentsOfDirectory(atPath: folder.path),
@@ -151,11 +149,11 @@ actor DraftStore {
         }
     }
 
-    /// Writes the drafts as they are now, then lets go of the marks of the messages in `ended`
-    /// and of the copies in `gone`, which these drafts no longer hold. False when the write
+    /// Writes the drafts as they are now, then lets go of the copies in `gone`, which these drafts no
+    /// longer hold. False when the write
     /// failed: the last ones stay on disk, and so do the copies they name, but no others.
     @discardableResult
-    func save(_ drafts: SavedDrafts, number: Int, ended: [UUID] = [], gone: Set<UUID> = []) -> Bool {
+    func save(_ drafts: SavedDrafts, number: Int, gone: Set<UUID> = []) -> Bool {
         guard loaded else { return false }
         // Written or not, a newer state doesn't need them either.
         defer {
@@ -172,30 +170,15 @@ actor DraftStore {
         }
         newest = number
         named = Self.copies(in: drafts.entries)
-        for id in ended { try? FileManager.default.removeItem(at: mark(id)) }
+        for name in marks { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+        marks = []
         return true
-    }
-
-    /// Marks a message as sent, in the turn its first byte leaves and before it does. The one
-    /// thing done on the caller's thread: it makes one small file, and a wait here would let the
-    /// screen change between the check for it and the write. Where even that fails (a full
-    /// disk) the message goes all the same and this returns false: the drafts have to be written
-    /// again without it. Should the app end before that, it is offered once more. The file stays,
-    /// as it holds the other drafts, and replies that must not be typed twice.
-    nonisolated func leaves(_ id: UUID, files: [UUID] = []) -> Bool {
-        let path = mark(id).path, names = Data(files.map(\.uuidString).joined(separator: "\n").utf8)
-        if FileManager.default.createFile(atPath: path, contents: names) { return true }
-        // The first message ever sent: no folder yet.
-        try? Self.make(folder)
-        return FileManager.default.createFile(atPath: path, contents: names)
     }
 
     private static func copies(in entries: [SavedDrafts.Entry]) -> Set<UUID> { Set(entries.flatMap(\.drafts).flatMap(\.files).map(\.id)) }
 
-    /// Returns once the calls before it are done.
-    func settle() {}
-
-    private nonisolated func mark(_ id: UUID) -> URL { folder.appendingPathComponent(Self.markPrefix + id.uuidString) }
+    /// The number of the newest state on disk, once the calls before it are done.
+    func settle() -> Int { newest }
 
     /// The drafts' folder, protected and left out of backups with all that is in it. Asked before
     /// each write of text or files: one that is there may have been made without the second.
@@ -208,5 +191,12 @@ actor DraftStore {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)
+    }
+}
+
+private extension ComposeDraft {
+    /// Whether it, one of its files, or what was shared into it is one of `sent`.
+    func isNamed(in sent: Set<UUID>) -> Bool {
+        !sent.isDisjoint(with: [id] + files.flatMap { [$0.id, $0.original].compactMap(\.self) } + (joined ?? []))
     }
 }

@@ -279,16 +279,16 @@ final class StreamInputTests: XCTestCase {
     }
 
     /// Asked as its turn comes, not as it was queued: a message nobody wants sent any more goes
-    /// whole, unsent and never said to leave, and what is typed around it goes in its order.
+    /// whole, unsent, and what is typed around it goes in its order.
     func testAMessageThatIsNoLongerWantedNeverLeaves() async {
         let link = FakeLink()
         link.maxMessageBytes = 1024
         let (s, _) = stream(link)
-        var ends: [TerminalStream.Delivery] = [], left = 0
+        var ends: [TerminalStream.Delivery] = []
         let wanted = Flag()
         link.held = [Self.write]
         s.send(text: "a")
-        s.send([UInt8](repeating: 0x6d, count: s.writeBudget * 2), thenAlone: [0x0d], still: { wanted.on }, leaving: { left += 1 },
+        s.send([UInt8](repeating: 0x6d, count: s.writeBudget * 2), thenAlone: [0x0d], still: { wanted.on },
                ended: { ends.append($0) })
         s.send(text: "x")
         _ = await eventually { link.waitingCount == 1 }
@@ -300,7 +300,6 @@ final class StreamInputTests: XCTestCase {
         XCTAssertTrue(told, "\(ends)")
         await settle()
         XCTAssertEqual(link.written, ["a", "x"])
-        XCTAssertEqual(left, 0)
         // Not wanted once a piece arrived: the Return stays here.
         wanted.on = true
         link.held = [Self.write]
@@ -313,20 +312,6 @@ final class StreamInputTests: XCTestCase {
         XCTAssertTrue(partly, "\(ends)")
         XCTAssertEqual(link.written, ["a", "x", "message"])
         XCTAssertFalse(s.hasPendingInput)
-    }
-
-    /// Whoever keeps the message hears before its first byte leaves, and not while it waits.
-    func testAMessageSaysOnceThatItLeaves() async {
-        let link = FakeLink(connected: false)
-        link.maxMessageBytes = 1024
-        let (s, _) = stream(link)
-        var written: [Int] = []
-        s.send([UInt8](repeating: 0x6d, count: s.writeBudget * 2), thenAlone: [0x0d], leaving: { written.append(link.written.count) })
-        await settle()
-        XCTAssertEqual(written, [], "it waits for a connection")
-        link.connect()
-        _ = await eventually { link.written.last == "\r" }
-        XCTAssertEqual(written, [0], "once, before the first write")
     }
 
     func testTextActionTextKeepTheirOrderWithAWriteInFlight() async {
@@ -659,6 +644,20 @@ final class StreamInputTests: XCTestCase {
         await settle()
         activity.set(stream, pending: false)
         await again.value
+        XCTAssertFalse(activity.busy)
+    }
+
+    /// A message that is being saved before its stream has it: others see it as typed and wait.
+    func testExpectedInputCountsForItsPaneUntilItEnds() async {
+        let activity = InputActivity()
+        let input = activity.expect(in: "a")
+        XCTAssertEqual(activity.typed(in: "a"), 1)
+        XCTAssertTrue(activity.busy(in: "a"))
+        XCTAssertFalse(activity.busy(in: "b"))
+        let waiter = Task { @MainActor in await activity.settle("a", within: .seconds(10)) }
+        await settle()
+        input.end()
+        await waiter.value
         XCTAssertFalse(activity.busy)
     }
 

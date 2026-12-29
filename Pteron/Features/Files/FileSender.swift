@@ -62,8 +62,6 @@ final class FileSender {
         /// Why the files can't go into the pane now, for a notice; nil while they can. Asked as
         /// the send starts, after every wait and question, and until its last byte leaves.
         var refusal: @MainActor () -> String? = { nil }
-        /// The first byte is about to leave.
-        var leaves: @MainActor () -> Void
         /// Once, always.
         var ended: @MainActor (TerminalStream.Delivery) -> Void
     }
@@ -176,7 +174,6 @@ final class FileSender {
         #if DEBUG
         Self.logDigests(files)
         #endif
-        owner?.leaves()
         let turned = TurnedDown()
         Task { @MainActor in
             defer {
