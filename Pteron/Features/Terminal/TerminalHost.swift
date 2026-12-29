@@ -2817,9 +2817,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 return true
             }
             // One contiguous copy, made while the parts are freed (`SnapshotBuffer.take`).
-            let taken = term.restoreSnapshot(snapshot.take()) { [weak self] in self?.stream.snapshotRestoreFailed() }
-            if taken { term.whenParsed { [weak self] in self?.screenArrived() } }
-            return taken
+            let serial = stream.snapshotSerial
+            return term.restoreSnapshot(snapshot.take()) { [weak self] ok in
+                // A pane that stopped meanwhile has no screen and no stream.
+                guard let self, self.started else { return }
+                if ok { self.screenArrived() } else { self.stream.snapshotRestoreFailed(of: serial) }
+            }
         }
         return true
     }

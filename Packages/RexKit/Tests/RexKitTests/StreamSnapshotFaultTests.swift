@@ -162,7 +162,7 @@ final class StreamSnapshotFaultTests: XCTestCase {
         let link = FakeLink()
         let (s, sink) = await restoring(link)
         link.held = [Self.format]
-        s.snapshotRestoreFailed()
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
         sink.finishParsing()
         let asked = await eventually { link.waitingCount == 1 }
         XCTAssertTrue(asked)
@@ -252,7 +252,7 @@ final class StreamSnapshotFaultTests: XCTestCase {
         link.sockets[0].drop(code: 1013)
         let asked = await eventually { link.waitingCount == 1 }
         XCTAssertTrue(asked)
-        s.snapshotRestoreFailed()
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
         sink.finishParsing()
         link.held = []
         link.release()
@@ -288,7 +288,7 @@ final class StreamSnapshotFaultTests: XCTestCase {
                 s.park()
             }
             link.held = [Self.format]
-            s.snapshotRestoreFailed()
+            s.snapshotRestoreFailed(of: s.snapshotSerial)
             sink.finishParsing()
             await settle()
             XCTAssertEqual(link.count(Self.format), 0, "\(away): no stream to read beside")

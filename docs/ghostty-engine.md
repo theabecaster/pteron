@@ -285,7 +285,7 @@ A fresh stream (HELLO) starts with a snapshot; a resumed one (RESUME) does not.
 4. **If anything fails**, nothing is lost. The filter stops walking records and scans for the
    first Rex message as soon as a part is refused, so a damaged length can't swallow the stream.
    A failed decode leaves the old terminal in place and calls
-   `TerminalStream.snapshotRestoreFailed()` on the main thread. Either way the stream falls back
+   `TerminalStream.snapshotRestoreFailed(of:)` on the main thread. Either way the stream falls back
    to `terminal.format` ([terminal.md](terminal.md), If the snapshot can't be restored).
 
 The snapshot format (version 1) carries no compatibility promise. The decoder fails cleanly on a

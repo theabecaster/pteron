@@ -1330,8 +1330,8 @@ public final class TerminalStream {
     /// `serial` is the `snapshotSerial` the snapshot ended under: a failure from before a
     /// restart says nothing about the new stream's snapshot, and is ignored. The sink reports it
     /// before it answers a `streamWhenParsed` asked after the snapshot.
-    public func snapshotRestoreFailed(of serial: Int? = nil) {
-        guard serial == nil || serial == snapshotSerial, !ghosttySnapshotFailed else { return }
+    public func snapshotRestoreFailed(of serial: Int) {
+        guard serial == snapshotSerial, !ghosttySnapshotFailed else { return }
         ghosttySnapshotFailed = true
         switch snapshotState {
         case .none:
