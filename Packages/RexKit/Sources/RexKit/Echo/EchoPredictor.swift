@@ -1062,6 +1062,8 @@ extension EchoPredictor {
         if e.closed, answered == e.keys.count, shows(seen.text, e, answered) {
             e.confirmed = answered
         } else if !e.tentative || grid.updates.ended > f.endedBefore {
+            // A part of the call that opens the line proves nothing, though a later key leaves the same.
+            let opening = e.tentative ? e.keys.prefix { $0.seq == e.keys[0].seq }.count : 0
             // The keys of one call are proven together. The screen may be ahead of the answers: what it
             // shows proves every key before it too, and of those the answered ones are confirmed.
             for j in (e.confirmed + 1)..<(e.keys.count + 1) where j == e.keys.count || e.keys[j].seq != e.keys[j - 1].seq {
@@ -1069,7 +1071,8 @@ extension EchoPredictor {
                 // typed space looks like an empty row.
                 guard shows(seen.text, e, j),
                       e.states[j].cursor == grid.cursorX && y == seen.row || e.closed && !e.tentative,
-                      !Self.sameView(e.states[e.confirmed], e.states[j], start: e.start) else { continue }
+                      !Self.sameView(e.states[e.confirmed], e.states[j], start: e.start),
+                      !e.states[..<opening].contains(where: { Self.sameView($0, e.states[j], start: e.start) }) else { continue }
                 e.confirmed = max(before, min(j, answered))
                 break
             }

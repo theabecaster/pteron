@@ -553,6 +553,20 @@ final class EchoFieldTests: XCTestCase {
         XCTAssertEqual(p.c.confirmed, 4)
     }
 
+    /// A part of the word can look like what a later Backspace makes of it.
+    func testAPartOfASwipedWordIsNoProofForALaterKey() {
+        let p = Pane()
+        p.edit("read")
+        p.s.type("\u{7f}x")
+        p.s.answer(1)
+        p.show("rea")
+        XCTAssertNil(p.s.overlay)
+        XCTAssertEqual(p.c.confirmed, 0)
+        p.show("read")
+        XCTAssertEqual(p.line, "> reax")
+        XCTAssertEqual(p.c.confirmed, 4)
+    }
+
     func testEditBeforeTheLine() {
         // Into the text from before the line, or on past its start: all of it or nothing.
         for edit in ["\u{7f}\u{7f}\u{7f}he", "\u{7f}\u{7f}he"] {
