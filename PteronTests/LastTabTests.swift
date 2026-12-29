@@ -260,6 +260,24 @@ final class LastTabTests: XCTestCase {
         XCTAssertEqual(names.sessions.first?.tabs, l.server.views["work"]?.windows.map { WindowTitle.of($0, server: l.server) })
     }
 
+    /// Until the computer says which sessions it has, and not under another address.
+    func testTheSidebarHasTheNamesOnlyUntilTheComputerAnswers() async throws {
+        let l = try launch(), at = Date()
+        await LastTabStore(folder: folder).save(.keep, titles: [titles(l.server.id, deskURL, date: at)],
+                                                .init(serial: 1, addresses: [l.server.id: deskURL]), now: at)
+        let lastTab = LastTabFile(store: LastTabStore(folder: folder))
+        XCTAssertEqual(lastTab.sessions(of: l.server), [])
+        lastTab.load(for: l.app.front, l.app.servers)
+        let came = await eventually { !lastTab.sessions(of: l.server).isEmpty }
+        XCTAssertTrue(came)
+        XCTAssertEqual(lastTab.sessions(of: l.server).first?.tabs, ["zsh", "logs"])
+        let moved = ServerConnection(config: ServerConfig(id: l.server.id, name: "desk", url: "https://other.tail1234.ts.net"),
+                                     prefs: l.app.prefs, notifier: l.app.notifier, deviceID: "a1b2c3d4")
+        XCTAssertEqual(lastTab.sessions(of: moved), [])
+        answer(l, tabs: ["w1"])
+        XCTAssertEqual(lastTab.sessions(of: l.server), [])
+    }
+
     func testTheSplashSaysOnceThatItOpens() async throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

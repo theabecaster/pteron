@@ -881,7 +881,7 @@ disk, until the computer answers.
   again can't (`OfflineAction.instead`), else Try Again. "Last seen 5 min ago" counts from when the
   pane was last current (`TerminalHost.lastCurrent`).
 - **The file** is `Application Support/LastTab/tab.json`: the tab, and the names of each computer's
-  sessions and tabs. `LastTabFile` calls and `LastTabStore`, an actor, reads the terminals and the file.
+  sessions and tabs, for the sidebar ([sidebar.md](sidebar.md), Collapse and expand). `LastTabFile` calls and `LastTabStore`, an actor, reads the terminals and the file.
   - Read when the first scene shows, and again at a return if the phone was locked then. Written when
     the app goes to the background, by the window in front. A tab without a live screen, or whose saved
     text shows, writes nothing newer; a computer that isn't in sync keeps its names. Both keep their date.

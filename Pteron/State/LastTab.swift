@@ -246,11 +246,15 @@ actor LastTabStore {
 /// What the app does with that file: read at a launch, once its scene shows; written as it goes to the
 /// background; rewritten when a computer goes.
 @MainActor
+@Observable
 final class LastTabFile {
     /// Nil in a test launch, which neither reads nor changes it.
-    private let store: LastTabStore?
-    private var serial = 0
-    private var reading = false, wasRead = false
+    @ObservationIgnored private let store: LastTabStore?
+    @ObservationIgnored private var serial = 0
+    @ObservationIgnored private var reading = false
+    @ObservationIgnored private var wasRead = false
+    /// The names the launch read, by computer.
+    private var titles: [UUID: SavedTitles] = [:]
 
     init(store: LastTabStore?) { self.store = store }
 
@@ -265,8 +269,15 @@ final class LastTabFile {
             reading = false
             guard let record else { return }
             wasRead = true
+            if !record.titles.isEmpty { titles = Dictionary(record.titles.map { ($0.server, $0) }, uniquingKeysWith: { a, _ in a }) }
             if let tab = record.tab { window.savedTabs.offer(tab) }
         }
+    }
+
+    /// The sessions a computer had, while it hasn't said which it has.
+    func sessions(of server: ServerConnection) -> [SavedTitles.Session] {
+        guard !server.synced, server.sessions.isEmpty, let saved = titles[server.id], saved.address == server.config.url else { return [] }
+        return saved.sessions
     }
 
     /// Saves the tab of the window in front and the names of the sessions. Here only what is needed is
