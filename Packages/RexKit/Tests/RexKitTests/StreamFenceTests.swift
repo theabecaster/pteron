@@ -54,6 +54,10 @@ final class StreamFenceTests: XCTestCase {
         }
     }
 
+    /// What a message's `still` answers.
+    @MainActor
+    private final class Flag { var isUp = true }
+
     private var notices: [TerminalStream.Notice] = []
     private var streams: [TerminalStream] = []
     private var logs: [SleepLog] = []
@@ -1175,17 +1179,18 @@ final class StreamFenceTests: XCTestCase {
     func testAHeldReturnGoesWithTheMessageThatEndsAsTheFenceComesDown() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
-        var ends: [TerminalStream.Delivery] = [], wanted = true, dropped = 0
+        let wanted = Flag()
+        var ends: [TerminalStream.Delivery] = [], dropped = 0
         s.onInputDropped = { dropped += 1 }
         link.held = [Self.write]
-        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted }, ended: { ends.append($0) })
+        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted.isUp }, ended: { ends.append($0) })
         _ = await eventually { link.waitingCount == 1 }
         let socket = await dropAndWaitForResume(link, s)
         s.send(text: "\r")
         link.held = []
         link.release()
         await settle()
-        wanted = false
+        wanted.isUp = false
         socket.push(FakeLink.welcome())
         let ended = await eventually { ends == [.partial] && !s.isFenced }
         XCTAssertTrue(ended, "\(ends)")
@@ -1201,16 +1206,17 @@ final class StreamFenceTests: XCTestCase {
     func testAMessageThatEndsAsTheFenceComesDownSaysSoAfterTheHeldPaste() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
-        var ends: [String] = [], wanted = true
+        let wanted = Flag()
+        var ends: [String] = []
         link.held = [Self.write]
-        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted }, ended: { ends.append("message \($0)") })
+        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted.isUp }, ended: { ends.append("message \($0)") })
         _ = await eventually { link.waitingCount == 1 }
         let socket = await dropAndWaitForResume(link, s)
         s.send(Array("paste".utf8), thenAlone: [], ended: { ends.append("paste \($0)") })
         link.held = []
         link.release()
         await settle()
-        wanted = false
+        wanted.isUp = false
         socket.push(FakeLink.welcome())
         let ended = await eventually { ends.count == 2 && !s.isFenced }
         XCTAssertTrue(ended, "\(ends)")
