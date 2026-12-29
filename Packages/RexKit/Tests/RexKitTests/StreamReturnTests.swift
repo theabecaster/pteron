@@ -8,6 +8,9 @@ final class StreamReturnTests: XCTestCase {
     typealias Sink = StreamFenceTests.Sink
     private static let write = "com.superlogical.terminal.write"
 
+    /// What a check allows between two messages of a snapshot.
+    private static let inASnapshot = Duration.seconds(ReconnectPolicy.standard.connectDeadline)
+
     private var notices: [TerminalStream.Notice] = []
     private var streams: [TerminalStream] = []
     private var logs: [SleepLog] = []
@@ -26,7 +29,7 @@ final class StreamReturnTests: XCTestCase {
     private func current(_ link: FakeLink) async -> (TerminalStream, Sink, SleepLog) {
         let sink = Sink()
         let (s, log) = makeStream(link: link, sink: sink)
-        log.held = [s.fence.timing.heldLife, s.wakeTimeout, s.wakeGrace]
+        log.held = [s.fence.timing.heldLife, s.wakeTimeout, s.wakeGrace, Self.inASnapshot]
         logs.append(log)
         streams.append(s)
         s.onActionFailed = { [weak self] in self?.notices.append($0) }
@@ -187,6 +190,60 @@ final class StreamReturnTests: XCTestCase {
         log.release(s.wakeGrace)
         let dropped = await eventually { link.sockets[0].aborted }
         XCTAssertTrue(dropped)
+    }
+
+    /// A late control pong asks nothing of a pane that is fenced for its own loading, or asked already.
+    func testALateControlPongLeavesAPaneAloneThatIsLoadingOrChecked() async {
+        let link = FakeLink()
+        let (s, sink, _) = await current(link)
+        s.wake()
+        await settle()
+        s.controlLate()
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, 1, "its check goes on")
+        link.sockets[0].pong()
+        var down = await isDown(s)
+        XCTAssertTrue(down)
+        // Its snapshot is under way.
+        s.restart()
+        let live = await eventually { link.sockets.count == 2 && sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        s.controlLate()
+        await settle()
+        XCTAssertEqual(link.sockets[1].pings, 0)
+        link.sockets[1].push(Wire.opening)
+        down = await isDown(s)
+        XCTAssertTrue(down)
+        // The read of its screen is.
+        link.replies["com.superlogical.terminal.size"] = ["columns": 80, "rows": 24]
+        link.replies["com.superlogical.terminal.format"] = ["content": "read"]
+        link.held = ["com.superlogical.terminal.format"]
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
+        let asked = await eventually { link.waitingCount == 1 }
+        XCTAssertTrue(asked)
+        s.controlLate()
+        await settle()
+        XCTAssertEqual(link.sockets[1].pings, 0)
+        link.release()
+        down = await isDown(s)
+        XCTAssertTrue(down)
+    }
+
+    /// A snapshot's messages are whole ones of up to 64 KiB, and nothing shows of one before its end.
+    func testAReturnInASnapshotAllowsTheConnectDeadlinesSilence() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        s.restart()
+        let live = await eventually { link.sockets.count == 2 && sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        s.wake()
+        await settle()
+        log.release(s.wakeTimeout)
+        await settle()
+        XCTAssertFalse(link.sockets[1].aborted)
+        log.release(Self.inASnapshot)
+        let dropped = await eventually { link.sockets[1].aborted }
+        XCTAssertTrue(dropped, "a dead one is still found")
     }
 
     /// The app leaves again while a return's check is open, and the pong of that check comes there.

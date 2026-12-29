@@ -207,6 +207,9 @@ socket to a host whose control connection has no welcome; it waits on
   - **Its own bytes keep it.** The pong comes behind all output already on the way, which on a slow
     link takes far longer than those waits. A socket that delivered since the last look has 2.5 s
     more, 60 s in all (`TerminalStream.judge`); then it is dropped, and the RESUME goes on.
+  - **A snapshot is silent between its messages.** Rex cuts it every 65,536 bytes, and URLSession
+    shows a message only when it is whole: 8 s each at 8 KB/s. While one is under way each of those
+    waits is the connect deadline, 10 s (15 s on cellular) (`TerminalStream.silence`).
   - While reading is paused no pong can come: the wait starts over when reading goes on.
   - Each return has a check of its own: an older one's pong or wait says nothing about it, and a
     pong that comes while the app is away again lowers no fence.
@@ -217,6 +220,8 @@ socket to a host whose control connection has no welcome; it waits on
     everything before it was read and used.
 - When a ping of the control connection is late and waits on only because other sockets deliver,
   each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
+  Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one that is
+  being checked already.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
   host is dropped at once, without a status 1000 close: the fence goes up and
   the token is kept. If the server still has the client at the welcome (over SSH, or after a lost
@@ -784,7 +789,10 @@ call's response before you send the second").
     with it, so a Return never goes without its line.
   A message of Compose is never joined with other text, and what fails for one of its writes
   ends all of it, also when that write never left (Compose, One fate). When a part of it had
-  arrived, what was queued behind it is dropped too: a Return there would run the half line.
+  arrived, what was queued behind it is dropped too: a Return there would run the half line. So it
+  is when nothing of the message arrived: the Return would run what stood there before it. The loss
+  is counted (`InputStamp.losses`, `InputActivity.typed`), so a message being saved and an answer
+  from the watch or a notification see it.
 - **`stop()` and `park()` drop the queue**: a closed or left pane must not get old keys when
   opened again. `restart()` leaves it to the fence, whose new snapshot drops it.
 - **UTF-8 only.** `data` is a JSON string, so invalid UTF-8 can't be typed. `send` drops such a

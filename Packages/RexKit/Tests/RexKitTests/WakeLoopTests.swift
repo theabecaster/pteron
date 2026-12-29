@@ -28,6 +28,7 @@ final class WakeLoopTests: XCTestCase {
         stream.start()
         let live = await eventually { sink.statuses.last == .live }
         XCTAssertTrue(live)
+        await catchUp(stream, link)
 
         let answers: [TwicePongTask.Answer] = [.pong, .fail, .never]
         var replaced = 0

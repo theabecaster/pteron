@@ -134,7 +134,7 @@ final class StreamInputTests: XCTestCase {
     }
 
     /// A message longer than one write is one message: whichever piece is refused, nothing
-    /// further of it goes. What was typed behind it goes only where nothing of it arrived.
+    /// further of it goes, nor what was typed behind it.
     func testNothingOfALongMessageGoesAfterARefusedPiece() async {
         for arrived in 0...2 {
             let link = FakeLink()
@@ -155,10 +155,8 @@ final class StreamInputTests: XCTestCase {
             let told = await eventually { ends == [arrived == 0 ? .refused : .partial] }
             XCTAssertTrue(told, "\(arrived) arrived: \(ends)")
             await settle()
-            XCTAssertEqual(link.written.count, arrived + (arrived == 0 ? 2 : 1), "the pieces that arrived and the refused one")
-            XCTAssertEqual(link.written.last == "x", arrived == 0)
-            XCTAssertFalse(link.written.contains("\r"))
-            if arrived == 0 { link.release() }
+            XCTAssertEqual(link.written.count, arrived + 1, "the pieces that arrived and the refused one")
+            XCTAssertFalse(link.written.contains { $0 == "x" || $0 == "\r" })
         }
     }
 
@@ -183,8 +181,8 @@ final class StreamInputTests: XCTestCase {
         }
     }
 
-    /// Nothing of a message is sent again by itself: a piece that never left ends it. What was
-    /// typed behind it goes on, but not onto a line that holds a part of it.
+    /// Nothing of a message is sent again by itself: a piece that never left ends it, and what
+    /// was typed behind it goes with it.
     func testAPieceThatNeverLeftEndsItsMessage() async {
         for arrived in 0...1 {
             let link = FakeLink()
@@ -205,7 +203,7 @@ final class StreamInputTests: XCTestCase {
             XCTAssertTrue(told, "\(ends) \(link.written)")
             await settle()
             XCTAssertEqual(ends, [arrived == 0 ? .unsent : .partial])
-            XCTAssertEqual(link.written, [arrived == 0 ? "x\r" : "message"])
+            XCTAssertEqual(link.written, arrived == 0 ? [] : ["message"])
             XCTAssertGreaterThan(dropped, 0)
             // Typed after it was told: it goes.
             s.send(text: "y")
@@ -319,7 +317,8 @@ final class StreamInputTests: XCTestCase {
     }
 
     /// Asked as its turn comes, not as it was queued: a message nobody wants sent any more goes
-    /// whole, unsent, and what is typed around it goes in its order.
+    /// whole, unsent, and what was typed behind it goes with it: a Return there would run what
+    /// stood in the line before the message.
     func testAMessageThatIsNoLongerWantedNeverLeaves() async {
         let link = FakeLink()
         link.maxMessageBytes = 1024
@@ -330,16 +329,18 @@ final class StreamInputTests: XCTestCase {
         s.send(text: "a")
         s.send([UInt8](repeating: 0x6d, count: s.writeBudget * 2), thenAlone: [0x0d], still: { wanted.on },
                ended: { ends.append($0) })
-        s.send(text: "x")
+        s.send(text: "\r")
         _ = await eventually { link.waitingCount == 1 }
         XCTAssertEqual(ends, [], "it was wanted as it was queued")
+        let stamp = s.inputStamp
         wanted.on = false
         link.held = []
         link.release()
-        let told = await eventually { ends == [.unsent] && link.written.count == 2 }
+        let told = await eventually { ends == [.unsent] }
         XCTAssertTrue(told, "\(ends)")
         await settle()
-        XCTAssertEqual(link.written, ["a", "x"])
+        XCTAssertEqual(link.written, ["a"])
+        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
         // Not wanted once a piece arrived: the Return stays here.
         wanted.on = true
         link.held = [Self.write]
@@ -350,8 +351,28 @@ final class StreamInputTests: XCTestCase {
         link.release()
         let partly = await eventually { ends == [.unsent, .partial] }
         XCTAssertTrue(partly, "\(ends)")
-        XCTAssertEqual(link.written, ["a", "x", "message"])
+        XCTAssertEqual(link.written, ["a", "message"])
         XCTAssertFalse(s.hasPendingInput)
+    }
+
+    /// The server takes none of a message: the Return typed behind it stays here too.
+    func testWhatWasTypedBehindARefusedMessageGoesWithIt() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [], ended: { ends.append($0) })
+        s.send(text: "\r")
+        _ = await eventually { link.waitingCount == 1 }
+        let stamp = s.inputStamp
+        link.held = []
+        link.fail(RexError(code: "invalid", message: ""))
+        let told = await eventually { ends == [.refused] }
+        XCTAssertTrue(told, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        XCTAssertFalse(s.hasPendingInput)
+        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
     }
 
     func testTextActionTextKeepTheirOrderWithAWriteInFlight() async {

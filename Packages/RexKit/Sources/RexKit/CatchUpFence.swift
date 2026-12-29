@@ -330,6 +330,9 @@ final class CatchUpFence {
         discardHeld()
     }
 
+    /// Input was lost, and what waits behind it is dropped already.
+    func countLoss() { losses += 1 }
+
     /// Runs `body` now if the fence is down, else when it comes down. Never if the stream is
     /// stopped or parked first.
     func whenDown(_ body: @escaping @MainActor () -> Void) {
@@ -450,7 +453,9 @@ final class CatchUpFence {
         let send = (exact || same) && !dropped && !covered
         if !send {
             if !keys.isEmpty { drop() }
-            if onStale?() == true, !dropped {
+            // The stream says there that input is lost (`dropHeld`), which is no notice yet.
+            let told = dropped
+            if onStale?() == true, !told {
                 dropped = true
                 onDropped?(changedSince ? .changed : .waiting)
             }
