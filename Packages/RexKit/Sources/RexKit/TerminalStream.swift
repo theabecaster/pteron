@@ -2216,6 +2216,14 @@ public final class TerminalStream {
         var message: Message? {
             if case .text(_, _, let message) = self { message } else { nil }
         }
+
+        /// Dropped with the queue, nobody is told what became of it: keys, and a key's action.
+        var endsUntold: Bool {
+            switch self {
+            case .text(_, _, let message): message == nil
+            case .work(let work, _): work.once == nil
+            }
+        }
     }
     /// One thing to send, however many writes it takes, and who hears what became of it.
     @MainActor
@@ -2609,6 +2617,9 @@ public final class TerminalStream {
             let delivery = Delivery(failure: failure)
             // Nobody knows whether it ran: what was typed behind it goes, as for a key.
             if delivery == .unknown, current, epoch == inputEpoch {
+                // The report's loss is no news, but keys that go with it are. A message, and input that
+                // goes once, say so themselves, after this.
+                if work.focusReport, inputQueue.contains(where: \.endsUntold) { onActionFailed?(.inputLost) }
                 dropQueue(ended: true, echo: .unknown, lost: !work.focusReport)
             } else if failure != nil, epoch == inputEpoch {
                 echoCleared(delivery == .unknown ? .unknown : .refused, through: seq(item))
@@ -2834,7 +2845,9 @@ public final class TerminalStream {
     @discardableResult
     public func send(report bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
         guard !stopped, !fence.isUp, !bytes.isEmpty, let text = String(bytes: bytes, encoding: .utf8) else { return false }
-        var work = Work(action: nil) { [link, write = writeRequest(text)] in
+        var work = Work(action: nil) { [link, fence, raises = fence.raises, write = writeRequest(text)] in
+            // The fence rose between its turn and here: dropped as behind it.
+            guard fence.raises == raises else { throw Outdated() }
             left()
             _ = try await link.call(write.method, write.payload)
         }

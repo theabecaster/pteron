@@ -1388,6 +1388,42 @@ final class StreamFenceTests: XCTestCase {
         }
     }
 
+    /// The report's turn came, and the fence went up before its write started: it goes no more.
+    func testAFocusReportWhoseTurnCameBeforeTheFenceIsNotWritten() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var left = false
+        s.send(report: Array("\u{1b}[O".utf8), left: { left = true })
+        s.fence.raise(exact: true)
+        _ = await eventually { !s.hasPendingInput }
+        await settle()
+        XCTAssertEqual(link.written, [])
+        XCTAssertFalse(left)
+        XCTAssertEqual(notices, [])
+    }
+
+    /// Keys typed behind a report whose answer is lost go with it, and that is said; a message behind
+    /// it says so itself.
+    func testKeysLostBehindAFocusReportAreSaid() async {
+        for keys in [true, false] {
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            notices = []
+            var ends: [TerminalStream.Delivery] = []
+            link.held = [Self.write]
+            s.send(report: Array("\u{1b}[O".utf8))
+            _ = await eventually { link.waitingCount == 1 }
+            if keys { s.send(text: "ls") } else { s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) }) }
+            link.held = []
+            link.fail(RexError.local("connection lost"))
+            _ = await eventually { !s.hasPendingInput }
+            await settle()
+            XCTAssertEqual(link.written, ["\u{1b}[O"])
+            XCTAssertEqual(notices, keys ? [.inputLost] : [])
+            XCTAssertEqual(ends, keys ? [] : [.unsent])
+        }
+    }
+
     /// Without a fence a report keeps its place among the keys.
     func testAFocusReportKeepsItsPlaceAmongTheKeys() async {
         let link = FakeLink()
