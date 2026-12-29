@@ -169,6 +169,46 @@ final class EarlyPictureHostTests: XCTestCase {
         }
     }
 
+    /// Refused before any question, with the words typing gets there; and no upload may end in it.
+    func testNothingIsAskedOrSentOverAPicture() async throws {
+        let p = try await covered(), host = p.host
+        defer { Notice.shared.dismiss() }
+        let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "EarlyPictureHostTests-\(UUID().uuidString)")))
+        let app = AppModel(prefs: prefs, connect: false)
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "http://127.0.0.1:1"), prefs: prefs,
+                                      notifier: app.notifier, deviceID: "a1b2c3d4")
+        let files = PaneFiles(server: server, sessionID: "s", blockID: "b")
+        host.files = files
+        host.inputStamp = { [stream = p.stream] in
+            var stamp = stream.inputStamp
+            stamp.connected = true
+            return stamp
+        }
+        var asked = 0, written = 0
+        host.confirmPaste = { _, _ in asked += 1 }
+        host.composeWrite = { _, _, _, _ in written += 1 }
+        let field = host.keyBar.compose.field
+        for text in ["one\ntwo", "one"] {
+            field.text = text
+            host.keyBar.compose.textViewDidChange(field)
+            let sends: [@MainActor () -> Void] = [{ host.sendCompose() }, { host.paste(text) }, { host.insertPath(text) }]
+            for send in sends {
+                Notice.shared.dismiss()
+                send()
+                XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+            }
+            XCTAssertEqual(host.composeSlot.text, text)
+        }
+        XCTAssertEqual([asked, written], [0, 0])
+        XCTAssertFalse(host.underSaved)
+        XCTAssertTrue(files.isBehind(), "a file sent now would be typed by the computer")
+        await finish(p)
+        XCTAssertFalse(files.isBehind())
+        host.paste("one\ntwo")
+        XCTAssertEqual(asked, 1)
+        withExtendedLifetime(app) {}
+    }
+
     // MARK: Under the tab's saved text
 
     /// `p` is the pane of a tab whose saved text shows over it. The window holds its `panes` weakly, so the

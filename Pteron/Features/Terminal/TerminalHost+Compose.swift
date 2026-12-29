@@ -224,7 +224,7 @@ extension TerminalHost {
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees as they tap.
         let stamp = stampNow(), seen = stamp.program
-        guard stamp.input.connected else { return Self.refused(draft, Messages.stillReconnecting) }
+        guard stamp.input.connected, early.view == nil else { return Self.refused(draft, Messages.stillReconnecting) }
         let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision

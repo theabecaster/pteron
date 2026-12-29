@@ -60,8 +60,8 @@ timer.
   with its last row above the keyboard or a sheet, as far as the cursor's row stays in view. The
   keyboard only moves it.
 - **It is only a picture.** Nothing typed or pasted while it shows is held or sent (The catch-up
-  fence, Under a picture), a key held down, on a keyboard or the key bar, counts no more once
-  it comes or goes, and no gesture reaches the pane under it. A touch makes the pane the active one. Over an old screen a
+  fence, Under a picture), and a paste or Compose's Send is refused before it asks anything. A
+  key held down, on a keyboard or the key bar, counts no more once it comes or goes, and no gesture reaches the pane under it. A touch makes the pane the active one. Over an old screen a
   touch also uncovers that screen, and so do find, Copy, Select All and the scroll keys, which then
   do their work there; on a pane that had no screen those do nothing.
 - **It goes** in the turn the fence comes down, before anything the fence kept is let go. The live

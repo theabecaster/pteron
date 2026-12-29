@@ -3298,7 +3298,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Insert Path: a path picked for the program on screen. Behind the fence it is dropped,
     /// and the user is told: the program may be another by now.
     func insertPath(_ text: String) {
-        guard !refusesUnderSaved() else { return }
+        guard !refusesPaste() else { return }
         guard !stream.isFenced else { return stream.noteFenceDrop() }
         paste(text)
     }
@@ -3307,7 +3307,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// paste. When it didn't, every line end is the Return key and a shell runs each line: such a
     /// paste is asked about first (`PasteConfirmation`), with a preview and the line count.
     func paste(_ s: String) {
-        guard !refusesUnderSaved() else { return }
+        guard !refusesPaste() else { return }
         // Read once: the program may change it at any time.
         let bracketed = term.bracketedPaste
         guard GhosttyInputMirror.pasteNeedsConfirmation(s, bracketed: bracketed) else { return term.pasteText(s, bracketed: bracketed) }
@@ -3323,10 +3323,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
-    /// Nothing is pasted into a pane whose saved text shows, and a notice says so.
-    private func refusesUnderSaved() -> Bool {
-        if underSaved { Notice.shared.show(Messages.stillReconnecting, style: .neutral) }
-        return underSaved
+    /// Nothing is pasted into a pane whose saved text or early picture shows, and a notice says so.
+    private func refusesPaste() -> Bool {
+        let refuses = underSaved || early.view != nil
+        if refuses { Notice.shared.show(Messages.stillReconnecting, style: .neutral) }
+        return refuses
     }
 
     /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only
