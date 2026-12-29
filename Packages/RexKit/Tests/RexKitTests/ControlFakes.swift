@@ -39,7 +39,8 @@ final class FakeControlClock: ControlClock {
     func sleep(seconds: Double) async {
         asked.append(seconds)
         nextID += 1
-        let id = nextID, due = now.addingTimeInterval(seconds)
+        // A wait always moves the time, or code that asks for a rounding error's length asks for ever.
+        let id = nextID, due = now.addingTimeInterval(seconds > 0 ? max(seconds, 0.000_001) : 0)
         await withTaskCancellationHandler {
             await withCheckedContinuation { wake in
                 sleepers.append((id, due, wake))
