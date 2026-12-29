@@ -3,12 +3,13 @@
 //! `helper_identity`, `register_push`, `unregister_push`, `push_presence`, `set_push_paused`,
 //! `set_push_private`, `set_keep_awake`, `helper_status`, `update_helper`, `send_test`,
 //! `port_share`, `port_owner`, `git_changes`, `git_diff`, `allow_agents`, `revoke_agents`,
-//! `last_answer`, `choices`, `choice_answer`.
+//! `last_answer`, `choices`, `choice_answer`, and on Linux `root_ask`, `root_answer`, `root_pair`.
 //!
 //! Any client of the Rex server can call these actions, so each one first asks who the server
 //! says the caller is (`auth::Requester`) and what that identity may do.
 
 mod choices;
+mod root;
 
 use crate::agents::{self, grants, Agents};
 use crate::auth::{is_device_id, Gateways, Requester};
@@ -26,7 +27,7 @@ use crate::load::{self, Meter};
 use crate::notice;
 use crate::policy::{BlockRef, Decision, PushCategory, PushIntent, PushPolicy, RateLimiter, RelayEvent, StatusReport};
 use crate::presence::{hold_tags, shows_desk, LeaseAnswer, Leases, PresenceKey};
-use crate::push::{Ask, BlockContext, PushMessage, Wait, CHOOSES, FINISH_REPLIES};
+use crate::push::{Ask, BlockContext, PushMessage, Wait, CHOOSES, FINISH_REPLIES, ROOTS};
 use crate::rex::{self, Conn, Identity};
 use crate::seen::Seen;
 use crate::share::{self, Refusal, Shares};
@@ -66,9 +67,9 @@ fn cooldown_left(last: Option<Instant>, now: Instant) -> Option<u64> {
 }
 
 /// The actions the helper answers. Only one of these names is repeated in a log line.
-const KNOWN_ACTIONS: [&str; 19] = [
+const KNOWN_ACTIONS: [&str; 22] = [
     "register_push", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes",
-    "git_diff", "allow_agents", "revoke_agents", "last_answer", "choices", "choice_answer",
+    "git_diff", "allow_agents", "revoke_agents", "last_answer", "choices", "choice_answer", "root_ask", "root_answer", "root_pair",
 ];
 
 fn error(code: &str, message: &str) -> Value {
@@ -132,11 +133,12 @@ impl Missed {
 /// Actions the relay offers to other Rex clients (declared with `client.keymap`).
 /// The server checks `client.perform` args against these schemas. Nothing is `required` in
 /// them and the old `token` stays listed, so a call from an app that predates the push gateway
-/// still reaches the helper, which answers it in words that app can show.
-pub fn actions() -> Value {
+/// still reaches the helper, which answers it in words that app can show. `roots`: this computer
+/// can have the root program (relay/root.rs).
+pub fn actions(roots: bool) -> Value {
     let [git_changes, git_diff] = changes::declared();
     let [allow_agents, revoke_agents, last_answer, choices, choice_answer] = agents::declared();
-    json!([
+    let mut all = json!([
         {
             "name": "register_push", "kind": "client", "category": BEACON,
             "title": concat!("Register for ", crate::app_name!(), " Pushes"),
@@ -244,7 +246,11 @@ pub fn actions() -> Value {
         last_answer,
         choices,
         choice_answer
-    ])
+    ]);
+    if let Some(all) = all.as_array_mut().filter(|_| roots) {
+        all.extend(root::declared());
+    }
+    all
 }
 
 #[derive(Default)]
@@ -456,6 +462,8 @@ pub struct Relay {
     hooks: tokio::sync::Mutex<()>,
     /// Asks for a look at which hooks there are to be, and at the door for them.
     hooks_look: tokio::sync::Notify,
+    /// Root commands (relay/root.rs).
+    root: root::Root,
     /// Keep Awake While Agents Work (awake.rs). Nothing else is locked while this is.
     awake: Mutex<Awake>,
     /// Asks for a look at it now (`awake_watch`).
@@ -580,6 +588,7 @@ impl Relay {
             hooks_came: Default::default(),
             hooks: tokio::sync::Mutex::new(()),
             hooks_look: tokio::sync::Notify::new(),
+            root: root::Root::new(&o.state_dir),
             awake: Mutex::new(Awake::load((!o.dry_run).then_some(o.state_dir.as_path()))),
             awake_look: tokio::sync::Notify::new(),
             awake_can: tokio::sync::OnceCell::new(),
@@ -667,6 +676,8 @@ impl Relay {
         self.lease_watch();
         tokio::spawn(self.clone().awake_watch());
         tokio::spawn(self.clone().hooks_watch());
+        // Before Rex is told of the actions.
+        self.root_start();
         tokio::spawn(self.updater.clone().run_timer());
         // A setup code is gone 30 minutes after `install` stored it, asked for or not, and one of
         // `allow-agents` after 10, or once another Beacon started. A dry run leaves that one.
@@ -699,6 +710,7 @@ impl Relay {
         self.awake_look.notify_one();
         self.hooks_look.notify_one();
         self.agents.choices.end_all();
+        self.root.close();
         for s in &self.servers {
             s.conn.close(CloseCode::Normal);
         }
@@ -879,7 +891,7 @@ impl Relay {
             st.views.clear();
             st.latest_revision.clear();
         }
-        s.conn.call("client.keymap", json!({"actions": actions(), "server_actions": "none"})).await?;
+        s.conn.call("client.keymap", json!({"actions": actions(self.root.is_open()), "server_actions": "none"})).await?;
         let live: HashSet<String> = app_clients(s).await?.into_iter().map(|c| c.client_id).collect();
         let st = &mut *s.st.lock().unwrap();
         st.backgrounded.retain(|c| live.contains(c));
@@ -1676,6 +1688,9 @@ impl Relay {
                 let own = self.own_device(requester, identity);
                 if let Some(d) = own.as_ref().filter(|_| s.is_here()) {
                     status["agents"] = self.agents_status(s, d).await;
+                    if self.root.is_open() && !requester.tagged {
+                        status["root"] = json!(std::env::consts::ARCH);
+                    }
                 }
                 status["registered"] = json!(own.is_some());
                 status["paused"] = json!(own.as_ref().is_some_and(|d| d.paused));
@@ -1715,6 +1730,7 @@ impl Relay {
             "last_answer" => self.last_answer(s, args, requester, identity).await,
             "choices" => self.choices(s, args, requester, identity).await,
             "choice_answer" => self.choice_answer(s, args, requester, identity).await,
+            "root_ask" | "root_answer" | "root_pair" if self.root.is_open() => self.root(s, action, args, requester, identity).await,
             "update_helper" => self.begin_update(&who, identity).await.map(|(result, start)| {
                 after = start;
                 result
@@ -2725,11 +2741,31 @@ impl Relay {
             let store = self.store();
             let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
             let choices = &self.agents.choices;
-            let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some());
+            let answers = if m.root.is_some() {
+                self.takes_root(now)
+            } else {
+                m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some())
+            };
             let alone = m.ask.as_ref().is_some_and(|ask| choices.is_alone(&ask.id));
             Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone })
         };
         self.sender.send(m, d, &last).await
+    }
+
+    /// A push that goes now or not at all, through the phone's allowance: nothing is held, and
+    /// nothing is sent again. Whether the phone gets it.
+    async fn send_now(&self, d: &Device, m: &PushMessage) -> bool {
+        let t = now();
+        if !self.limiter.lock().unwrap().allow(&d.device_id, t) {
+            return false;
+        }
+        let result = self.hand_over(m, d).await;
+        self.settle(d, &result, t);
+        let sent = matches!(result, SendResult::Sent(_));
+        if !sent {
+            self.limiter.lock().unwrap().refund(&d.device_id);
+        }
+        sent
     }
 
     /// One push to one phone at `at`, through the rate limiter. This is the one place a push for
@@ -3365,6 +3401,8 @@ mod tests {
 
     #[cfg(unix)]
     mod choices;
+    #[cfg(unix)]
+    mod root;
 
     #[test]
     fn parses_session_view() {
@@ -3382,15 +3420,16 @@ mod tests {
 
     #[test]
     fn actions_declare_the_contract() {
-        let a = actions();
+        let a = actions(true);
         let names: Vec<&str> = a.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff", "allow_agents", "revoke_agents", "last_answer", "choices", "choice_answer"]);
+        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff", "allow_agents", "revoke_agents", "last_answer", "choices", "choice_answer", "root_ask", "root_answer", "root_pair"]);
         let args = |i: usize| a[i]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
         assert_eq!((args(10), args(11)), (vec!["block", "phone_ip", "port"], vec!["pid", "port"]));
         assert!(a[10]["args"].get("required").is_none() && a[11]["args"].get("required").is_none());
         assert_eq!((args(12), args(13)), (vec!["block", "list", "offset", "scope", "session"], vec!["comparison", "old_path", "path", "root", "scope"]));
         assert_eq!((args(14), args(15), args(16)), (vec!["allow", "key", "seal"], vec![], vec!["at", "block", "record", "session", "signature"]));
         assert_eq!((args(17), args(18)), (vec!["ask", "block", "session", "signature"], vec!["action_id", "answer", "id", "signature"]));
+        assert_eq!((args(19), args(20), args(21)), (vec!["message"], vec!["message"], vec!["message"]));
         assert_eq!(a[4], json!({"name": "set_push_paused", "kind": "client", "category": BEACON, "title": "Pause or Resume Notifications",
             "description": "Pause or resume notifications from this computer to the calling iPhone. Its registration stays as it is.",
             "args": {"type": "object", "properties": {"paused": {"type": "boolean"}}, "required": ["paused"]}}));
@@ -4558,6 +4597,9 @@ mod tests {
         if payload.to_string().len() > 4096 {
             return Some("payload is larger than 4096 bytes".into());
         }
+        if payload["aps"]["category"] == crate::push::ROOT_REQUEST {
+            return root_problem(body, payload);
+        }
         let (aps, alert) = (&payload["aps"], &payload["aps"]["alert"]);
         if !aps.is_object() || !alert.is_object() || !alert["title"].is_string() || !alert["body"].is_string() {
             return Some("payload.aps.alert needs a title and a body".into());
@@ -4590,6 +4632,19 @@ mod tests {
             }
         }
         None
+    }
+
+    /// `parseRootRequest` of validate.ts.
+    fn root_problem(body: &Value, payload: &Value) -> Option<String> {
+        for (object, known) in [(body, &["payload", "push_type", "priority", "expiration", "private"][..]), (payload, &["aps", "server"]), (&payload["aps"], &["category"])] {
+            if let Some(key) = object.as_object()?.keys().find(|k| !known.contains(&k.as_str())) {
+                return Some(format!("{key} does not go with a root request"));
+            }
+        }
+        let server = payload.str("server").is_some_and(|s| (1..=512).contains(&s.chars().count()) && !s.chars().any(char::is_control));
+        let time = body.get("expiration").and_then(Value::as_i64).is_some();
+        let rest = body.get("push_type").is_none_or(|t| t == "alert") && body.get("priority").is_none_or(|p| p == 10) && body.get("private").is_none_or(Value::is_boolean);
+        (!(server && time && rest)).then(|| "a value the gateway refuses".into())
     }
 
     #[test]

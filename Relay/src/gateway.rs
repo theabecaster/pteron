@@ -18,6 +18,9 @@ pub const USER_AGENT: &str = concat!("rex-duo-helper/", env!("CARGO_PKG_VERSION"
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long APNs keeps a push for a phone that is off.
 const KEEP_SECONDS: i64 = 3600;
+/// The same for a root command, which waits no longer than this. The gateway counts it by its own
+/// clock.
+const ROOT_KEEP_SECONDS: i64 = 90;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SendResult {
@@ -70,8 +73,11 @@ pub fn push_body(m: &PushMessage, now: f64) -> Value {
         "payload": m.payload(),
         "push_type": "alert",
         "priority": m.priority(),
-        "expiration": now as i64 + KEEP_SECONDS,
+        "expiration": now as i64 + if m.root.is_some() { ROOT_KEEP_SECONDS } else { KEEP_SECONDS },
     });
+    if m.root == Some(true) {
+        body["private"] = json!(true);
+    }
     if let Some(c) = &m.collapse_id {
         body["collapse_id"] = json!(c);
     }
@@ -149,7 +155,8 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
 pub struct Gets {
     /// Names and words are kept out of its notifications.
     pub private: bool,
-    /// It may still answer the request that the push names, and that is still open.
+    /// It may still answer the request that the push names, and that is still open. For a root command:
+    /// it may still be told of one (`Relay::takes_root`).
     pub answers: bool,
     /// No other request is open in the same pane. Which of several a button would answer can't be seen.
     pub alone: bool,
@@ -164,7 +171,7 @@ impl Gets {
     /// this phone can't have them.
     fn of(self, m: &PushMessage) -> Option<PushMessage> {
         let mut m = if self.private { m.private() } else { m.clone() };
-        if !self.answers && m.ask.take().is_some_and(|ask| ask.needed) {
+        if !self.answers && (m.root.is_some() || m.ask.take().is_some_and(|ask| ask.needed)) {
             return None;
         }
         if let Some(ask) = m.ask.as_mut().filter(|_| !self.alone) {

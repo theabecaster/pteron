@@ -687,6 +687,11 @@ The app's side:
     less.
 11. `helper_status` carries `keep_awake` and `load`, and `set_keep_awake {on}` turns the first
     (from Beacon 0.12.0; "The computer itself"). The app goes by the fields, never by the version.
+12. `helper_status` carries `root` on a computer that can have the root program, and `root_ask`,
+    `root_answer` and `root_pair` carry messages to it and back (Relay/README.md, step 14). A command
+    that waits is pushed to the paired phone alone (to the old and the new one while a pairing isn't
+    known to be complete), with the category `ROOT_REQUEST`, if it registered
+    with `push_version` 5. That push carries `server` and no pane, and its words are the gateway's.
 
 **What the checks separate.** The helper's per-phone checks (who may pause, resume, test,
 re-register or unregister a phone, and whose phones `other_phones` counts) tell users apart by
@@ -699,7 +704,7 @@ on a Mac from the app's own `rex-duo-notify`, so it shows as Pteron Beacon and n
 permission macOS asks for when the app is first opened; `notify-send` on Linux when installed).
 Seen ids are kept in `seen_devices.json`, so it is once per phone.
 
-Pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `window_id` and
+Other pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `window_id` and
 `block_id`, so a tap can open the pane. A question's push of the category `AGENT_BLOCKED_ACT`
 also carries `record` (the id of the status record that reports the wait, left out when the
 record has none), `fp` (the wait's

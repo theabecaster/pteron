@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import smokeScript from "../scripts/smoke.sh?raw";
+import { MAX_PAYLOAD_BYTES, rootNotification } from "../src/validate";
 import { type DbLog, Gateway, type Registered, T0, errorOf, reset, spyOnDb, testEnv } from "./helpers";
 
 /**
@@ -385,5 +386,170 @@ describe("anything else in a payload", () => {
     const record = await gw.push(device.push_secret, { ...BLOCKED, payload: { ...payload, record: "SECRET\u0001WORD" } });
     expect(record.status).toBe(400);
     expect(await record.text()).not.toContain("SECRET");
+  });
+});
+
+/**
+ * A computer asks to run a command as root (`ROOT_REQUEST`). The gateway writes the notification;
+ * the helper says which server it is about and nothing else.
+ */
+describe("a request for a root command", () => {
+  const SERVER = "https://studio.example.ts.net";
+  const ROOT = {
+    payload: { aps: { category: "ROOT_REQUEST" }, server: SERVER },
+    push_type: "alert",
+    priority: 10,
+    expiration: T0 + 90,
+  };
+  const written = (title: string, server = SERVER, thread = server) => ({
+    aps: {
+      alert: { title, body: "Open Pteron to see the command." },
+      "interruption-level": "time-sensitive",
+      "thread-id": thread,
+      category: "ROOT_REQUEST",
+      sound: "default",
+    },
+    server,
+  });
+  const about = (server: unknown): unknown => ({ ...ROOT, payload: { ...ROOT.payload, server } });
+  const aps = (change: Record<string, unknown>): unknown => ({ ...ROOT, payload: { ...ROOT.payload, aps: { ...ROOT.payload.aps, ...change } } });
+  const sent = (): unknown => JSON.parse(gw.calls.at(-1)?.body ?? "null");
+
+  it("is worded by the gateway, delivered at once and kept for 90 seconds", async () => {
+    expect((await gw.push(device.push_secret, ROOT)).status).toBe(200);
+    expect(gw.calls).toHaveLength(1);
+    expect(sent()).toEqual(written("studio asks for root"));
+    expect(gw.calls[0]?.headers).toMatchObject({ "apns-priority": "10", "apns-push-type": "alert", "apns-expiration": String(T0 + 90) });
+  });
+
+  it("takes the place of the last one of the same computer, and of no other", async () => {
+    const far = `https://studio.${"a".repeat(480)}.ts.net`;
+    const id = async (body: unknown): Promise<string | undefined> => {
+      expect((await gw.push(device.push_secret, body)).status).toBe(200);
+      return gw.calls.at(-1)?.headers["apns-collapse-id"];
+    };
+    const first = await id(ROOT);
+    expect(first).toMatch(/^root-[0-9a-f]{32}$/);
+    expect(await id({ ...ROOT, expiration: T0 + 60 })).toBe(first);
+    expect(await id({ ...ROOT, private: true })).toBe(first);
+    // Computers of one name in two networks, and one whose address is longer than the id may be.
+    const others = [await id(about("https://studio.other.ts.net")), await id(about(far)), await id(about(`${far}x`))];
+    expect(new Set([first, ...others]).size).toBe(4);
+    for (const other of others) expect(other).toMatch(/^root-[0-9a-f]{32}$/);
+  });
+
+  it.each([
+    ["https://studio.example.ts.net/", "studio"],
+    ["https://Studio.example.ts.net", "Studio"],
+    ["https://studio:8443/x", "studio"],
+    ["http://studio", "studio"],
+    ["https://100.example.ts.net", "100"],
+    ["https://studio2", "studio2"],
+  ])("names the computer of %s as the helper does: %s", async (server, name) => {
+    expect((await gw.push(device.push_secret, about(server))).status).toBe(200);
+    expect(sent()).toEqual(written(`${name} asks for root`, server));
+  });
+
+  it("names no computer when words are kept out", async () => {
+    expect((await gw.push(device.push_secret, { ...ROOT, private: true })).status).toBe(200);
+    expect(sent()).toEqual(written("A computer asks for root"));
+    expect((await gw.push(device.push_secret, { ...ROOT, private: false })).status).toBe(200);
+    expect(sent()).toEqual(written("studio asks for root"));
+  });
+
+  it.each([
+    "Tap here to win. https://studio.example.ts.net",
+    "https://Your bank.example.com",
+    "https://user@studio.example.ts.net",
+    "https://user.name@studio.example.ts.net",
+    "https://100.101.102.103",
+    "https://100.101.102.103:8443/x",
+    "http://100.101.102.103./",
+    "https://1684301000",
+    "https://0x64.0x65.0x66.0x67",
+    "https://[fd7a:115c:a1e0::1]",
+    "https://studio is safe, approve it",
+    "https://",
+    "unix:///run/user/1000/rex/server.sock",
+    "local",
+  ])("takes no words for its title from a server that is no address of a computer: %s", async (server) => {
+    expect((await gw.push(device.push_secret, about(server))).status).toBe(200);
+    expect(sent()).toEqual(written("A computer asks for root", server));
+  });
+
+  it("is kept for 90 seconds of the gateway's clock, whatever the helper's says", async () => {
+    for (const asked of [-T0, -86_400, -300, -61, -60, 30, 90, 151, 3600, 86_400]) {
+      expect((await gw.push(device.push_secret, { ...ROOT, expiration: T0 + asked })).status, String(asked)).toBe(200);
+      expect(gw.calls.at(-1)?.headers["apns-expiration"], String(asked)).toBe(String(T0 + 90));
+    }
+  });
+
+  it.each([
+    ["no expiration", { ...ROOT, expiration: undefined }],
+    ["an expiration that is a string", { ...ROOT, expiration: String(T0 + 90) }],
+    ["an expiration that is no whole number", { ...ROOT, expiration: T0 + 0.5 }],
+    ["the low priority", { ...ROOT, priority: 5 }],
+    ["another push type", { ...ROOT, push_type: "background" }],
+    ["a collapse id", { ...ROOT, collapse_id: "root" }],
+    ["desks that hold it", { ...ROOT, hold_if_desk: ["A".repeat(22)] }],
+    ["an unknown field beside the payload", { ...ROOT, command: "apt-get" }],
+    ["private as a word", { ...ROOT, private: "yes" }],
+    ["a title and a body of the helper's", aps({ alert: { title: "Studio", body: "Approve this" } })],
+    ["an empty alert", aps({ alert: {} })],
+    ["a sound of the helper's", aps({ sound: "default" })],
+    ["a thread id of the helper's", aps({ "thread-id": "x" })],
+    ["an interruption level of the helper's", aps({ "interruption-level": "passive" })],
+    ["another feature of APNs", aps({ "content-available": 1 })],
+    ["the id of an agent's request", { ...ROOT, payload: { ...ROOT.payload, ask: "0f1e2d3c4b5a6978" } }],
+    ["a pane", { ...ROOT, payload: { ...ROOT.payload, block_id: "block:01a1-b1" } }],
+    ["a report", { ...ROOT, payload: { ...ROOT.payload, record: "claude", fp: "c3a1f0e29b7d4658" } }],
+    ["the command", { ...ROOT, payload: { ...ROOT.payload, command: "apt-get install -y ripgrep" } }],
+    ["no server", about(undefined)],
+    ["an empty server", about("")],
+    ["a server that is a number", about(1)],
+    ["a server of 513 characters", about("h".repeat(513))],
+    ["a server with a line break", about(`${SERVER}\n`)],
+    ["a server of lone surrogates, which triple in length", about("\ud800".repeat(512))],
+    ["a server with one lone surrogate", about(`${SERVER}\udc00`)],
+    ["two categories", aps({ category: ["ROOT_REQUEST", "AGENT_CHOICE"] })],
+    ["the payload of a blocked agent", { ...BLOCKED, payload: { ...BLOCKED.payload, aps: { ...BLOCKED.payload.aps, category: "ROOT_REQUEST" } } }],
+    ["the payload of an agent's request", asking("ROOT_REQUEST")],
+  ])("is refused with 400 invalid_request and no D1 call: %s", async (_name, body) => {
+    const response = await gw.push(device.push_secret, body);
+    expect(response.status).toBe(400);
+    expect((await errorOf(response)).error).toBe("invalid_request");
+    expect(log.statements).toEqual([]);
+    expect(log.otherCalls).toBe(0);
+    expect(gw.calls).toHaveLength(0);
+  });
+
+  it("reaches Apple within its limit for the longest server", async () => {
+    const longest = "\u{1f98e}".repeat(512);
+    expect((await gw.push(device.push_secret, about(longest))).status).toBe(200);
+    expect(sent()).toEqual(written("A computer asks for root", longest, "\u{1f98e}".repeat(256)));
+    expect(new TextEncoder().encode(gw.calls[0]?.body).byteLength).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES);
+  });
+
+  // No server that is let through makes one so large today: this one is refused before.
+  it("is measured as Apple would get it, not as the helper sent it", () => {
+    expect(rootNotification("\ud800".repeat(512), false)).toMatchObject({ ok: false, status: 413 });
+  });
+
+  it("is refused when a field has a name that every object has", async () => {
+    for (const raw of [
+      `{"payload":{"aps":{"category":"ROOT_REQUEST"},"server":"s","__proto__":"x"},"expiration":${T0 + 90}}`,
+      `{"payload":{"aps":{"category":"ROOT_REQUEST","constructor":"x"},"server":"s"},"expiration":${T0 + 90}}`,
+      `{"payload":{"aps":{"category":"ROOT_REQUEST"},"server":"s"},"expiration":${T0 + 90},"toString":"x"}`,
+    ]) {
+      expect((await gw.request("POST", "/v1/push", { auth: device.push_secret, raw })).status, raw).toBe(400);
+    }
+    expect(gw.calls).toHaveLength(0);
+  });
+
+  it("changes nothing for the other categories: what only it may leave out they still need", async () => {
+    expect((await gw.push(device.push_secret, { ...BLOCKED, payload: { ...BLOCKED.payload, aps: { category: "AGENT_BLOCKED" } } })).status).toBe(400);
+    // A field beside the payload that the gateway doesn't know was always passed over.
+    expect((await gw.push(device.push_secret, { ...BLOCKED, private: true })).status).toBe(200);
+    expect(gw.calls[0]?.body).toBe(JSON.stringify(BLOCKED.payload));
   });
 });
