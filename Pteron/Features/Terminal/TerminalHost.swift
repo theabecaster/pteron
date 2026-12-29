@@ -849,6 +849,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if early.view != nil { return false }
         // Every touch on the pane passes the focus tap first: remember whether it is a pointer.
         if g === tapGR {
+            early.touches.add(touch)
             self.touch = (keyboardUp, term.hasActiveSelection, term.touchStopsScroll(now: CACurrentMediaTime()))
             touchIsPointer = touch.type == .indirectPointer
             // SELECTION UI: a long press may follow; wake the haptics now so its start has no lag.

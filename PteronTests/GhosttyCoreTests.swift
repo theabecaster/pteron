@@ -232,7 +232,7 @@ final class GhosttyCoreTests: XCTestCase {
         feed(source, "\u{1b}[?2026h> prompt")
         let snapshot = try XCTUnwrap(source.encodeSnapshot())
         let core = GhosttyCore()
-        core.restore(snapshot: snapshot, ready: true) { XCTAssertNotNil($0) }
+        core.restore(snapshot: try cutAtReady(snapshot).ready, ready: true) { XCTAssertNotNil($0) }
         core.sync()
         XCTAssertEqual(core.gridSize.cols, 30)
         XCTAssertEqual(core.gridSize.rows, 4)

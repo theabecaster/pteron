@@ -1,6 +1,26 @@
 import Metal
+import RexKit
 import XCTest
 @testable import Pteron
+
+/// A snapshot cut at its READY record by the filter every stream goes through.
+func cutAtReady(_ snapshot: [UInt8]) throws -> (ready: [UInt8], rest: [UInt8]) {
+    var filter = APCFilter(nonce: 7, passesSnapshot: true)
+    var bytes: [UInt8] = [], ready: Int?, complete = false
+    filter.process(Data(snapshot), snapshot: { part in
+        switch part {
+        case .begin: break
+        case .bytes(let b): bytes += b
+        case .ready: ready = bytes.count
+        case .end(let whole): complete = whole
+        }
+        return true
+    }, output: { _ in }, message: { _ in })
+    let n = try XCTUnwrap(ready, "a snapshot has a READY record")
+    XCTAssertTrue(complete)
+    XCTAssertEqual(bytes, snapshot)
+    return (Array(bytes.prefix(n)), Array(bytes.dropFirst(n)))
+}
 
 /// The image of a snapshot's screen (`SnapshotPicture`), made by the real decoder and renderer.
 final class SnapshotPictureTests: XCTestCase {
@@ -34,9 +54,29 @@ final class SnapshotPictureTests: XCTestCase {
         return out
     }
 
+    /// All a pane has when it asks for a picture: the bytes through READY, with none of the history.
+    func testItIsMadeFromTheBytesThroughReadyAlone() throws {
+        try XCTSkipIf(GhosttyMetal.shared == nil)
+        let history = (0..<5000).map { "line \($0) of a long history\r\n" }.joined()
+        let whole = try snapshot(history + "\u{1b}[H\u{1b}[2J$ ", cols: 40, rows: 10)
+        let cut = try cutAtReady(whole)
+        XCTAssertGreaterThan(cut.rest.count, 0)
+        XCTAssertLessThan(cut.ready.count, whole.count)
+        let r = request(cut.ready, width: 1000)
+        let p = try XCTUnwrap(SnapshotPicture.draw(r, SnapshotPicture.Job()))
+        XCTAssertEqual(p.cursorRow, 0)
+        XCTAssertGreaterThan(try pixels(p.image, y: 0..<r.cell.height).count, 1, "the prompt")
+        XCTAssertEqual(try pixels(p.image, y: (2 * r.cell.height)..<(10 * r.cell.height)), [0x102030], "a cleared screen")
+        // The same bytes and the rest restore the whole terminal.
+        let core = GhosttyCore()
+        core.restore(snapshot: cut.ready + cut.rest) { XCTAssertEqual($0, whole.count) }
+        core.sync()
+        XCTAssertEqual(core.rowText(0), "$")
+    }
+
     func testItIsTheScreenInThePanesColorsAtThePanesFont() throws {
         try XCTSkipIf(GhosttyMetal.shared == nil)
-        let r = request(try snapshot("hello\r\n\r\n$ ", cols: 40, rows: 10), width: 1000)
+        let r = request(try cutAtReady(snapshot("hello\r\n\r\n$ ", cols: 40, rows: 10)).ready, width: 1000)
         let p = try XCTUnwrap(SnapshotPicture.draw(r, SnapshotPicture.Job()))
         XCTAssertEqual(p.size.width, CGFloat(40 * r.cell.width) / 2, accuracy: 0.01, "never enlarged to the pane's width")
         XCTAssertEqual(p.size.height, CGFloat(10 * r.cell.height) / 2, accuracy: 0.01)
@@ -48,7 +88,7 @@ final class SnapshotPictureTests: XCTestCase {
 
     func testAWideGridIsDrawnAtTheSizeItIsShownAt() throws {
         try XCTSkipIf(GhosttyMetal.shared == nil)
-        let r = request(try snapshot("wide", cols: 400, rows: 50), width: 400)
+        let r = request(try cutAtReady(snapshot("wide", cols: 400, rows: 50)).ready, width: 400)
         let p = try XCTUnwrap(SnapshotPicture.draw(r, SnapshotPicture.Job()))
         XCTAssertEqual(p.size.width, 400, accuracy: 0.01)
         XCTAssertLessThan(try XCTUnwrap(p.image.cgImage).width, 400 * r.cell.width, "not at its full pixels")

@@ -1253,6 +1253,10 @@ final class StreamFenceTests: XCTestCase {
         let (s, sink, log) = await current(link)
         sink.screenItHeld = true
         log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap])
+        defer {
+            log.release(s.fence.timing.redrawStart)
+            log.release(s.fence.timing.redrawCap)
+        }
         s.setClaimPending(true)
         let socket = await dropAndWaitForResume(link, s)
         s.screenCovered()

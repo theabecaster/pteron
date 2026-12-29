@@ -40,7 +40,9 @@ final class EarlyPictureHostTests: XCTestCase {
         let host: TerminalHost
         let stream: TerminalStream
         let maker: Maker
+        /// Cut at READY.
         let snapshot: [UInt8]
+        let rest: [UInt8]
     }
 
     private static let welcome: [UInt8] = [0x81] + [UInt8](repeating: 0xAB, count: 16) + [0, 0, 0] + [0x60, 0xEA, 0, 0] + [7, 0, 0, 0, 0, 0, 0, 0]
@@ -65,9 +67,10 @@ final class EarlyPictureHostTests: XCTestCase {
         let started = await eventually { stream.gen > 0 && stream.isFenced }
         XCTAssertTrue(started)
         let source = GhosttyCore(cols: 40, rows: 10)
-        source.feed(Array("the screen\r\n$ ".utf8))
+        source.feed(Array(((0..<2000).map { "line \($0)\r\n" }.joined() + "$ ").utf8))
         source.sync()
-        let p = Pane(host: host, stream: stream, maker: maker, snapshot: try XCTUnwrap(source.encodeSnapshot()))
+        let cut = try cutAtReady(try XCTUnwrap(source.encodeSnapshot()))
+        let p = Pane(host: host, stream: stream, maker: maker, snapshot: cut.ready, rest: cut.rest)
         try stream.acceptWelcome(Self.welcome, gen: stream.gen, fresh: true, collectSnapshot: true)
         if old {
             begin(p)
@@ -85,9 +88,15 @@ final class EarlyPictureHostTests: XCTestCase {
         _ = p.host.streamGhosttySnapshot(.ready)
     }
 
+    /// The history, and the snapshot's end.
+    private func end(_ p: Pane) {
+        p.rest.withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
+        XCTAssertTrue(p.host.streamGhosttySnapshot(.end(complete: true)))
+    }
+
     /// The snapshot's end, and the fence down.
     private func finish(_ p: Pane) async {
-        XCTAssertTrue(p.host.streamGhosttySnapshot(.end(complete: true)))
+        end(p)
         let parsed = await eventually { p.host.hasScreen }
         XCTAssertTrue(parsed)
         p.stream.fence.arrived()
@@ -113,7 +122,7 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual(p.maker.asked[0].request.bytes, p.snapshot, "the bytes through READY")
         XCTAssertEqual(p.host.early.view?.frame, p.host.bounds, "opaque over the whole pane")
         XCTAssertTrue(p.host.early.view?.isOpaque == true)
-        XCTAssertTrue(p.host.streamGhosttySnapshot(.end(complete: true)))
+        end(p)
         let parsed = await eventually { p.host.hasScreen }
         XCTAssertTrue(parsed)
         XCTAssertNotNil(p.host.early.view, "it stays while the fence is up")
@@ -243,6 +252,47 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertNil(p.host.early.view)
         p.stream.send(text: "x\r")
         XCTAssertEqual(p.stream.fence.heldCount, 0, "nor after it went, behind the same fence")
+    }
+
+    func testAFingerDownOnThePaneMakesNone() async throws {
+        let p = try await pane(old: true)
+        let finger = UITouch()
+        XCTAssertTrue(p.host.gestureRecognizer(p.host.tapGR, shouldReceive: finger))
+        begin(p)
+        await pause(0.15)
+        XCTAssertEqual(p.maker.asked.count, 0)
+        // Nor one that was on its way as the finger came down.
+        let q = try await pane(old: true)
+        begin(q)
+        let asked = await eventually { q.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        XCTAssertTrue(q.host.gestureRecognizer(q.host.tapGR, shouldReceive: finger))
+        q.maker.answer()
+        XCTAssertNil(q.host.early.view)
+        withExtendedLifetime(finger) {}
+    }
+
+    func testAKeyHeldAcrossItCountsNoMore() async throws {
+        let p = try await covered(old: true)
+        let term = p.host.term
+        XCTAssertTrue(term.hardwareKeyDown(usage: UIKeyboardHIDUsage.keyboardUpArrow.rawValue, flags: [], characters: "",
+                                           charactersIgnoringModifiers: UIKeyCommand.inputUpArrow))
+        XCTAssertFalse(term.inputState.down.isEmpty)
+        p.host.dropPicture()
+        XCTAssertTrue(term.inputState.down.isEmpty, "no release without its press")
+        // The key bar's: a tap whose finger was down as the picture came or went.
+        let cap = KeyCap(key: "enter", kind: .normal)
+        var fired = 0
+        cap.onFire = { fired += 1 }
+        cap.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        let finger = UITouch()
+        _ = cap.beginTracking(finger, with: nil)
+        cap.endTracking(finger, with: nil)
+        XCTAssertEqual(fired, 1)
+        _ = cap.beginTracking(finger, with: nil)
+        cap.letGo()
+        cap.endTracking(finger, with: nil)
+        XCTAssertEqual(fired, 1)
     }
 
     func testNoTouchReachesThePaneUnderIt() async throws {

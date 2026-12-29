@@ -28,6 +28,10 @@ final class EarlyPicture {
     var job: SnapshotPicture.Job?
     /// The picture on show.
     fileprivate(set) var view: EarlyPictureView?
+    /// The pane's touches, as long as UIKit keeps them. One that is down belongs to the screen it
+    /// began on: a picture laid over it would let it open or select what is no longer seen.
+    let touches = NSHashTable<UITouch>.weakObjects()
+    var touchIsDown: Bool { touches.allObjects.contains { $0.phase != .ended && $0.phase != .cancelled } }
     /// "Loading history…", waiting to show.
     var chip: DispatchWorkItem?
 
@@ -113,6 +117,7 @@ extension TerminalHost {
               UIApplication.shared.applicationState != .background else { return false }
         // VoiceOver can't read a picture, and nobody's reading is covered.
         return !voiceOver() && !isScrolledBack && !(term.builtScroller?.userMoving ?? false) && !selecting && !term.hasActiveSelection && !findOpen
+            && !early.touchIsDown
     }
 
     private func makePicture() {
@@ -143,8 +148,7 @@ extension TerminalHost {
         early.view = view
         insertSubview(view, belowSubview: statusLabel)
         layoutPicture()
-        // A key held down since the old screen would go on into the live one.
-        stopKeyRepeats()
+        letGoOfKeys()
         // The keys typed so far were typed at another screen, and none is typed at this one.
         stream.screenCovered()
         // The frame an app that was away kept has no limit: the live screen is drawn from here on.
@@ -166,11 +170,18 @@ extension TerminalHost {
         early.chip?.cancel()
         early.chip = nil
         view.removeFromSuperview()
-        // So would a key held down since the picture.
-        stopKeyRepeats()
+        letGoOfKeys()
         if statusChipText == Self.loadingHistory { hideStatus() }
         if !statusLabel.isHidden { layoutStatus() }
         if stream.isFenced, hasScreen { scheduleFenceStatus() }
+    }
+
+    /// A key held down across the picture's coming or going, on a keyboard or the key bar, would go
+    /// on into another screen than the one it was pressed at.
+    private func letGoOfKeys() {
+        stopKeyRepeats()
+        term.forgetKeysDown()
+        keyBar.letGo()
     }
 
     private static let loadingHistory = "Loading history…"
