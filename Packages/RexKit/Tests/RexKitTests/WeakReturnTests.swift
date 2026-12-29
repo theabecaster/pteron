@@ -46,4 +46,27 @@ final class WeakReturnTests: XCTestCase {
         XCTAssertTrue(rig.sockets(of: rig.panes[1])[0].isOver, "it stayed silent")
         await rig.stop()
     }
+
+    /// On a good link a large reply holds the control pong back for seconds, inside its deadline:
+    /// no pane is asked and none is fenced.
+    func testALargeReplyOnAGoodLinkFencesNoPane() async throws {
+        for kind in [WeakTransport.Kind.sockets, .channels] {
+            let rig = WeakRig(kind, .good)
+            await rig.start(history: 1000)
+            rig.server.replyBytes["block_creator.list"] = 8 * 1024 * 1024
+            let f = await WeakScenarios.facts(of: rig) {
+                Task { _ = try? await rig.control.call("block_creator.list") }
+                for _ in 0..<20 { await Task.yield() }
+                rig.control.checkLiveness()
+                await rig.clock.advance(by: 40)
+            }
+            let pong = try XCTUnwrap(f.firstPong, "\(kind)")
+            XCTAssertGreaterThan(pong, 3, "\(kind): it came behind the reply")
+            XCTAssertLessThan(pong, rig.policy.pongDeadline, "\(kind)")
+            XCTAssertEqual(f.drops, [], "\(kind)")
+            XCTAssertTrue(f.panes[0].fence.isEmpty, "\(kind)")
+            XCTAssertTrue(f.panes[0].pings.isEmpty, "\(kind)")
+            await rig.stop()
+        }
+    }
 }

@@ -383,4 +383,29 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(link.written, ["x"], "the user saw that screen, with no frame over it")
         XCTAssertEqual(sink.screenAsked, 0)
     }
+
+    /// A picture laid over the kept frame, or input that was lost, drops whatever waits, though the
+    /// screen comes back the one the frame showed.
+    func testNoComparisonSavesWhatACoverOrALossDrops() async {
+        for spoil in [nil, { $0.screenCovered() }, { $0.dropHeld() }] as [(@MainActor (CatchUpFence) -> Void)?] {
+            let fence = CatchUpFence()
+            // Only the keys' own expiry takes its time.
+            fence.sleep = { time in if time < .seconds(1) { await Task.yield() } else { try? await Task.sleep(for: time) } }
+            fence.sameScreen = { true }
+            fence.inputWaits = { true }
+            var flushed = 0, stale = 0
+            fence.onFlush = { _ in flushed += 1 }
+            fence.onStale = { stale += 1; return true }
+            fence.raise(exact: true)
+            fence.mustCompare()
+            XCTAssertTrue(fence.hold([0x78]))
+            spoil?(fence)
+            XCTAssertTrue(fence.hold([0x79]))
+            fence.arrived()
+            let down = await eventually { !fence.isUp }
+            XCTAssertTrue(down)
+            XCTAssertEqual(flushed, spoil == nil ? 1 : 0)
+            XCTAssertEqual(stale, spoil == nil ? 0 : 1)
+        }
+    }
 }
