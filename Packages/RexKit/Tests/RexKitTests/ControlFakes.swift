@@ -9,6 +9,8 @@ final class FakeControlClock: ControlClock {
     private(set) var asked: [Double] = []
     private var sleepers: [(id: Int, due: Date, wake: CheckedContinuation<Void, Never>)] = []
     private var timers: [FakeTimer] = []
+    /// What runs once at its time (`after`), in the order it was set.
+    private var once: [(due: Date, body: @MainActor () -> Bool)] = []
     private var nextID = 0
     /// How many turns of the main actor each step waits for what it started. A test that moves
     /// through hours a second at a time lowers it.
@@ -37,7 +39,8 @@ final class FakeControlClock: ControlClock {
     func sleep(seconds: Double) async {
         asked.append(seconds)
         nextID += 1
-        let id = nextID, due = now.addingTimeInterval(seconds)
+        // A wait always moves the time, or code that asks for a rounding error's length asks for ever.
+        let id = nextID, due = now.addingTimeInterval(seconds > 0 ? max(seconds, 0.000_001) : 0)
         await withTaskCancellationHandler {
             await withCheckedContinuation { wake in
                 sleepers.append((id, due, wake))
@@ -54,6 +57,18 @@ final class FakeControlClock: ControlClock {
         return t
     }
 
+    /// Runs `body` once, `seconds` from now. For what a test's network does; no wait of the code
+    /// under test.
+    func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) {
+        afterQuietly(seconds) { body(); return true }
+    }
+
+    /// As `after`, for something that may concern nobody: only when `body` returns true does the code
+    /// under test get its turns before the time goes on.
+    func afterQuietly(_ seconds: Double, _ body: @escaping @MainActor () -> Bool) {
+        once.append((now.addingTimeInterval(seconds), body))
+    }
+
     private func end(_ id: Int) {
         guard let i = sleepers.firstIndex(where: { $0.id == id }) else { return }
         sleepers.remove(at: i).wake.resume()
@@ -68,13 +83,16 @@ final class FakeControlClock: ControlClock {
             timers.removeAll { $0.cancelled }
             let nextSleep = sleepers.map(\.due).min()
             let nextTimer = timers.map(\.due).min()
-            guard let due = [nextSleep, nextTimer].compactMap({ $0 }).min(), due <= target else { break }
+            let nextOnce = once.map(\.due).min()
+            guard let due = [nextSleep, nextTimer, nextOnce].compactMap({ $0 }).min(), due <= target else { break }
             now = max(now, due)
             if let s = sleepers.first(where: { $0.due == due }) {
                 end(s.id)
             } else if let t = timers.first(where: { $0.due == due }) {
                 t.due = due.addingTimeInterval(t.interval)
                 t.body()
+            } else if let i = once.firstIndex(where: { $0.due == due }) {
+                guard once.remove(at: i).body() else { continue }
             }
             await pump(yields)
         }
