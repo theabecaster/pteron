@@ -88,7 +88,7 @@ final class ViewerStreamTests: XCTestCase {
         let (s, _) = makeStream(link: link, sink: StreamSnapshotHandoffTests.Sink(), creator: "com.superlogical.viewer")
         // The text fallback: the size and the screen are read, then the stream opens.
         link.replies["block.method"] = ["columns": 80, "rows": 24, "content": "hi"]
-        s.snapshotRestoreFailed()
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
         s.start()
         // Live is not enough: a key typed before the fence is down, at a pane that shows nothing
         // yet, is dropped, and `send` still returns true.

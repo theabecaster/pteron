@@ -397,7 +397,7 @@ final class StreamReconnectTests: XCTestCase {
             let link = FakeLink(connected: false)
             let sink = Sink()
             let (stream, log) = makeStream(link: link, sink: sink)
-            if !snapshots { stream.snapshotRestoreFailed() }
+            if !snapshots { stream.snapshotRestoreFailed(of: stream.snapshotSerial) }
             stream.start()
             let waiting = await eventually { stream.waitingForControl }
             XCTAssertTrue(waiting)
