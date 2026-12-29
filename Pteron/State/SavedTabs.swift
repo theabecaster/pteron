@@ -80,6 +80,10 @@ final class SavedTabs {
         return f
     }
 
+    /// The text that went for an early picture on a pane with no screen of its own. If its computer goes out
+    /// of reach before that pane has one, the text is all there is to read, so it is back.
+    @ObservationIgnored private var behindPicture: SavedTab?
+
     /// Something of the facts changed, a pane has news of its screen, or a finger was lifted.
     func look() {
         let f = facts
@@ -90,6 +94,17 @@ final class SavedTabs {
             case .go:
                 appWindow.saved = nil
                 asked = nil
+                return look()
+            }
+        }
+        // Another tab was shown: this one may have been live since.
+        if behindPicture?.selection != f.selection { behindPicture = nil }
+        if f.offline, let tab = behindPicture {
+            behindPicture = nil
+            if host(tab)?.hasScreen != true {
+                settle(card: false)
+                appWindow.saved = .init(tab: tab)
+                // Asked as for any saved text: its computer, its pane, its age.
                 return look()
             }
         }
@@ -120,8 +135,9 @@ final class SavedTabs {
     /// the view goes in this turn.
     private func swap(_ saved: WindowModel.SavedView) {
         guard let host = host(saved.tab) else { return }
-        let go: @MainActor () -> Void = { [weak self] in
-            guard let self, let now = self.appWindow.saved, now.id == saved.id, self.step(now.tab, self.facts) == .swap else { return }
+        let go: @MainActor () -> Void = { [weak self, weak host] in
+            guard let self, let host, let now = self.appWindow.saved, now.id == saved.id, self.step(now.tab, self.facts) == .swap else { return }
+            self.behindPicture = host.hasScreen ? nil : now.tab
             self.appWindow.saved = nil
             self.settle(card: false)
         }
@@ -165,6 +181,7 @@ final class SavedTabs {
         if let saved = appWindow.saved { return .saved(saved.tab) }
         guard let sel = appWindow.selection, !SampleComputer.isSample(sel.serverID), let source = source(),
               host(source.tab)?.hasLiveScreen == true else { return .keep }
+        behindPicture = nil
         return .live(source)
     }
 
