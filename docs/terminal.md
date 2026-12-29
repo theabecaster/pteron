@@ -285,7 +285,8 @@ from a program state the user has not seen.
   is told it never left.
 - **Said again when it comes down**: the focus report. A program that asked for focus reports
   (mode 1004) is told where its pane is, ahead of any held keys (`GhosttyTerminalView.sayFocus`):
-  a report made before may never have arrived.
+  a report made before may never have arrived. One still queued goes as the fence comes down, before
+  that: another program may be in front by now.
 - **A program's focus is the front pane's** (`PaneFront`, `ProgramFocus`), not the keyboard's:
   the tab's active pane, on screen, in the app in front, with no agent board, sheet, full-screen
   cover, alert, menu or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
@@ -489,7 +490,8 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
   is told that the last file is whole (`FileSender.isBehind`): only that makes it type. The same is
   asked of an early picture, but not of the catch-up fence: a large upload can raise that itself on a slow
   link. Try Again is a new send, which waits for the pane as the first did, for a folder too: up to 10 s,
-  then, or when the pane parks, it is said not to be sent, with Try Again. A folder
+  then, or when the pane parks, it is said not to be sent, with Try Again. A new send into a parked
+  pane is refused the same way. A folder
   that lands meanwhile, or behind the fence, is said to be sent, with Copy Path: nothing is typed or asked.
 - A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
   grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice

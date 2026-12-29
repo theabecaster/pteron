@@ -98,6 +98,8 @@ final class PaneFiles {
     /// sent to it. The catch-up fence alone doesn't count: a large upload makes a slow link's pong
     /// late, which raises it, and the upload would end for that. A new send waits for it (`whenCurrent`).
     var isBehind: () -> Bool = { false } { didSet { sender.isBehind = isBehind } }
+    /// The pane is parked: it has no fence to wait for, and nobody sees what a send would type.
+    var isParked: () -> Bool = { false }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -596,6 +598,7 @@ final class PaneFiles {
     /// then they are `waiting`'s, one send at a time; if they don't go, `again` is their Try Again.
     private func onceCurrent(_ items: [Outgoing], again: @escaping @MainActor ([Outgoing]) -> Void,
                              send: @escaping @MainActor ([Outgoing]) -> Void) {
+        guard !isParked() else { return sayNotSent(items, again: again) }
         guard let whenCurrent else { return send(items) }
         guard waiting == nil else {
             Outgoing.release(items)

@@ -408,6 +408,9 @@ struct ComposeTests {
         #expect(await eventually { writes.all.count == 1 })
         files.insertSent(["/tmp/a"], done: "Sent a")
         #expect(spy.sent == [b("/tmp/a ")], "typed as ever once the message went")
+        #expect(!files.isParked())
+        host.stream.park()
+        #expect(files.isParked(), "a new send is refused there")
     }
 
     /// What can happen to a pane between the tap and the write.

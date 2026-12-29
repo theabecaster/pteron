@@ -271,6 +271,32 @@ final class PaneFilesTests: XCTestCase {
         files.cancel()
     }
 
+    /// A parked pane has no fence, so its turn would come at once: a new send, or a Try Again, is refused
+    /// there and keeps its copy.
+    func testANewSendIntoAParkedPaneIsRefused() async throws {
+        let (rig, files, wake) = try await waitingPane()
+        defer { rig.stop(); wake(); Notice.shared.dismiss() }
+        var turns = 0
+        files.whenCurrent = { _ in turns += 1 }
+        files.isParked = { true }
+        for folder in [false, true] {
+            let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz")
+            if folder {
+                files.sendTree([Outgoing(url: copy.url, name: "zz", isFolder: true, owned: true, scoped: false)])
+            } else {
+                files.sendAsFiles([copy])
+            }
+            for _ in 0..<2 {
+                XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["zz"]))
+                XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
+                XCTAssertTrue(FileManager.default.fileExists(atPath: copy.url.path))
+                Notice.shared.runAction()
+            }
+            XCTAssertEqual(turns, 0)
+            Notice.shared.dismiss()
+        }
+    }
+
     /// A folder waits as a file does, also after its Try Again: a pane that leaves, or stays behind, says
     /// so, and its copy is there as long as a button holds it.
     func testAFolderThatWaitsForThePaneIsNotLost() async throws {

@@ -138,6 +138,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 self.stream.whenCurrent(body)
             }
             files?.isBehind = { [weak self] in self.map { $0.underSaved || $0.early.view != nil } ?? false }
+            files?.isParked = { [weak self] in self?.stream.isParked ?? true }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
             files?.drafts.slot = { [weak self] in self?.composeSlot }
