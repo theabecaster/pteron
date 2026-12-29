@@ -220,11 +220,21 @@ final class PreviewBarLayoutTests: XCTestCase {
 
 /// A web server on the phone's loopback, for the browser's own tests.
 final class PageServer: @unchecked Sendable {
-    // `@unchecked`: `listener` is set once in `start`; connections live on `queue`.
+    // `@unchecked`: `listener` is set in `start` and `stop`, which a test calls in turn; connections live on `queue`.
     private let queue = DispatchQueue(label: "PageServer")
     private var listener: NWListener?
 
+    /// On a busy Mac the system once had no address to give for a whole minute (`EADDRNOTAVAIL`), and a
+    /// listener that waits doesn't ask again: a new one does.
     func start() async throws -> Int {
+        for _ in 0..<2 {
+            do { return try await listen() } catch { print("PageServer: \(error), once more") }
+            listener?.cancel()
+        }
+        return try await listen()
+    }
+
+    private func listen() async throws -> Int {
         // On the loopback address only. On a simulator the ports are the whole Mac's: a listener on
         // every address can be given a port that another program holds on 127.0.0.1, and that program
         // then answers the browser.
