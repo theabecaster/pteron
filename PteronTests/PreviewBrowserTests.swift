@@ -223,16 +223,6 @@ final class PageServer: @unchecked Sendable {
     // `@unchecked`: `listener` is set once in `start`; connections live on `queue`.
     private let queue = DispatchQueue(label: "PageServer")
     private var listener: NWListener?
-    /// The connection of `/part`, on the server's queue only.
-    private var part: NWConnection?
-
-    /// Ends the answer of `/part` in the middle.
-    func cutPart() {
-        queue.async {
-            self.part?.forceCancel()
-            self.part = nil
-        }
-    }
 
     func start() async throws -> Int {
         // On the loopback address only. On a simulator the ports are the whole Mac's: a listener on
@@ -242,18 +232,11 @@ final class PageServer: @unchecked Sendable {
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let l = try NWListener(using: parameters)
         listener = l
-        l.newConnectionHandler = { [weak self, queue] c in
+        l.newConnectionHandler = { [queue] c in
             c.start(queue: queue)
-            c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
+            c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
                 let head = String(decoding: data ?? Data(), as: UTF8.self)
                 let path = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                if path == "/part" {
-                    // A third of a file, long enough that the browser takes it for one at once.
-                    self?.part = c
-                    let head = ["HTTP/1.1 200 OK", "Content-Length: 600000", "Connection: close", "Content-Type: text/plain",
-                                "Content-Disposition: attachment; filename=\"part.txt\""].joined(separator: "\r\n") + "\r\n\r\n"
-                    return c.send(content: Data((head + String(repeating: "n", count: 200_000)).utf8), completion: .idempotent)
-                }
                 // Content-Length says where the answer ends, and the browser closes. Neither the
                 // connection nor its sending side ends here before that: the browser then loses
                 // the answer now and then, all of it sent ("the network connection was lost").
@@ -709,6 +692,9 @@ final class PreviewBrowserTests: XCTestCase {
         b.close()
     }
 
+    /// The one download here that WebKit makes. The other tests are about what the browser does with a file,
+    /// and hand it over (`arrive`): on a crowded machine WebKit can take most of a minute to begin a
+    /// download, and has taken longer than these tests wait.
     func testAnAttachmentGoesToTheShareSheet() async throws {
         let b = try await open("/file")
         // The file first, then the sheet, which the system takes its own time to get ready: a
@@ -729,6 +715,20 @@ final class PreviewBrowserTests: XCTestCase {
         b.webView?.load(URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)"))))
     }
 
+    /// A download that WebKit began, with some of its bytes in its file.
+    private func begin(_ download: NSObject, in b: PreviewBrowser) throws -> URL {
+        let file = try XCTUnwrap(b.place(for: ObjectIdentifier(download), named: "notes.txt"))
+        try Data("notes".utf8).write(to: file)
+        return file
+    }
+
+    /// One that is done.
+    private func arrive(in b: PreviewBrowser) throws {
+        let download = NSObject()
+        _ = try begin(download, in: b)
+        b.finished(ObjectIdentifier(download))
+    }
+
     private func message() -> UIAlertController {
         UIAlertController(title: nil, message: "Your file is ready.", preferredStyle: .alert)
     }
@@ -740,14 +740,14 @@ final class PreviewBrowserTests: XCTestCase {
         let message = message()
         b.present(message, animated: false)
         await wait("the message") { b.presentedViewController === message }
-        try load("/file", in: b)
+        try arrive(in: b)
         await wait("the file") { b.arrived.count == 1 }
         XCTAssertTrue(b.presentedViewController === message)
         message.dismiss(animated: false)
         await wait("its sheet") { b.presentedViewController is UIActivityViewController }
 
         let sheet = try XCTUnwrap(b.presentedViewController)
-        try load("/file", in: b)
+        try arrive(in: b)
         await wait("the second file") { b.arrived.count == 2 }
         let files = b.arrived
         XCTAssertTrue(b.presentedViewController === sheet)
@@ -764,7 +764,7 @@ final class PreviewBrowserTests: XCTestCase {
     func testAMessageThatTakesTheSheetsPlaceDoesNotLoseTheFile() async throws {
         let b = try await open()
         await wait("the page") { b.shownTitle == "Fixture page" }
-        try load("/file", in: b)
+        try arrive(in: b)
         await wait("the file") { b.arrived.count == 1 }
         let message = message()
         if b.presentedViewController == nil { b.present(message, animated: false) }
@@ -787,7 +787,7 @@ final class PreviewBrowserTests: XCTestCase {
         let message = message()
         b.present(message, animated: false)
         await wait("the message") { b.presentedViewController === message }
-        try load("/file", in: b)
+        try arrive(in: b)
         await wait("the file") { b.arrived.count == 1 }
         askFromThePage(b)
         await wait("the question") { b.questions.count == 1 }
@@ -809,7 +809,7 @@ final class PreviewBrowserTests: XCTestCase {
     func testAPagesQuestionWhileTheShareSheetIsMadeReadyComesUpAfterIt() async throws {
         let b = try await open()
         await wait("the page") { b.shownTitle == "Fixture page" }
-        try load("/file", in: b)
+        try arrive(in: b)
         await wait("the file") { b.arrived.count == 1 }
         askFromThePage(b)
         await wait("the question") { b.questions.count == 1 }
@@ -887,7 +887,7 @@ final class PreviewBrowserTests: XCTestCase {
             asks += 1
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { browser.present(next, animated: true) }
         }
-        try load("/file", in: b)
+        try arrive(in: b)
         await wait("the share sheet") { b.presentedViewController is UIActivityViewController }
         XCTAssertEqual(asks, 1)
         XCTAssertEqual(b.arrived.count, 1)
@@ -923,7 +923,8 @@ final class PreviewBrowserTests: XCTestCase {
     /// whether or not the sheet says that it is done.
     func testClosingTheBrowserUnderAShareSheetLeavesNoFile() async throws {
         for silent in [false, true] {
-            let b = try await open("/file")
+            let b = try await open()
+            try arrive(in: b)
             await wait("the share sheet") { b.presentedViewController is UIActivityViewController }
             let file = try XCTUnwrap(b.arrived.first)
             if silent, let sheet = b.presentedViewController as? UIActivityViewController {
@@ -955,12 +956,17 @@ final class PreviewBrowserTests: XCTestCase {
 
     /// On the browser itself: the app's own notices are under it.
     func testADownloadThatFailsSaysSoOverThePage() async throws {
-        let b = try await open("/part")
-        await wait("the download") { !b.downloads.isEmpty }
-        server.cutPart()
-        await wait("a word about it") { !b.said.isEmpty || !b.arrived.isEmpty }
+        let b = try await open()
+        await wait("the page") { b.shownTitle == "Fixture page" }
+        let download = NSObject()
+        let file = try begin(download, in: b)
+        XCTAssertEqual(Array(b.downloads.values), [file])
+        XCTAssertEqual(b.said, [])
+        b.failed(ObjectIdentifier(download))
         XCTAssertEqual(b.said, [Messages.downloadFailed])
         XCTAssertEqual(b.arrived, [])
+        XCTAssertTrue(b.downloads.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "what came of it goes")
         XCTAssertNil(b.shownError)
         XCTAssertNil(b.presentedViewController)
         b.close()
