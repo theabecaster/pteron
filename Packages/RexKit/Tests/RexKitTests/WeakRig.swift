@@ -55,16 +55,14 @@ final class WeakRig {
     private(set) var connected: [Double] = []
 
     /// `expensive`: the phone says the path is cellular, which has the longer deadlines.
-    init(_ kind: WeakTransport.Kind, _ shape: LinkShape, expensive: Bool = false,
-         policy: ReconnectPolicy = .standard) {
+    init(_ kind: WeakTransport.Kind, _ shape: LinkShape, expensive: Bool = false) {
         clock.yields = 20
         link = WeakLink(clock: clock, shape: shape)
         server = WeakRexServer(clock: clock)
         transport = WeakTransport(kind, link: link, server: server)
         let clock = clock
         control = RexControl(address: "https://desk.example.ts.net", client: ClientInfo(name: "test", version: "0", label: "test"),
-                             clock: clock, transport: transport,
-                             governor: ReconnectGovernor(policy: policy), random: { 0.5 })
+                             clock: clock, transport: transport, random: { 0.5 })
         control.snapshotTurns.sleep = { await clock.sleep(seconds: $0) }
         control.pathChanged(satisfied: true, expensive: expensive, interfaceChanged: false)
         control.onAttempt = { [unowned self] _ in attempts.append(time) }
