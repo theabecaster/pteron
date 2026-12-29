@@ -9,7 +9,12 @@ use std::collections::HashMap;
 /// Where an event came from: one block on one server.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockRef {
+    /// What Beacon calls the server, which can become another one's name (`relay::Server::name`).
     pub server: String,
+    /// Where that server is (`relay::Server::at`), which tells it from every other. Empty in a question
+    /// that was held by a version from before this field.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub at: String,
     pub session_id: String,
     pub block_id: String,
 }
@@ -631,7 +636,7 @@ mod tests {
         T0 + s
     }
     fn block(b: &str) -> BlockRef {
-        BlockRef { server: "https://rex.example.ts.net".into(), session_id: "session:s1".into(), block_id: b.into() }
+        BlockRef { server: "https://rex.example.ts.net".into(), at: String::new(), session_id: "session:s1".into(), block_id: b.into() }
     }
     fn status_on(state: &str, msg: Option<&str>, id: &str, b: &str) -> RelayEvent {
         RelayEvent::Status(

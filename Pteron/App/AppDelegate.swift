@@ -10,22 +10,35 @@ import UserNotifications
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The helper's push categories without actions (docs/notifications.md): a tap opens the
     /// pane. A question from a Beacon that names no wait is one of them.
-    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept]
+    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept, PushAction.pick, PushAction.question]
 
     /// Every category the app registers: the ones above, a finish that names its report, with Reply,
-    /// and a question that names its wait, with Enter and Interrupt in the watch's words. All ask
+    /// a question that names its wait, with Enter and Interrupt in the watch's words, and a request that
+    /// the notification shows whole, with Deny and Allow Once. All of these ask
     /// for the unlocked phone, since they type into a terminal. iOS shows them when the
     /// notification is expanded.
-    static var notificationCategories: Set<UNNotificationCategory> {
+    ///
+    /// Show comes before them and opens the app, as a tap does: a Double Tap at the wrist runs the
+    /// first action that isn't marked as destructive, and that must never send anything. On a
+    /// request, a destructive Show would hand the Double Tap to Deny, and a destructive Deny after it to Allow Once.
+    ///
+    /// `allows`: false leaves Allow Once out, where a request's notification may not be whole
+    /// (`NotificationRoom`). A tap on it is checked again.
+    static func notificationCategories(allows: Bool = true) -> Set<UNNotificationCategory> {
+        let show = UNNotificationAction(identifier: PushAction.show, title: "Show", options: [.foreground])
         let actions = WatchAction.Kind.allCases.map { kind in
             UNNotificationAction(identifier: PushAction.identifier(kind), title: WatchText.title(kind),
                                  options: kind == .interrupt ? [.authenticationRequired, .destructive] : [.authenticationRequired])
         }
         var all = Set(categories.map { UNNotificationCategory(identifier: $0, actions: [], intentIdentifiers: [], options: []) })
-        all.insert(UNNotificationCategory(identifier: PushAction.category, actions: actions, intentIdentifiers: [], options: []))
+        all.insert(UNNotificationCategory(identifier: PushAction.category, actions: [show] + actions, intentIdentifiers: [], options: []))
         let reply = UNTextInputNotificationAction(identifier: PushAction.reply, title: "Reply", options: [.authenticationRequired],
                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Message")
-        all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [reply], intentIdentifiers: [], options: []))
+        all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [show, reply], intentIdentifiers: [], options: []))
+        let choices = ([(PushAction.deny, "Deny")] + (allows ? [(PushAction.allowOnce, "Allow Once")] : [])).map {
+            UNNotificationAction(identifier: $0.0, title: $0.1, options: [.authenticationRequired])
+        }
+        all.insert(UNNotificationCategory(identifier: PushAction.choice, actions: [show] + choices, intentIdentifiers: [], options: []))
         return all
     }
 
@@ -33,6 +46,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var notifications: NotificationDelegate?
     private var pendingRoute: (route: PushRoute, scene: String?)?
     private let actions = NotificationActions()
+    /// Whether the registered category has Allow Once. Nil: none is registered yet.
+    private var offersAllow: Bool?
 
     /// The model `PteronApp.init` made, handed over through this one slot. It exists because
     /// SwiftUI builds the `App` value before this delegate exists, so `init` has no delegate
@@ -71,7 +86,21 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             reply: { [weak model] text, tap, target, progress, mayWrite in
                 guard let model else { return .lost }
                 return await model.replies.send(text, tap: tap, to: target, progress: progress, mayWrite: mayWrite)
-            }))
+            },
+            choose: { [weak model] ask, role, shown, mayLeave in
+                guard let model else { return .unreached }
+                return await model.answerChoice(ask, role, shown: shown, mayLeave: mayLeave)
+            },
+            showsWhole: { NotificationRoom.now().showsWhole }))
+    }
+
+    /// Again when the text size changes: what is registered then holds for the
+    /// notifications that are there too.
+    @objc private func registerCategories() {
+        let allows = NotificationRoom.now().showsWhole
+        guard allows != offersAllow else { return }
+        offersAllow = allows
+        UNUserNotificationCenter.current().setNotificationCategories(Self.notificationCategories(allows: allows))
     }
 
     func application(_ application: UIApplication,
@@ -87,7 +116,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         notifications = n
         let center = UNUserNotificationCenter.current()
         center.delegate = n
-        center.setNotificationCategories(Self.notificationCategories)
+        registerCategories()
+        NotificationCenter.default.addObserver(self, selector: #selector(registerCategories), name: UIContentSizeCategory.didChangeNotification, object: nil)
         takeLaunchModel()
         return true
     }
@@ -206,12 +236,13 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if PushAction.kind(response.actionIdentifier) != nil || response.actionIdentifier == PushAction.reply {
+        if PushAction.kind(response.actionIdentifier) != nil || response.actionIdentifier == PushAction.reply
+            || PushAction.role(response.actionIdentifier) != nil {
             // Handled only once the action has ended: until then iOS keeps the app running.
             onAction(PushActionResponse(response), ResponseHandled(completionHandler))
             return
         }
-        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+        if PushAction.opens(response.actionIdentifier),
            var route = PushRoute(userInfo: response.notification.request.content.userInfo) {
             route.compose = response.notification.request.content.categoryIdentifier == PushAction.replyKept
             onOpen(route, response.targetScene)

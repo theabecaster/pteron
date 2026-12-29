@@ -2483,6 +2483,91 @@ remove_tests() {
   [[ "$(called "^systemctl --user disable --now rex-duo-helper\$")" == 1 ]] || fail "remove with a helper: systemctl was called as $(cat "$H/tools.log")"
   linux_gone "remove with a helper"
 
+  noted() { # noted <path as in JSON> <state>: the helper's note of a hook, as it writes it
+    printf '[{"agent":"claude-code","entry":{"hooks":[{"command":"/x/rex-duo-helper agent-event claude-code 2>/dev/null || true","timeout":3600,"type":"command"}]},"made":"file","path":"%s","state":"%s"}]' "$1" "$2"
+  }
+  # Entries in the agents' settings: the running helper is asked to take them out, before it is
+  # stopped. One that isn't running can't, and a sentence says what stays.
+  linux_home
+  fake_helper 9.8.7 "$bin/rex-duo-helper"
+  noted "$H/.claude/settings.json" there > "$state/hooks.json"
+  mkdir -p "$H/.claude"
+  hook='{"hooks":{"PermissionRequest":[{"hooks":[{"command":"/x/rex-duo-helper agent-event claude-code"}]}]}}'
+  printf '%s' "$hook" > "$H/.claude/settings.json"
+  (
+    for _ in {1..100}; do
+      if [[ -f "$state/hooks_off" ]]; then
+        [[ -f "$unit" ]] && : > "$H.asked"
+        printf '{}' > "$H/.claude/settings.json"
+        noted "$H/.claude/settings.json" away > "$state/hooks.json"
+        break
+      fi
+      sleep 0.1
+    done
+  ) &
+  asked=$!
+  removal "$box/linux.sh"
+  wait "$asked"
+  ends 0 "remove: the agents' hooks"
+  [[ -f "$H.asked" ]] || fail "remove with hooks: the helper was not asked before it was stopped"
+  if grep -q "agent-event" "$H.out"; then fail "remove with hooks: says that something stays: $(cat "$H.out")"; fi
+  linux_gone "remove with hooks"
+  never_run "remove with hooks"
+  linux_home
+  fake_helper 9.8.7 "$bin/rex-duo-helper"
+  noted "$H/.claude/settings.json" there > "$state/hooks.json"
+  mkdir -p "$H/.claude"
+  printf '%s' "$hook" > "$H/.claude/settings.json"
+  removal "$box/linux.sh"
+  ends 15 "remove: the agents' hooks, with no helper that runs"
+  says 'could not be deleted: the rex-duo-helper agent-event hook in ~/.claude/settings.json.' "remove with hooks that stay"
+  [[ "$(ls -A "$state")" == hooks.json && ! -e "$bin/rex-duo-helper" && ! -e "$unit" ]] || fail "remove with hooks that stay: left $(ls -A "$state")"
+  [[ "$(cat "$H/.claude/settings.json")" == "$hook" ]] || fail "remove with hooks that stay: the settings were changed"
+  # The person took it out: the same removal again finds nothing that stays.
+  printf '{}' > "$H/.claude/settings.json"
+  removal "$box/linux.sh"
+  ends 0 "remove: again, once the hook is gone"
+  linux_gone "remove again, once the hook is gone"
+  # The settings were a link when the hook was added, and the link leads elsewhere now. The note names the
+  # file that has it, also with signs that JSON writes in its own way.
+  linux_home
+  fake_helper 9.8.7 "$bin/rex-duo-helper"
+  mkdir -p "$H/.claude" "$H/dot \"files\" \\ [a]"
+  printf '%s' "$hook" > "$H/dot \"files\" \\ [a]/claude.json"
+  printf '{}' > "$H/other.json"
+  ln -s "$H/other.json" "$H/.claude/settings.json"
+  noted "$H/dot \\\"files\\\" \\\\ [a]/claude.json" there > "$state/hooks.json"
+  removal "$box/linux.sh"
+  ends 15 "remove: a hook in a file that a link led to"
+  says 'could not be deleted: the rex-duo-helper agent-event hook in ~/dot "files" \ [a]/claude.json.' "remove with a hook that a link led to"
+  [[ "$(ls -A "$state")" == hooks.json && "$(cat "$H/dot \"files\" \\ [a]/claude.json")" == "$hook" ]] || fail "remove with a hook that a link led to: the note is gone or the settings were changed"
+  rm "$H/dot \"files\" \\ [a]/claude.json"
+  removal "$box/linux.sh"
+  ends 0 "remove: again, once the file with the hook is gone"
+  linux_gone "remove again, once the file with the hook is gone"
+  # A note that doesn't say for certain where the hooks are: it stays, and a sentence names it.
+  whole="$(noted "$H/.claude/settings.json" there)"
+  for bad in '' '[{"agent":"claude-code","state":"there"}]' "${whole%\}]}" "$(noted '/x\u0007' there)" "$(noted "$H/.claude/settings.json" later)" "$(noted settings.json adding)" '{"hooks":"mine"}'; do
+    linux_home
+    fake_helper 9.8.7 "$bin/rex-duo-helper"
+    printf '%s' "$bad" > "$state/hooks.json"
+    removal "$box/linux.sh"
+    ends 15 "remove: a note of the hooks that can't be read: $bad"
+    says 'could not be deleted: the rex-duo-helper agent-event hook noted in ~/.local/state/rex-duo-helper/hooks.json.' "remove with the note $bad"
+    [[ "$(ls -A "$state")" == hooks.json && "$(cat "$state/hooks.json")" == "$bad" && ! -e "$bin/rex-duo-helper" ]] || fail "remove with the note $bad: left $(ls -A "$state")"
+  done
+  # Two agents: each file that has one is named, and one that was taken out is not.
+  linux_home
+  fake_helper 9.8.7 "$bin/rex-duo-helper"
+  mkdir -p "$H/.claude" "$H/.qwen"
+  printf '%s' "$hook" | tee "$H/.claude/settings.json" > "$H/.qwen/settings.json"
+  one="$(noted "$H/.claude/settings.json" there)" two="$(noted "$H/.qwen/settings.json" adding)"
+  printf '%s,%s' "${one%]}" "${two#[}" > "$state/hooks.json"
+  removal "$box/linux.sh"
+  ends 15 "remove: two hooks"
+  says 'the rex-duo-helper agent-event hook in ~/.claude/settings.json, the rex-duo-helper agent-event hook in ~/.qwen/settings.json.' "remove with two hooks"
+  ok "remove: the running helper takes its hooks out of the agents' settings, and the removal fails and names one that stays"
+
   # A state folder that is a link stays, with what it points to.
   linux_home
   fake_helper 9.8.7 "$bin/rex-duo-helper"

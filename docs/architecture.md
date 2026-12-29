@@ -341,7 +341,10 @@ Require Face ID) works too, but it leaves the widgets, the watch and the notific
 - **Covered** only hides: nothing under it changes, so Control Center or iOS's own panel moves
   nothing. **Locked** also takes the keyboard away, with the root's keyboard room held
   (`PadHold`), so no pane is resized, and gives it back afterwards.
-  An agent's last answer ([last-answer.md](last-answer.md)) is let go of and its sheet closed.
+  An agent's last answer ([last-answer.md](last-answer.md)) is let go of and its sheet closed, and so is
+  an agent's request ([agent-choices.md](agent-choices.md)). An answer to one that was tapped before the lock and
+  hasn't left doesn't leave any more, and neither does Enter or Interrupt from an agent's row (`AppLock.locks`). A
+  message sent from Compose does: it goes to its agent once the connection is there.
 - **What goes on under it:** the connections, and the panes, which are current when it goes.
   **What doesn't:** keys, paste, dictation, drops, menu shortcuts and the focus the
   computer moves (`TerminalHost.locked`, `GhosttyTerminalView.takesNothing`), a program's

@@ -120,10 +120,10 @@ struct PushRouteTests {
 
     @Test func matchesTheServerByHost() {
         let r = PushRoute(server: "https://Office-Mac-Rex.tail1234.ts.net", sessionID: "session:s")
-        #expect(r.matches(serverURL: "https://office-mac-rex.tail1234.ts.net/", hostName: nil))
-        #expect(r.matches(serverURL: "office-mac-rex.tail1234.ts.net", hostName: nil))
-        #expect(r.matches(serverURL: "https://typo", hostName: "office-mac-rex.tail1234.ts.net."))
-        #expect(!r.matches(serverURL: "https://devbox.tail1234.ts.net", hostName: "devbox.tail1234.ts.net"))
+        #expect(r.matches(id: "x", serverURL: "https://office-mac-rex.tail1234.ts.net/", hostName: nil))
+        #expect(r.matches(id: "x", serverURL: "office-mac-rex.tail1234.ts.net", hostName: nil))
+        #expect(r.matches(id: "x", serverURL: "https://typo", hostName: "office-mac-rex.tail1234.ts.net."))
+        #expect(!r.matches(id: "x", serverURL: "https://devbox.tail1234.ts.net", hostName: "devbox.tail1234.ts.net"))
     }
 }
 

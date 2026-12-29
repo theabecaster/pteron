@@ -358,6 +358,39 @@ try {
 } finally {
     if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
 }
+
+# A removal that leaves a hook in an agent's settings fails and names the file, and the note of it
+# stays. Once the hook is gone the same removal goes through.
+$box = Join-Path ([System.IO.Path]::GetTempPath()) ('pteron-install-test-' + [guid]::NewGuid().ToString('n'))
+function Remove-BeaconLogon { $true }
+try {
+    $places = @{ Programs = Join-Path $box 'programs'; State = Join-Path $box 'state' }
+    [void](New-Item -ItemType Directory -Path $places.Programs, $places.State)
+    $settings = Join-Path $box 'settings.json'
+    [System.IO.File]::WriteAllText($settings, '{"hooks":{"PermissionRequest":[{"hooks":[{"command":"x","args":["agent-event","claude-code"]}]}]}}')
+    $note = ConvertTo-Json -Compress @(@{ agent = 'claude-code'; path = "\\?\$settings"; state = 'there' })
+    [System.IO.File]::WriteAllText((Join-Path $places.State 'hooks.json'), $note)
+    [System.IO.File]::WriteAllText((Join-Path $places.State 'devices.json'), '[]')
+    $run.Mode = 'remove'
+    $lock = Enter-BeaconUpdateLock $places
+    $refused = try { Remove-BeaconFiles $places $lock; $null } catch { $_.Exception } finally { Exit-BeaconUpdateLock $lock }
+    Check 'a removal that leaves a hook fails and names its file' ($null -ne $refused -and $refused.Data['BeaconCode'] -eq 'WRITE' -and $refused.Message.Contains("the agent-event hook in $settings"))
+    Check 'and keeps the note of it alone' ((@(Get-ChildItem -LiteralPath $places.State -Force | ForEach-Object { $_.Name }) -join '|') -ceq 'hooks.json')
+    [System.IO.File]::WriteAllText($settings, '{}')
+    $noteFile = Join-Path $places.State 'hooks.json'
+    foreach ($bad in '', '[{"agent":', '[{"agent":"claude-code","state":"there"}]', $note.Replace('there', 'later')) {
+        [System.IO.File]::WriteAllText($noteFile, $bad)
+        $lock = Enter-BeaconUpdateLock $places
+        $refused = try { Remove-BeaconFiles $places $lock; $null } catch { $_.Exception } finally { Exit-BeaconUpdateLock $lock }
+        Check "a note of the hooks that can't be read stays and is named: $bad" ($null -ne $refused -and $refused.Message.Contains($noteFile) -and [System.IO.File]::ReadAllText($noteFile) -ceq $bad)
+    }
+    [System.IO.File]::WriteAllText($noteFile, $note)
+    $lock = Enter-BeaconUpdateLock $places
+    try { $code = CodeOf { Remove-BeaconFiles $places $lock } } finally { Exit-BeaconUpdateLock $lock }
+    Check 'once the hook is gone the removal goes through' ($code -eq 'none' -and -not (Test-Path -LiteralPath $places.State))
+} finally {
+    if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
+}
 $nonceLines = @($text -split "`n" | Where-Object { $_ -like '*--setup-nonce*' -and $_.TrimStart() -notlike '#*' })
 Check 'only Start-BeaconInstalled gives Beacon --setup-nonce-console' ($nonceLines.Count -eq 1 -and ${function:Start-BeaconInstalled}.ToString().Contains($nonceLines[0].Trim()))
 

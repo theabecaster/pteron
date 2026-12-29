@@ -44,6 +44,9 @@ answers it. So the app also asks a Beacon it doesn't sign up with what it says o
 proved its pinned key (`PushReconciler.provenRelay`). With the master switch off, or notifications off in iOS,
 the computers' rows are away, and **Agent Access** lists the ones to take it back from.
 
+A Beacon that can also have an agent's request answered from the phone asks for both at once: the question is
+then "Answer Agents From This iPhone?" ([agent-choices.md](agent-choices.md), The permission).
+
 The two sides are tested against one file, `Relay/fixtures/agents.json`: requests the app's code made, which
 Beacon's tests check and answer, and Beacon's statuses, answers and refusals, which the app's tests read.
 

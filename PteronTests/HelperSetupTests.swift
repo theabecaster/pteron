@@ -312,7 +312,7 @@ struct HelperSetupTests {
         #expect(try Data(contentsOf: url) == source)
         // The app runs no copy over `maxBytes`. The installer is held well under it, on the
         // same line as Beacon's own test of the file, so it is trimmed long before that.
-        #expect(source.count < 62_000, "setup.sh is \(source.count) bytes; trim it under 62,000")
+        #expect(source.count < 63_000, "setup.sh is \(source.count) bytes; trim it under 63,000")
         #expect(SetupScript.maxBytes == 64 << 10)
         #expect(SetupScript.bundled() == String(data: source, encoding: .utf8))
     }

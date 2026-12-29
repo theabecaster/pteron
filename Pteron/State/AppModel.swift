@@ -536,6 +536,8 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var lockCover = LockCover(model: self)
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
+    /// Gives the person's answers to the agents that asked, from the sheet and a notification's buttons.
+    @ObservationIgnored let choiceAnswers = ChoiceAnswers()
     /// Sends a reply from a finished agent's notification.
     @ObservationIgnored private(set) lazy var replies = ReplySender(compose: compose, actions: actions, holding: { [weak self] server, block in
         self?.server(server)?.session(holding: block)
@@ -1325,7 +1327,7 @@ final class AppModel {
         tidy.servers = { [weak self] in
             (self?.servers ?? []).map { s in
                 let known = s.agentsCurrent && s.control.state == .connected
-                return NotificationTidy.Server(url: s.config.url, hostName: s.hostName,
+                return NotificationTidy.Server(id: s.id.uuidString, url: s.config.url, hostName: s.hostName,
                                                waiting: known ? Set(s.agentKeys.filter { $0.state == "blocked" }.map(\.blockID)) : nil,
                                                drafts: self?.compose.unopened(server: s.id),
                                                panes: known ? Set(s.views.values.flatMap(\.windows).flatMap(\.allBlocks).map(\.id)) : nil)
@@ -1355,9 +1357,11 @@ final class AppModel {
     /// Enter or Interrupt from an agent's row, for the report its swipe showed (`AgentRowGuard`). Only
     /// over the computer's live connection. Says why when nothing was typed.
     func act(_ kind: WatchAction.Kind, on key: AgentKey, showing report: AgentReport, server: ServerConnection) async {
-        let block = key.blockID, serial = server.connectionSerial
+        let block = key.blockID, serial = server.connectionSerial, locks = lock.locks
         let channel = LiveActionChannel(server) { [weak self, unowned server] in
-            AgentRowGuard.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
+            // A lock ends what hasn't left, as it does an answer (`ChoiceAnswers.locks`).
+            guard self?.lock.locks == locks else { return .unsent }
+            return AgentRowGuard.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
                               onScreen: self?.isOnScreen(block, server) ?? false)
         }
         let target = report.target(server: server.id, session: key.sessionID, block: block)
@@ -1414,7 +1418,7 @@ final class AppModel {
 
     /// Set from the background until the app is active again, so a return from Control Center or
     /// the app switcher's peek isn't taken for a wake.
-    @ObservationIgnored private var inBackground = false
+    @ObservationIgnored private(set) var inBackground = false
     /// How long iOS stops the app while it is in the background (`ReturnRead`).
     @ObservationIgnored private let suspension = SuspensionWatch()
 
@@ -1474,14 +1478,28 @@ final class AppModel {
     func open(_ route: PushRoute, scene: String? = nil, timeout: Double = 30) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }),
-               window(holding: route.blockID, tab: route.windowID, on: s, asked: windowList.window(scene: scene))
-                .openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
-                return true
+            if let s = source(of: route) {
+                let w = window(holding: route.blockID, tab: route.windowID, on: s, asked: windowList.window(scene: scene))
+                if w.openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
+                    if let ask = route.ask, let block = route.blockID, let tab = w.openRequest {
+                        lock.whenOpen(.request) { [weak w] in w?.choices.open(s, ask: ask, session: tab.selection.sessionID, block: block, over: tab) }
+                    }
+                    return true
+                }
             }
             guard Date() < end else { return false }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
+    }
+
+    /// The computer a push came from. A Beacon from before 0.13.0 calls a server without Tailscale by the
+    /// path of its socket, which names no computer: then it is the one computer added with SSH that has the
+    /// push's session loaded, if there is just one. Only for a tap, which types nothing.
+    func source(of route: PushRoute) -> ServerConnection? {
+        if let s = servers.first(where: { route.matches(id: $0.id.uuidString, serverURL: $0.config.url, hostName: $0.hostName) }) { return s }
+        guard !PushRoute.isName(route.server), PushRoute.host(route.server) == nil else { return nil }
+        let holding = servers.filter { $0.config.ssh != nil && $0.views[route.sessionID] != nil }
+        return holding.count == 1 ? holding[0] : nil
     }
 
     // MARK: Links (controls)

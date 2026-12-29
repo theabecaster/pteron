@@ -239,13 +239,17 @@ final class GlanceActions {
         guard working ? ActionGuard.allowsWhileWorking(action, current: current) : ActionGuard.allows(action, current: current),
               let text = Self.text(action.kind, Self.top(statuses)?.status.app, channel.kind(block: target.block), working: working)
         else { return .changed }
-        guard mayWrite() else { return .unreachable }
-        // Asked again: the setting may have been turned on while the pane was read.
-        if case .message = sender, refuses() { return .changed }
+        // Asked again: the setting may have been turned on while the pane was read, or while the text waits.
+        var may = mayWrite
+        if case .message = sender {
+            if refuses() { return .changed }
+            may = { [refuses] in !refuses() && mayWrite() }
+        }
+        guard may() else { return .unreachable }
         // From here on nothing is tried twice.
         let leave = parts.leaveLimit
         let delivery = await within(parts.answerLimit) {
-            await channel.write(text, session: target.session, block: target.block, within: leave, mayWrite: mayWrite)
+            await channel.write(text, session: target.session, block: target.block, within: leave, mayWrite: may)
         }
         switch delivery {
         case .delivered: return .sent

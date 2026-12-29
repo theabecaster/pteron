@@ -1233,6 +1233,9 @@ struct WindowScreen: View {
                 LastAnswerMenuItem(server: server, sessionID: sessionID, block: block) {
                     appWindow.answers.open(server, session: sessionID, block: block, host: host(block))
                 }
+                ChoiceMenuItem(server: server, sessionID: sessionID, block: block) {
+                    appWindow.choices.open(server, session: sessionID, block: block, host: host(block))
+                }
                 NextAgentMenuItem()
             }
             Section {

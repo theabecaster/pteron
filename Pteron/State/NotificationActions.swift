@@ -28,6 +28,67 @@ enum PushAction {
     /// A notice that is its own and only copy.
     static let notice = "NOTICE"
 
+    /// An agent's request that its notification shows whole: Deny and Allow Once.
+    static let choice = "AGENT_CHOICE"
+    /// Any other open request: a tap opens its sheet.
+    static let pick = "AGENT_PICK"
+    /// The question of one of Rex's own actions: a tap opens its pane.
+    static let question = "QUESTION"
+    static let deny = "DENY"
+    static let allowOnce = "ALLOW_ONCE"
+
+    /// The first button of every category that has any. It does what a tap on the notification does.
+    static let show = "SHOW"
+    /// Whether this opens what the notification is about, and sends nothing.
+    static func opens(_ identifier: String) -> Bool { identifier == show || identifier == UNNotificationDefaultActionIdentifier }
+
+    /// What a button of `choice` decides. Never anything that lasts.
+    static func role(_ identifier: String) -> AgentChoice.Decision.Role? {
+        switch identifier {
+        case deny: .deny
+        case allowOnce: .allow
+        default: nil
+        }
+    }
+
+    /// The very request a notification is about, and the one computer it came from. It is never looked for
+    /// by its pane, which is only asked whether it still waits.
+    static func ask(_ info: [String: String], servers: [Server]) -> Ask? {
+        guard let id = info["ask"], AgentChoice.isID(id), let address = info["server"], let from = server(address, among: servers) else { return nil }
+        return Ask(id: id, computer: from.id, session: info["session_id"] ?? "", block: info["block_id"] ?? "")
+    }
+
+    struct Ask: Equatable, Sendable {
+        var id: String
+        var computer: String
+        var session: String
+        var block: String
+    }
+
+    /// The one server with this address. Nil when it fits none, or more than one.
+    private static func server(_ address: String, among servers: [Server]) -> Server? {
+        let route = PushRoute(server: address, sessionID: "")
+        let from = servers.filter { route.matches(id: $0.id, serverURL: $0.url, hostName: $0.hostName) }
+        return from.count == 1 ? from[0] : nil
+    }
+
+    /// What becomes of the notification after Deny or Allow Once, and whether a tap on it opens the request's
+    /// sheet, which shows Beacon's own text: unless an answer may have arrived, or only the pane can take one.
+    static func outcome(_ end: ChoiceEnd) -> (Outcome, isOpen: Bool) {
+        switch end {
+        case .sent: (.remove, false)
+        // From here on a tap opens the pane.
+        case .answered: (.replace(ChoiceCopy.answered), false)
+        case .ended: (.replace(ChoiceCopy.ended), false)
+        case .waits: (.replace(ChoiceCopy.onlyInPane), false)
+        case .unsure: (.replace(ChoiceCopy.unsure), false)
+        // And here the sheet.
+        case .unreached: (.replace(NotificationCopy.choiceUnreached), true)
+        case .onlyInPane: (.replace(NotificationCopy.choiceNotSent), true)
+        case .notAllowed: (.replace(NotificationCopy.actionLocked), true)
+        }
+    }
+
     static func identifier(_ kind: WatchAction.Kind) -> String {
         switch kind {
         case .enter: "ENTER"
@@ -61,10 +122,8 @@ enum PushAction {
               let fp = text("fp") else { return nil }
         let record = text("record") ?? "", at = text("at")
         guard WatchAction.Target.isNamed(record: record, at: at) else { return nil }
-        let route = PushRoute(server: address, sessionID: session)
-        let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
-        guard from.count == 1 else { return nil }
-        return WatchAction.Target(server: from[0].id, session: session, block: block, record: record, fp: fp, at: at)
+        guard let from = server(address, among: servers) else { return nil }
+        return WatchAction.Target(server: from.id, session: session, block: block, record: record, fp: fp, at: at)
     }
 
     /// Names one tap on one delivered notification, so a tap that reaches the app twice types
@@ -127,14 +186,17 @@ struct PushActionResponse: Equatable, Sendable {
     var delivered: Date
     var title: String
     var subtitle: String
+    /// What the notification showed. Read only to compare it with Beacon's own text (`ChoiceNotice`).
+    var body: String
     var thread: String
     /// `PushAction.fields` of the payload.
     var info: [String: String]
     /// What was typed or dictated, for Reply.
     var text: String?
 
-    init(action: String, request: String, delivered: Date, title: String = "", subtitle: String = "", thread: String = "",
+    init(action: String, request: String, delivered: Date, title: String = "", subtitle: String = "", body: String = "", thread: String = "",
          info: [String: String], text: String? = nil) {
+        self.body = body
         self.text = text
         self.action = action
         self.request = request
@@ -148,7 +210,7 @@ struct PushActionResponse: Equatable, Sendable {
     init(_ response: UNNotificationResponse) {
         let request = response.notification.request
         self.init(action: response.actionIdentifier, request: request.identifier, delivered: response.notification.date,
-                  title: request.content.title, subtitle: request.content.subtitle, thread: request.content.threadIdentifier,
+                  title: request.content.title, subtitle: request.content.subtitle, body: request.content.body, thread: request.content.threadIdentifier,
                   info: PushAction.fields(request.content.userInfo), text: (response as? UNTextInputNotificationResponse)?.userText)
     }
 }
@@ -239,6 +301,12 @@ final class NotificationActions {
         /// Sends a reply (`ReplySender.send`): its text, the tap it came from, and the result it answers.
         var reply: @MainActor (_ text: String, _ tap: String, WatchAction.Target, ReplySender.Progress,
                                @escaping @MainActor () -> Bool) async -> ReplySender.Outcome
+        /// Answers an agent's request (`AppModel.answerChoice`): which one, what to decide, and the
+        /// notification's own body.
+        var choose: @MainActor (PushAction.Ask, AgentChoice.Decision.Role, _ shown: String,
+                                _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd = { _, _, _, _ in .unreached }
+        /// Whether this iPhone shows a request's notification whole now (`NotificationRoom.showsWhole`).
+        var showsWhole: @MainActor () -> Bool = { false }
     }
 
     /// One action's end: what became of the notification is decided once, and iOS is told once.
@@ -294,6 +362,8 @@ final class NotificationActions {
         /// When the word about a reply shows by itself, should iOS end the app before it is known:
         /// after all the time the system gives.
         var replyWord: TimeInterval = 60
+        /// The longest Deny or Allow Once may take, inside the system's time for the background.
+        var choiceLimit: TimeInterval = 25
     }
 
     private let center: Center
@@ -307,6 +377,8 @@ final class NotificationActions {
     private var waiting: [CheckedContinuation<Model?, Never>] = []
     /// The replies taken since the launch, by their notification's identifier.
     private var replies: Set<String> = []
+    /// The same for Deny and Allow Once, by tap.
+    private var choices: Set<String> = []
 
     init(center: Center = .live, parts: Parts = Parts(), hidesText: @escaping @MainActor () -> Bool = { Prefs.shared.requireFaceID },
          background: @escaping @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void = { expired in
@@ -335,6 +407,7 @@ final class NotificationActions {
     /// moment the system's time for the background runs out, whichever is first.
     func handle(_ response: PushActionResponse, handled: @escaping @MainActor () -> Void = {}) async {
         if response.action == PushAction.reply { return await reply(response, handled: handled) }
+        if let role = PushAction.role(response.action) { return await choose(role, response, handled: handled) }
         guard let kind = PushAction.kind(response.action) else { return handled() }
         func replacement(_ words: String) -> Replacement { word(words, on: response, as: response.request) }
         let job = Job(handled)
@@ -369,7 +442,7 @@ final class NotificationActions {
         guard !hidesText() else {
             return Replacement(identifier: identifier, title: Brand.appName, subtitle: "", body: NotificationCopy.actionLocked,
                                thread: response.thread,
-                               info: response.info.filter { ["server", "session_id", "window_id", "block_id"].contains($0.key) }, category: category)
+                               info: response.info.filter { ["server", "session_id", "window_id", "block_id", "ask", "opens"].contains($0.key) }, category: category)
         }
         return Replacement(identifier: identifier, title: response.title, subtitle: response.subtitle,
                            body: words, thread: response.thread, info: response.info, category: category)
@@ -382,6 +455,63 @@ final class NotificationActions {
             await replace(replacement)
             return true
         }
+    }
+
+    /// Deny or Allow Once, from the tap to what the notification becomes, with the limits of the other
+    /// actions. An answer that may have left is told as such, also when the time runs out. Allow Once is refused
+    /// when the notification may not have been whole, before anything is asked and again as the last thing
+    /// before the answer leaves.
+    private func choose(_ role: AgentChoice.Decision.Role, _ response: PushActionResponse, handled: @escaping @MainActor () -> Void) async {
+        let job = Job(handled)
+        let expiry = Expiry()
+        var left = false, over = false, cut = false
+        func told(_ end: ChoiceEnd?) -> Replacement? {
+            let (outcome, isOpen) = PushAction.outcome(cut ? .onlyInPane : end ?? (left ? .unsure : .unreached))
+            guard case .replace(let words) = outcome else { return nil }
+            var word = word(words, on: response, as: response.request)
+            if !isOpen { word.info["ask"] = nil }
+            return word
+        }
+        let end = background { [center] in
+            if job.settle(), let word = told(nil) { center.post(word) }
+            job.tell()
+            expiry.expire()
+        }
+        defer {
+            end()
+            job.tell()
+        }
+        // The same tap again: the first one decides.
+        guard choices.insert(PushAction.actionID(request: response.request, delivered: response.delivered, action: response.action)).inserted else {
+            _ = job.settle()
+            return
+        }
+        let answer = await run(until: expiry) { [weak self] () -> ChoiceEnd? in
+            guard let self else { return nil }
+            return await self.within(self.parts.choiceLimit) {
+                guard let model = await self.attached(), let ask = PushAction.ask(response.info, servers: model.servers()) else { return nil }
+                if role != .deny {
+                    let fits = NotificationRoom.holds(title: response.title, subtitle: response.subtitle, body: response.body)
+                    guard fits, model.showsWhole() else {
+                        cut = true
+                        return nil
+                    }
+                }
+                return await model.choose(ask, role, response.body) { [hidesText = self.hidesText] in
+                    // Turned on since the notification came, Require Face ID holds for it too.
+                    guard !expiry.expired, !over, !hidesText() else { return false }
+                    guard role == .deny || model.showsWhole() else {
+                        cut = true
+                        return false
+                    }
+                    left = true
+                    return true
+                }
+            }
+        }
+        over = true
+        guard job.settle() else { return }
+        if let word = told(answer) { await put(word) } else { center.remove([response.request]) }
     }
 
     /// Reply, from its text to what the person is told: nothing when it was sent, else one quiet

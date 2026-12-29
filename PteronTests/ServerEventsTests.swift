@@ -57,14 +57,14 @@ final class ServerEventsTests: XCTestCase {
             }
         }
 
-        init(revision: Int?, serverRevision: Int? = nil, creators: FakeRexServer.Reply? = nil) async throws {
+        init(revision: Int?, serverRevision: Int? = nil, creators: FakeRexServer.Reply? = nil, lock: AppLock? = nil) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: serverRevision ?? revision)
             let address = try await fake.start()
             let name = "ServerEventsTests-\(UUID().uuidString)"
             let d = UserDefaults(suiteName: name)!
             d.removePersistentDomain(forName: name)
             let prefs = Prefs(defaults: d)
-            model = AppModel(prefs: prefs, connect: false)
+            model = AppModel(prefs: prefs, connect: false, lock: lock)
             // A schedule with no jitter. The app's first retry falls anywhere from 0 to 1 s: near
             // 0 the connection is back before a test that dropped it sees it down. Here the
             // first retry comes after exactly 1 s.
