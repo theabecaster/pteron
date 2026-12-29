@@ -479,7 +479,7 @@ import Testing
         for (name, value) in arguments { launch.set(value, forKey: name) }
         let prefs = Prefs(defaults: try #require(UserDefaults(suiteName: "share-\(UUID().uuidString)")))
         let files = LaunchFiles(defaults: launch, testHost: false, drafts: root.appendingPathComponent("Drafts"),
-                                results: root.appendingPathComponent("results.json"))
+                                results: root.appendingPathComponent("results.json"), lastTab: root.appendingPathComponent("LastTab"))
         #expect(AppModel(prefs: prefs, connect: true, files: files).share.isOn == arguments.isEmpty)
     }
 

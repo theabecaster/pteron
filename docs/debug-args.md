@@ -26,7 +26,8 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   the session's first). Safe: it connects to nothing real. It counts as a test launch (no
   first-run guide, no remembered tab is opened or saved) and starts no push, but it is not one
   for the widgets: the snapshot is written, so widget and watch screenshots can use it. The saved
-  drafts, recent messages, what was shared to the app and the results seen are neither read nor written.
+  drafts, recent messages, what was shared to the app, the results seen and the tab last on screen are
+  neither read nor written.
 - `-openLinks YES`: when a program asks to open a link ([terminal.md](terminal.md), Links a program
   opens), Open is tapped a second after it may be. The log says `LINK_OPEN <host> <opened>`. Use
   it with `-autoOpen zz-…` and a `rex open` of your own in that session.

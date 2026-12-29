@@ -762,7 +762,10 @@ struct EmptyState: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let down = downServer {
+        if appWindow.saved != nil {
+            // The launch's saved tab lies over this place.
+            Color.clear
+        } else if let down = downServer {
             OfflineScreen(server: down, sidebarVisible: $sidebarVisible)
         } else {
             message

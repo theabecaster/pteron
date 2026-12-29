@@ -45,7 +45,8 @@ final class SavedTabs {
 
     /// `live`, `closed`: the active pane's own terminal. `reading`: a finger is on the text.
     nonisolated static func step(_ tab: SavedTab, _ f: Facts, live: Bool, closed: Bool, reading: Bool) -> Step {
-        guard f.kept, !f.gone, f.selection == tab.selection else { return .go }
+        // No tab yet: a launch waits for its computer.
+        guard f.kept, !f.gone, f.selection == nil || f.selection == tab.selection else { return .go }
         if f.loaded, f.active != tab.active || closed { return .go }
         return f.loaded && !f.offline && live && !reading ? .swap : .stay
     }
@@ -113,6 +114,45 @@ final class SavedTabs {
             self.appWindow.saved = nil
             self.settle(card: false)
         }
+    }
+
+    // MARK: At a launch
+
+    /// The tab this launch opens, as it was when the app was left; nil once it is decided whether to show it.
+    @ObservationIgnored private var offered: SavedTab?
+    @ObservationIgnored private var splashOpen = false
+
+    func offer(_ tab: SavedTab) {
+        offered = tab
+        showOffered()
+    }
+
+    /// The launch's splash starts to open. Not before: a launch that is ready under it makes no second
+    /// terminal.
+    func splashOpens() {
+        splashOpen = true
+        showOffered()
+    }
+
+    /// Once: the tab is the one the launch opens, no other has been shown, and its pane has no screen.
+    private func showOffered() {
+        guard splashOpen, let tab = offered else { return }
+        offered = nil
+        guard !appWindow.later, appWindow.saved == nil, app.launchTab(for: appWindow).last == tab.selection,
+              appWindow.selection == nil || appWindow.selection == tab.selection, host(tab)?.hasScreen != true else { return }
+        settle(card: false)
+        appWindow.saved = .init(tab: tab)
+        // Its computer may have been read without it, or be another by now.
+        look()
+    }
+
+    /// What the app keeps of the window's tab as it goes to the background. A tab whose saved text shows
+    /// has nothing newer, nor has one without a live screen.
+    func leaving() -> LastTabStore.Tab {
+        if let saved = appWindow.saved { return .saved(saved.tab) }
+        guard let sel = appWindow.selection, !SampleComputer.isSample(sel.serverID), let source = source(),
+              host(source.tab)?.hasLiveScreen == true else { return .keep }
+        return .live(source)
     }
 
     // MARK: While the computer is out of reach

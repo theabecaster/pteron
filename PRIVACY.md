@@ -60,6 +60,13 @@ sent directly from a notification is not added to the recent messages. One that 
 send from the app is treated like any other message there. The app also keeps a random-looking number for each of
 the last 64 replies, with the time and which result it answered, so that none is sent twice.
 
+From version 1.0.2, when you leave the app it saves the tab on screen, up to 500 lines of each of its
+panes, and the names of your sessions and tabs, so that you can read them before your computer answers.
+They can hold anything your terminal showed. They stay on your device, can't be read while it is locked,
+are left out of backups and never reach us. They are replaced when you leave the app, deleted for a
+computer when you remove it or change its address, and deleted after 7 days, the next time you open the
+app.
+
 What you share to Pteron from another app is saved on your device, left out of backups, until the app
 can put it in the message for the agent you picked. From then on it is part of that message, as above.
 One that can't be added waits. It is deleted when you delete it, when the app opens and the agent's

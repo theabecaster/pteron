@@ -94,7 +94,9 @@ final class SavedTabTests: XCTestCase {
         f = .init(selection: sel, kept: false)
         XCTAssertEqual(step(), .go, "the computer was removed, or has another address")
         f = .init(selection: nil)
-        XCTAssertEqual(step(), .go)
+        XCTAssertEqual(step(), .stay, "a launch that waits for the computer")
+        f.gone = true
+        XCTAssertEqual(step(), .go, "closed, and no other tab to show")
     }
 
     // MARK: While offline

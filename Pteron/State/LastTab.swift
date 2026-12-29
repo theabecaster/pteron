@@ -89,3 +89,215 @@ enum LastSeen {
         return "Last seen \(hours / 24) \(hours / 24 == 1 ? "day" : "days") ago"
     }
 }
+
+// MARK: - On disk
+
+/// The names of a computer's sessions and tabs, in order, as they were when it last synced.
+struct SavedTitles: Codable, Equatable, Sendable {
+    struct Session: Codable, Equatable, Sendable {
+        var id: String
+        var title: String
+        var tabs: [String]
+    }
+
+    var server: UUID
+    var address: String
+    var date: Date
+    var sessions: [Session]
+}
+
+/// Keeps the tab last on screen and the names of the sessions in one file, for the next launch to show
+/// until the computer answers. An actor: it reads the terminals and the file off the main thread, one
+/// thing at a time. Nothing of it is ever logged.
+///
+/// Each call carries the computers the app has then, and only the newest call's count: a save under way
+/// can't bring back one that was removed, or that has another address.
+actor LastTabStore {
+    /// A part of the file goes when its own date is this old (`Prefs`, Fixed choices).
+    static let life: TimeInterval = 7 * 24 * 3600
+
+    struct Record: Codable, Equatable, Sendable {
+        static let current = 1
+
+        var version = Self.current
+        var tab: SavedTab?
+        var titles: [SavedTitles] = []
+    }
+
+    /// The computers of the app and their addresses, as the `serial`th call knows them.
+    struct Computers: Sendable {
+        var serial: Int
+        var addresses: [UUID: String]
+    }
+
+    enum Tab: Sendable {
+        /// Nothing newer to save: what the file has stays.
+        case keep
+        case saved(SavedTab)
+        case live(SavedTabSource)
+    }
+
+    static var standardFolder: URL { URL.applicationSupportDirectory.appendingPathComponent("LastTab", isDirectory: true) }
+
+    private let folder: URL
+    private var file: URL { folder.appendingPathComponent("tab.json") }
+    /// What the file holds; nil until it was read. The file can't be read while the phone is locked, but
+    /// it can be written: a save needs this to keep the parts it has nothing newer for.
+    private var record: Record?
+    private var computers: Computers?
+    /// The file doesn't hold `record`: the last write failed.
+    private var stale = false
+
+    init(folder: URL) { self.folder = folder }
+
+    /// Nil when the file is there and can't be read now (a locked phone): nothing is deleted or written
+    /// then, and the next call tries again.
+    func load(_ computers: Computers, now: Date = Date()) -> Record? {
+        take(computers)
+        guard let was = record ?? read() else { return nil }
+        put(was, over: was, now: now)
+        return record
+    }
+
+    /// The app goes to the background. `titles`: of the computers that have synced; the others keep the
+    /// ones they had, with their date.
+    func save(_ tab: Tab, titles: [SavedTitles], _ computers: Computers, now: Date = Date()) {
+        guard take(computers), let was = record ?? read() else { return }
+        var new = was
+        switch tab {
+        case .keep: break
+        case .saved(let tab): new.tab = tab
+        case .live(let source): if let tab = source.read() { new.tab = tab }
+        }
+        let fresh = Set(titles.map(\.server))
+        new.titles = new.titles.filter { !fresh.contains($0.server) } + titles
+        put(new, over: was, now: now)
+    }
+
+    /// A computer was removed, or its address changed: nothing of it stays.
+    func keep(_ computers: Computers, now: Date = Date()) {
+        guard take(computers) else { return }
+        guard let was = record ?? read() else {
+            // What it holds can't be known, so all of it goes.
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        put(was, over: was, now: now)
+    }
+
+    /// False for a call that a newer one overtook.
+    @discardableResult
+    private func take(_ new: Computers) -> Bool {
+        if let computers, new.serial < computers.serial { return false }
+        computers = new
+        return true
+    }
+
+    private func put(_ new: Record, over was: Record, now: Date) {
+        var kept = new
+        if let tab = kept.tab, !stays(tab.selection.serverID, tab.address, tab.date, now) { kept.tab = nil }
+        kept.titles.removeAll { !stays($0.server, $0.address, $0.date, now) }
+        record = kept
+        guard kept != was || stale else { return }
+        do {
+            try write(kept)
+            stale = false
+        } catch {
+            stale = true
+            // An older file is better than none, unless it holds what must not stay.
+            if kept != new { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    private func stays(_ server: UUID, _ address: String, _ date: Date, _ now: Date) -> Bool {
+        computers?.addresses[server] == address && now.timeIntervalSince(date) <= Self.life
+    }
+
+    private func read() -> Record? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch CocoaError.fileReadNoSuchFile {
+            return Record()
+        } catch {
+            return nil
+        }
+        struct Version: Decodable { var version: Int }
+        let decoder = JSONDecoder()
+        if (try? decoder.decode(Version.self, from: data))?.version == Record.current, let record = try? decoder.decode(Record.self, from: data) {
+            return record
+        }
+        // Another version's, or damaged.
+        try? FileManager.default.removeItem(at: file)
+        return Record()
+    }
+
+    private func write(_ record: Record) throws {
+        guard record.tab != nil || !record.titles.isEmpty else {
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            return
+        }
+        try DraftStore.make(folder)
+        // A save can come just after the phone was locked.
+        try JSONEncoder().encode(record).write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+    }
+}
+
+/// What the app does with that file: read at a launch, once its scene shows; written as it goes to the
+/// background; rewritten when a computer goes.
+@MainActor
+final class LastTabFile {
+    /// Nil in a test launch, which neither reads nor changes it.
+    private let store: LastTabStore?
+    private var serial = 0
+    private var reading = false, wasRead = false
+
+    init(store: LastTabStore?) { self.store = store }
+
+    /// Reads the file, once, off the main thread, and offers its tab to the launch's window. Nothing
+    /// waits for it.
+    func load(for window: WindowModel, _ servers: [ServerConnection]) {
+        guard let store, !reading, !wasRead else { return }
+        reading = true
+        let computers = known(servers)
+        Task {
+            let record = await store.load(computers)
+            reading = false
+            guard let record else { return }
+            wasRead = true
+            if let tab = record.tab { window.savedTabs.offer(tab) }
+        }
+    }
+
+    /// Saves the tab of the window in front and the names of the sessions. Here only what is needed is
+    /// collected; the store reads the terminals and writes.
+    func save(_ window: WindowModel, _ servers: [ServerConnection]) {
+        guard let store else { return }
+        let task = BackgroundTask(name: "last_tab") {}
+        let tab = window.savedTabs.leaving(), computers = known(servers), now = Date()
+        let fresh = servers.filter { $0.synced && !$0.isSample }.map { SavedTitles($0, date: now) }
+        Task {
+            await store.save(tab, titles: fresh, computers)
+            task.end()
+        }
+    }
+
+    func keep(_ servers: [ServerConnection]) {
+        guard let store else { return }
+        let computers = known(servers)
+        Task { await store.keep(computers) }
+    }
+
+    private func known(_ servers: [ServerConnection]) -> LastTabStore.Computers {
+        serial += 1
+        return .init(serial: serial, addresses: Dictionary(uniqueKeysWithValues: servers.filter { !$0.isSample }.map { ($0.id, $0.config.url) }))
+    }
+}
+
+extension SavedTitles {
+    @MainActor init(_ server: ServerConnection, date: Date) {
+        self.init(server: server.id, address: server.config.url, date: date, sessions: server.orderedSessions.map { e in
+            Session(id: e.id, title: e.label, tabs: server.views[e.id]?.windows.map { WindowTitle.of($0, server: server) } ?? [])
+        })
+    }
+}
