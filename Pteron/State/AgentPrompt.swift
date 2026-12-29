@@ -127,8 +127,19 @@ struct AgentPrompt: Equatable, Sendable {
         return HalfTyped(text: String(text), keys: String(repeating: "\u{15}", count: 2 * (screen.row - first + 1)))
     }
 
+    /// How the first row begins that `mainField` looks at: the rule above Claude Code's field, Codex's
+    /// field itself.
+    static func topMark(of agent: AgentKind) -> UInt32? {
+        switch agent {
+        case .claude: 0x2500  // ─
+        case .codex: 0x203A  // ›
+        default: nil
+        }
+    }
+
     /// The agent's main field with the cursor at the end of its text, for predicted echo. Nil for any
-    /// field that isn't surely the main one, as in `halfTyped`.
+    /// field that isn't surely the main one, as in `halfTyped`. Read under the terminal's lock while the
+    /// person types, so nothing here or below it uses a regular expression: each costs some 100 µs.
     static func mainField(_ screen: ScreenRows, of agent: AgentKind) -> EchoField? {
         let prompt = AgentPrompt(screen, of: agent), isEmpty = prompt?.isEmpty ?? false
         guard screen.rows.indices.contains(screen.row), isEmpty || isBlank(screen.after),
@@ -157,10 +168,19 @@ struct AgentPrompt: Equatable, Sendable {
         let below = screen.rows[(field.last + 2)...].map { $0.trimmingCharacters(in: .whitespaces) }
         guard screen.rows[field.first - 1].trimmingCharacters(in: .whitespaces).allSatisfy({ $0 == "─" })
                 || below.contains(where: { $0.hasPrefix("⏺ main") }),
-              below.contains(where: { $0.prefixMatch(of: /(-- INSERT -- )?(⏵⏵|⏸) [a-z ]+ on( |$)/) != nil }),
+              below.contains(where: namesMode),
               !below.contains(where: { $0.hasPrefix("◯ main") || $0.contains("esc to stop") || $0.contains("· enter to ") })
         else { return nil }
         return field.first
+    }
+
+    /// "⏵⏵ auto mode on" and what may follow it, behind vim's "-- INSERT -- " or not.
+    private static func namesMode(_ row: String) -> Bool {
+        var words = row.split(separator: " ")[...]
+        if words.starts(with: ["--", "INSERT", "--"]) { words = words.dropFirst(3) }
+        guard let mark = words.popFirst(), mark == "⏵⏵" || mark == "⏸" else { return false }
+        let name = words.prefix { $0 != "on" }
+        return !name.isEmpty && name.endIndex < words.endIndex && name.allSatisfy { $0.allSatisfy { ("a"..."z").contains($0) } }
     }
 
     /// The first row of Codex's main field. Below it stand an empty row, the status line and, as the
@@ -175,13 +195,30 @@ struct AgentPrompt: Equatable, Sendable {
               // a column of its own, the line between the two stands in every row, so none is blank.
               !rows[first].hasSuffix("↑"), row + 3 < rows.count, isBlank(rows[row + 1]) else { return nil }
         let status = rows[(row + 2)..<(rows.count - 1)].map { $0.trimmingCharacters(in: .whitespaces) }
-        var hints = rows[rows.count - 1].trimmingCharacters(in: .whitespaces)
-        if anyTime { hints.trimPrefix(/(← for agents|tab to queue message)?( · )?(\? for shortcuts|esc to interrupt)?/) }
+        var hints = rows[rows.count - 1].trimmingCharacters(in: .whitespaces)[...]
+        if anyTime {
+            for known in [["← for agents", "tab to queue message"], [" · "], ["? for shortcuts", "esc to interrupt"]] {
+                if let hint = known.first(where: hints.hasPrefix) { hints = hints.dropFirst(hint.count) }
+            }
+        }
         guard status.allSatisfy({ !$0.isEmpty && !$0.contains("enter ") && !$0.contains("esc ") }),
-              hints.wholeMatch(of: /(\S+ for side)?\s*(⚠ \d+( warnings?)?( · \S+( to view)?)?)?/) != nil else { return nil }
+              isQuiet(hints) else { return nil }
         let line = status.joined(separator: " "), name = line.components(separatedBy: " · ").last ?? ""
         guard !line.hasSuffix("…"), !name.hasPrefix("Agent"), !name.hasPrefix("`"), !name.hasSuffix("]") || name == "Main [default]" else { return nil }
         return first
+    }
+
+    /// Codex's hints say no more than the key for a side conversation and a count of warnings, each or both:
+    /// "ctrl+s for side", "⚠ 2 warnings · /status to view".
+    private static func isQuiet(_ hints: Substring) -> Bool {
+        var words = hints.split(separator: " ", omittingEmptySubsequences: false)[...]
+        if words.first?.isEmpty == false, words.dropFirst().starts(with: ["for", "side"]) { words = words.dropFirst(3) }
+        words = words.drop(while: \.isEmpty)
+        guard let sign = words.popFirst() else { return true }
+        guard sign == "⚠", let count = words.popFirst(), !count.isEmpty, count.allSatisfy(\.isWholeNumber) else { return false }
+        if words.first == "warning" || words.first == "warnings" { words.removeFirst() }
+        if words.isEmpty { return true }
+        return words.popFirst() == "·" && words.popFirst()?.isEmpty == false && (words.isEmpty || words.elementsEqual(["to", "view"]))
     }
 
     /// Without the spaces and line ends a field adds or drops when it wraps.

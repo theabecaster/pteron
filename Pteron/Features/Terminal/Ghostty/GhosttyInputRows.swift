@@ -20,8 +20,9 @@ enum GhosttyInputRows {
         return read(t)
     }
 
-    /// The active area of `t`. The caller has it to itself.
-    static func read(_ t: GhosttyTerminal) -> ScreenRows? {
+    /// The active area of `t`. The caller has it to itself. With `mark`, the rows above the nearest one at
+    /// the cursor or over it that begins with that character are left empty; nil when there is none.
+    static func read(_ t: GhosttyTerminal, downFrom mark: UInt32? = nil) -> ScreenRows? {
         var c: UInt16 = 0, r: UInt16 = 0
         ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &c)
         ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_ROWS, &r)
@@ -31,14 +32,26 @@ enum GhosttyInputRows {
         // Behind a row's last cell the cursor stands on that cell.
         ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP, &wrap)
         let width = wrap ? x + 1 : x
+        var top: UInt16 = 0
+        if let mark {
+            guard let found = (0...y).last(where: { scalar(t, 0, $0) == mark }) else { return nil }
+            top = found
+        }
         // Row by row, so that a blank one is never left out.
-        var lines: [String] = []
-        for row in 0..<r {
+        var lines = [String](repeating: "", count: Int(top))
+        for row in top..<r {
             guard let line = text(t, row: row, from: 0, to: c) else { return nil }
             lines.append(line)
         }
         guard let before = text(t, row: y, from: 0, to: width), let after = text(t, row: y, from: width, to: c) else { return nil }
         return ScreenRows(rows: lines, row: Int(y), before: before, after: after, hint: isFaint(t, row: y, from: width + 1, to: c))
+    }
+
+    private static func scalar(_ t: GhosttyTerminal, _ x: UInt16, _ y: UInt16) -> UInt32? {
+        var raw: GhosttyCell = 0, scalar: UInt32 = 0
+        guard var cell = ref(t, x, y), ghostty_grid_ref_cell(&cell, &raw) == GHOSTTY_SUCCESS else { return nil }
+        ghostty_cell_get(raw, GHOSTTY_CELL_DATA_CODEPOINT, &scalar)
+        return scalar
     }
 
     /// Every cell of a row with a character in it, from `start` up to `end`, is drawn faint, and there is one.

@@ -41,7 +41,7 @@ import Synchronization
 /// `feedSliceUs` (the overlay's check after a slice of output while a predictor exists). In an
 /// agent's field `feedFinishedUs` is the look at a screen the program finished, at a slice's end or
 /// inside the write (`feedSliceUs` then has only the slices that end in an open update), and
-/// `feedFieldUs` finding the field, once per line.
+/// `feedFieldUs` finding the field: as a line starts, at its proof and at its Return.
 ///
 /// `-echoScript <file>` (`EchoScriptPlayer`, the benchmark's `predict` scenario) turns the probe
 /// on as well; there the script types, not `EchoDriver`.

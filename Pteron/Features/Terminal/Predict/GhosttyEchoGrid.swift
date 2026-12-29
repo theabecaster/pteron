@@ -98,7 +98,8 @@ struct GhosttyEchoGrid: EchoGrid {
     func field(_ agent: AgentKind) -> EchoField? {
         let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
         defer { EchoProbe.active?.cost(.feedField, since: began) }  // PERF
-        return GhosttyInputRows.read(t).flatMap { AgentPrompt.mainField($0, of: agent) }
+        guard let mark = AgentPrompt.topMark(of: agent) else { return nil }
+        return GhosttyInputRows.read(t, downFrom: mark).flatMap { AgentPrompt.mainField($0, of: agent) }
     }
 
     func cell(_ x: Int, _ y: Int) -> EchoCell {

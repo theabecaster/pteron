@@ -1,3 +1,4 @@
+import GhosttyVt
 import RexKit
 import Synchronization
 import XCTest
@@ -502,6 +503,24 @@ final class EchoScriptTests: XCTestCase {
         core.sync()
         XCTAssertEqual(core.publishedEcho?.cells.filter(\.hasGlyph).map(\.scalar), [0x62], "\(agent)")
         return core
+    }
+
+    /// What is above the field is not read, and nothing is where no row can be its top.
+    func testTheFieldIsReadFromItsTopDown() throws {
+        for (agent, screen, above) in [(.claude, AgentScreens.claude("a"), 0), (.codex, AgentScreens.codex("a", above: "x\r\ny"), 2)] as [(AgentKind, String, Int)] {
+            let core = GhosttyCore(cols: 40, rows: 6)
+            core.feed(Array(screen.utf8))
+            core.sync()
+            let mark = try XCTUnwrap(AgentPrompt.topMark(of: agent))
+            let (whole, part, none) = try XCTUnwrap(core.withTerminal { (t: GhosttyTerminal) in
+                (GhosttyInputRows.read(t), GhosttyInputRows.read(t, downFrom: mark), GhosttyInputRows.read(t, downFrom: 0x7A))
+            })
+            let all = try XCTUnwrap(whole), field = try XCTUnwrap(part)
+            XCTAssertEqual(field.rows, Array(repeating: "", count: above) + all.rows[above...])
+            XCTAssertNotNil(AgentPrompt.mainField(field, of: agent))
+            XCTAssertEqual(AgentPrompt.mainField(field, of: agent), AgentPrompt.mainField(all, of: agent))
+            XCTAssertNil(none)
+        }
     }
 
     /// A deadline that passes while an update is open runs once: nothing can be judged before it ends.
