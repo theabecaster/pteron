@@ -355,7 +355,7 @@ final class PaneFilesTests: XCTestCase {
         @MainActor final class Same { var times = Int.max }
         let same = Same()
         var current = false
-        files.moment = { (current, {
+        files.moment = { (current, { @MainActor in
             same.times -= 1
             return same.times < 0 ? Messages.paneChanged : nil
         }) }
