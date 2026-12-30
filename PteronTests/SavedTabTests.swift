@@ -101,6 +101,20 @@ final class SavedTabTests: XCTestCase {
 
     // MARK: While offline
 
+    /// Offline a moment ago, then closed in the app switcher: the text was live until then.
+    func testATabWhoseStreamJustDroppedIsSavedWithTheDateOfTheDrop() async throws {
+        let r = try await rig(), host = try XCTUnwrap(r.host("bw1"))
+        host.streamFence(true, screen: true)
+        let date = try XCTUnwrap(host.lastCurrent)
+        XCTAssertFalse(host.hasLiveScreen)
+        XCTAssertNil(r.window.saved)
+        guard case .live(let source) = r.tabs.leaving() else { return XCTFail("nothing is saved") }
+        let tab = try XCTUnwrap(source.read())
+        XCTAssertEqual(tab.selection, r.sel("w1"))
+        XCTAssertEqual(tab.date, date)
+        XCTAssertTrue(tab.panes.first?.text.contains("text of bw1") == true)
+    }
+
     func testATabWhoseComputerGoesShowsItsTextAndIsLocked() async throws {
         let r = try await rig(screens: ["bw1", "bw2"])
         let host = try XCTUnwrap(r.host("bw1"))

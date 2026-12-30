@@ -438,7 +438,7 @@ is not a cold start.
   is current the moment one is back: no RESUME, no round trip. They count toward the 4 and the
   96 MB.
   - Foreground only. The background, Low Power Mode and a thermal state of serious or worse park
-    every warm pane at once; on an expensive network (`NWPath.isExpensive`) one stays warm, not
+    every warm pane at once; on an expensive network (`NetworkSnapshot.expensive`) one stays warm, not
     two.
   - A warm pane writing over 64 KB/s on average over 2 s parks (`WarmRate`, checked as bytes
     arrive, no timer): a build log is not followed unseen.

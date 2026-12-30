@@ -860,6 +860,8 @@ badge, no prompt, nothing made or sent until the tap.
 
 Everything here but the first-read rule applies only on an expensive path (cellular or a
 hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
+Under a VPN such as Tailscale `NWPath.isExpensive` says no on cellular, so the phone's interfaces
+are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired interface leads out.
 
 - **A cellular launch starts one computer first** (`StartStagger`, `AppModel.startInTurns`): the
   one of the tab the launch opens (the tab viewed last), at once. The others start when it has
@@ -951,8 +953,10 @@ disk, until the computer answers.
   pane was last current (`TerminalHost.lastCurrent`).
 - **The file** is `Application Support/LastTab/tab.json`: the tab, and the names of each computer's
   sessions and tabs, for the sidebar ([sidebar.md](sidebar.md), Collapse and expand). `LastTabFile` calls and `LastTabStore`, an actor, reads the terminals and the file.
-  - Read when the first scene shows, or at a return if the phone was locked then. Written when
-    the app goes to the background, by the window in front. A tab without a live screen, or whose saved
+  - Read when the first scene shows, or at a return if the phone was locked then. Written by the window
+    in front when the app leaves the front, and again when it goes to the background: closed in the app
+    switcher, it ends before a save that begins there is done. A tab whose stream has dropped is written
+    with the date it was last current. One whose pane has no screen of its own or has closed, or whose saved
     text shows, writes nothing newer; a computer that isn't in sync keeps its names. Both keep their date.
   - A part goes 7 days after its own date, looked at as the app opens and at every return: in the file,
     in the names the sidebar holds, and on the screen, where the offline screen takes the text's place,

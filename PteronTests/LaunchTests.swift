@@ -28,6 +28,9 @@ import Testing
         #expect(ScenePhases.steps(for: .inactive) == [.sceneVisible])
         #expect(ScenePhases.steps(for: .active) == [.sceneVisible, .foreground])
         #expect(ScenePhases.steps(for: .background) == [.background])
+        // Out of the front, not on the way to it: the app may be closed from there.
+        #expect(ScenePhases.steps(for: .inactive, from: .active) == [.sceneVisible, .leftFront])
+        #expect(ScenePhases.steps(for: .inactive, from: .background) == [.sceneVisible])
     }
 
     /// The scene's first phase, with no change event before or after it, is enough.

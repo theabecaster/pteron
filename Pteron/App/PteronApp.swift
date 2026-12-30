@@ -61,7 +61,7 @@ struct PteronApp: App {
         .onChange(of: phase, initial: true) { old, p in
             guard !Self.isTestHost else { return }
             ConnectionDiagnostics.phaseChanged(p, log: model.connectionLog)
-            for step in ScenePhases.steps(for: p, initial: old == p) {
+            for step in ScenePhases.steps(for: p, from: old, initial: old == p) {
                 switch step {
                 case .sceneVisible:
                     model.sceneVisible()
@@ -70,6 +70,8 @@ struct PteronApp: App {
                 case .background:
                     model.enteredBackground()
                     model.push.enteredBackground()
+                case .leftFront:
+                    model.leftFront()
                 }
             }
         }

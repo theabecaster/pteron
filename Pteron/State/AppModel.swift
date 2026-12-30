@@ -1439,6 +1439,12 @@ final class AppModel {
     /// How long iOS stops the app while it is in the background (`ReturnRead`).
     @ObservationIgnored private let suspension = SuspensionWatch()
 
+    /// The app is no longer in front, and may be closed in the app switcher without another word: the
+    /// tab on screen is saved now, and again in the background with what came until then.
+    func leftFront() {
+        lastTab.save(front, servers)
+    }
+
     /// The app went to the background: a connection that drops from now on is waking up when the
     /// app returns, not a problem (`ForegroundWake`).
     func enteredBackground() {

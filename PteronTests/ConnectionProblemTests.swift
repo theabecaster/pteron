@@ -328,6 +328,20 @@ struct ConnectionProblemTests {
         #expect(ServerConnection.phaseGrace == 5)
     }
 
+    // MARK: The network
+
+    @Test func cellularIsTheOnlyWayOutWhenNothingElseLeadsOut() {
+        func cellular(_ addresses: (String, Bool)...) -> Bool {
+            CellularOnly.holds(addresses.map { .init(interface: $0.0, linkLocal: $0.1) })
+        }
+        #expect(cellular(("lo0", false), ("pdp_ip0", false), ("utun4", false)), "under a VPN")
+        #expect(cellular(("pdp_ip0", false), ("en0", true), ("en2", true)), "Wi-Fi off, on a computer's USB port")
+        #expect(!cellular(("pdp_ip0", false), ("en0", false), ("utun4", false)), "Wi-Fi is on too")
+        #expect(!cellular(("en0", false), ("utun4", false)))
+        #expect(!cellular(("pdp_ip0", true), ("utun4", false)), "cellular has no address that leads out")
+        #expect(!cellular())
+    }
+
     // MARK: Actions
 
     @Test func secondaryActions() {

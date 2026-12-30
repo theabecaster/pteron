@@ -175,7 +175,7 @@ enum FileStaging {
             monitor.pathUpdateHandler = { path in
                 guard once.first() else { return }
                 monitor.cancel()
-                c.resume(returning: path.isExpensive)
+                c.resume(returning: path.isExpensive || path.status == .satisfied && CellularOnly.now())
             }
             monitor.start(queue: DispatchQueue(label: "dev.abrahamgonzalez.rexduo.cost"))
         }

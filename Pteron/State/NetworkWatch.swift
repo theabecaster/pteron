@@ -42,14 +42,17 @@ final class NetworkWatch {
             // On the monitor's queue: the interface scan stays off the main thread.
             let tunnel = PrivateNetwork.tunnelAddresses()
             let tailnet = !tunnel.isEmpty
-            let kind: PathFacts.Interface = path.usesInterfaceType(.wifi) ? .wifi
+            // Under a VPN the system doesn't call a cellular path expensive, nor say its kind for sure.
+            let cellular = path.status == .satisfied && CellularOnly.now()
+            let expensive = path.isExpensive || cellular
+            let kind: PathFacts.Interface = cellular ? .cellular : path.usesInterfaceType(.wifi) ? .wifi
                 : path.usesInterfaceType(.cellular) ? .cellular
                 : path.usesInterfaceType(.wiredEthernet) ? .wired : .other
             let snap = NetworkSnapshot(reachable: path.status == .satisfied, onPrivateNetwork: tailnet,
                                        route: path.availableInterfaces.map(\.name).joined(separator: ","),
-                                       expensive: path.isExpensive, interface: kind, tunnel: tunnel)
+                                       expensive: expensive, interface: kind, tunnel: tunnel)
             // Four yes-or-no facts and no interface name; the log leaves out a repeat.
-            log?.record(.network(.init(satisfied: path.status == .satisfied, expensive: path.isExpensive,
+            log?.record(.network(.init(satisfied: path.status == .satisfied, expensive: expensive,
                                        constrained: path.isConstrained, tailnet: tailnet)))
             Task { @MainActor in self?.apply(snap) }
         }
@@ -83,6 +86,49 @@ final class NetworkWatch {
         #else
         return nil
         #endif
+    }
+}
+
+/// Whether cellular is the phone's only way out, read from its interfaces. `NWPath.isExpensive` says no
+/// for that same path while a VPN such as Tailscale is on: the path is the tunnel's then.
+enum CellularOnly {
+    /// An address of an interface that is up.
+    struct Address: Equatable {
+        var interface: String
+        /// It leads no further than the cable or the room (169.254/16, fe80::/10): a phone on a computer's
+        /// USB port has one on an `en` interface with Wi-Fi off.
+        var linkLocal: Bool
+    }
+
+    /// Cellular (`pdp_ip`) has an address, and no Wi-Fi or wired interface (`en`) has one that leads out.
+    nonisolated static func holds(_ addresses: [Address]) -> Bool {
+        let out = addresses.filter { !$0.linkLocal }
+        return out.contains { $0.interface.hasPrefix("pdp_ip") } && !out.contains { $0.interface.hasPrefix("en") }
+    }
+
+    nonisolated static func now() -> Bool {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return false }
+        defer { freeifaddrs(head) }
+        var found: [Address] = []
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let flags = Int32(p.pointee.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_RUNNING != 0, let sa = p.pointee.ifa_addr else { continue }
+            let name = String(cString: p.pointee.ifa_name)
+            switch Int32(sa.pointee.sa_family) {
+            case AF_INET:
+                let a = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+                found.append(.init(interface: name, linkLocal: a >> 16 == 0xA9FE))
+            case AF_INET6:
+                let b = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { s in
+                    withUnsafeBytes(of: s.pointee.sin6_addr) { ($0[0], $0[1]) }
+                }
+                found.append(.init(interface: name, linkLocal: b.0 == 0xFE && b.1 & 0xC0 == 0x80))
+            default:
+                break
+            }
+        }
+        return holds(found)
     }
 }
 
