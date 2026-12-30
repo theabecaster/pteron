@@ -146,14 +146,25 @@ enum KeyboardFocusPolicy {
 @MainActor
 final class LostKeyboard {
     private var at: CFTimeInterval = -1
-    private var turns = 0
+    private var thisTurn = false
+    private var losses = 0
 
     func lost() {
         at = CACurrentMediaTime()
-        turns += 1
-        DispatchQueue.main.async { [weak self] in self?.turns -= 1 }
+        thisTurn = true
+        losses += 1
+        let loss = losses
+        DispatchQueue.main.async { [weak self] in
+            if let self, self.losses == loss { self.thisTurn = false }
+        }
+    }
+
+    /// Another view of the pane has it now: the loss was no part of a move.
+    func forget() {
+        at = -1
+        thisTurn = false
     }
 
     /// In this turn, or a moment ago.
-    var justNow: Bool { turns > 0 || CACurrentMediaTime() - at < 0.05 }
+    var justNow: Bool { thisTurn || CACurrentMediaTime() - at < 0.05 }
 }

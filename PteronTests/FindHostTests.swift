@@ -264,6 +264,50 @@ final class FindHostTests: XCTestCase {
         host.removeFromSuperview()
     }
 
+    /// The terminal took the keyboard from the field before the pane moved, in the same turn: it keeps it.
+    func testAMoveAfterTheTerminalTookTheKeyboardLeavesItThere() async throws {
+        let host = makeHost()
+        host.isActive = true
+        try await settle()
+        host.performFind(.open)
+        try await settle()
+        try XCTSkipUnless(host.findFieldHoldingKeyboard == .overlay, "the test host gave no first responder")
+        let view = try XCTUnwrap(host.superview)
+        XCTAssertTrue(host.term.becomeFirstResponder())
+        host.removeFromSuperview()
+        view.addSubview(host)
+        XCTAssertFalse(host.findWaitsForMove)
+        _ = try await eventually(after: trace.giveBack) { host.term.isFirstResponder }
+        XCTAssertTrue(host.term.isFirstResponder, "\(trace.lines)")
+        host.closeFind(giveBack: false)
+        host.stop()
+        host.removeFromSuperview()
+    }
+
+    /// Another pane became the active one before the moved pane took its keyboard back: coming back later is no
+    /// move, and the terminal takes the keyboard, not the field.
+    func testAPaneLeftDuringAMoveGivesTheTerminalTheKeyboardLater() async throws {
+        let host = makeHost()
+        host.isActive = true
+        try await settle()
+        host.performFind(.open)
+        try await settle()
+        try XCTSkipUnless(host.findFieldHoldingKeyboard == .overlay, "the test host gave no first responder")
+        let view = try XCTUnwrap(host.superview)
+        host.removeFromSuperview()
+        view.addSubview(host)
+        XCTAssertTrue(host.findWaitsForMove)
+        host.isActive = false
+        XCTAssertFalse(host.findWaitsForMove)
+        try await settle()
+        host.isActive = true
+        _ = try await eventually(after: trace.giveBack) { host.term.isFirstResponder }
+        XCTAssertTrue(host.term.isFirstResponder, "\(trace.lines)")
+        host.closeFind(giveBack: false)
+        host.stop()
+        host.removeFromSuperview()
+    }
+
     /// A request still settling is superseded by the claimed size when a layout finds that size
     /// again, under find's hold as without one (a layout on the way, as a fold passes through): it
     /// never lands later.

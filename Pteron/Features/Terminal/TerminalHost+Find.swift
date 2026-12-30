@@ -447,10 +447,11 @@ extension TerminalHost: FindBarOwner {
         f.fieldHadKeyboard = .overlay
     }
 
-    /// Before the pane's view moves: an overlay field resigned in this turn counts as holding.
+    /// Before the pane's view moves: an overlay field resigned in this turn counts as holding,
+    /// in the active pane only.
     func noteFindFieldBeforeMove() -> Bool {
         guard let f = finder else { return false }
-        let held = f.overlay.content.field.isFirstResponder || f.fieldLostKeyboard.justNow
+        let held = isActive && (f.overlay.content.field.isFirstResponder || f.fieldLostKeyboard.justNow)
         f.movedWithField = held
         return held
     }

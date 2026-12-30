@@ -87,6 +87,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             } else {
                 runCopy.drop()
                 keyboardWaitsForApp = false
+                // Coming back is no move: the terminal takes the keyboard then.
+                finder?.movedWithField = false
                 stopKeyRepeats()
                 // After the new active pane had its turn to take the keyboard (its own hop to
                 // the main queue, which may have been queued after this one): taking it from
@@ -1606,6 +1608,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             if afterMove, !self.moveRetakes.allows(at: CACurrentMediaTime()) {
                 // The layout keeps moving this pane as it takes the keyboard: leave the keyboard down.
                 self.movedWithKeyboardAt = -10
+                self.finder?.movedWithField = false
                 return
             }
             // A fold moved the pane while its overlay find field had the keyboard: the field gets it back.
@@ -1633,6 +1636,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             resignedUnderCover = false
             keyboardWaitsForApp = false
             finder?.movedWithField = false
+            finder?.fieldLostKeyboard.forget()
             // Compose is open: its field takes the keyboard, once the bar is shown.
             if !composeYielding { refocusComposeSoon() }
         } else {
