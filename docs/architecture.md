@@ -956,7 +956,7 @@ disk, until the computer answers.
   - Read when the first scene shows, or at a return if the phone was locked then. Written by the window
     in front when the app leaves the front, and again when it goes to the background: closed in the app
     switcher, it ends before a save that begins there is done. A tab whose stream has dropped is written
-    with the date it was last current. One whose pane has no screen of its own or has closed, or whose saved
+    with the date it was last current. One whose pane has no screen of its own, is catching up or has closed, or whose saved
     text shows, writes nothing newer; a computer that isn't in sync keeps its names. Both keep their date.
   - A part goes 7 days after its own date, looked at as the app opens and at every return: in the file,
     in the names the sidebar holds, and on the screen, where the offline screen takes the text's place,

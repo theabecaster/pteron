@@ -113,6 +113,17 @@ final class SavedTabTests: XCTestCase {
         XCTAssertEqual(tab.selection, r.sel("w1"))
         XCTAssertEqual(tab.date, date)
         XCTAssertTrue(tab.panes.first?.text.contains("text of bw1") == true)
+
+        // It catches up: what is parsed may be half of a redraw.
+        Array("\u{1B}[2J".utf8).withUnsafeBufferPointer { host.streamFeed($0) }
+        guard case .keep = r.tabs.leaving() else { return XCTFail("half a screen over a whole one") }
+    }
+
+    /// Its first fence never went down, so nobody can say how old it is.
+    func testAScreenThatWasNeverCurrentIsNotSaved() async throws {
+        let r = try await rig()
+        XCTAssertNil(r.host("bw1")?.lastCurrent)
+        guard case .keep = r.tabs.leaving() else { return XCTFail("it would get a new date each time") }
     }
 
     func testATabWhoseComputerGoesShowsItsTextAndIsLocked() async throws {

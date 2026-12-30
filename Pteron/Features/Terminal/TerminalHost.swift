@@ -492,6 +492,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// When the screen on show was last the program's: set as the stream falls behind (its fence
     /// goes up) and as the pane parks. Nil while it is current.
     private(set) var lastCurrent: Date?
+    /// Output has come since then: what is parsed may be half of a redraw.
+    private var changedSinceCurrent = false
     /// Transient chips wait until this time: in the background (infinity), and for the wake's grace
     /// after it, while the connection is made again (`ForegroundWake`). The title bar says so then.
     private var quietUntil: CFTimeInterval = 0
@@ -2637,13 +2639,20 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The pane shows what its program shows now: a live stream that has caught up, over a screen.
     var hasLiveScreen: Bool { stream.isLive && !stream.isFenced && hasScreen && !paneClosed }
 
+    /// Its text may be saved as the tab's last: the screen is live, or the stream dropped and nothing
+    /// has come since, so it is whole and has a date.
+    var hasScreenToKeep: Bool { hasLiveScreen || hasScreen && !paneClosed && lastCurrent != nil && !changedSinceCurrent }
+
     private func noteNotCurrent() {
-        if hasScreen, lastCurrent == nil { lastCurrent = leftAt ?? Date() }
+        guard hasScreen, lastCurrent == nil else { return }
+        lastCurrent = leftAt ?? Date()
+        changedSinceCurrent = false
     }
 
     private func noteCurrent() {
         guard !stream.isFenced else { return }
         lastCurrent = nil
+        changedSinceCurrent = false
         windowPanes?.screenNews()
     }
 
@@ -2935,6 +2944,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Only when a snapshot could not be restored (`TerminalStream`): the screen follows as text.
     func streamReset(cols: Int, rows: Int) {
+        if lastCurrent != nil { changedSinceCurrent = true }
         dropPicture()
         // RIS + clear scrollback, then match the server's grid.
         term.feed(text: "\u{1b}c\u{1b}[3J")
@@ -2983,6 +2993,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// The fallback for a snapshot that could not be restored: the screen as escape sequences.
     func streamSnapshot(_ text: String) {
+        if lastCurrent != nil { changedSinceCurrent = true }
         PerfProbe.active?.seedReceived(text.utf8.count, host: self)  // PERF
         term.feed(text: text)
         term.whenParsed { [weak self] in self?.screenArrived() }
@@ -2990,6 +3001,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) {
+        if lastCurrent != nil { changedSinceCurrent = true }
         PerfProbe.active?.fed(bytes.count, host: self)  // PERF
         // The terminal copies the bytes and parses them on its own queue, in stream order.
         term.feed(buffer: bytes)

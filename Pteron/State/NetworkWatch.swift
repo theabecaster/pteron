@@ -45,9 +45,9 @@ final class NetworkWatch {
             // Under a VPN the system doesn't call a cellular path expensive, nor say its kind for sure.
             let cellular = path.status == .satisfied && CellularOnly.now()
             let expensive = path.isExpensive || cellular
-            let kind: PathFacts.Interface = cellular ? .cellular : path.usesInterfaceType(.wifi) ? .wifi
+            let kind: PathFacts.Interface = path.usesInterfaceType(.wifi) ? .wifi
                 : path.usesInterfaceType(.cellular) ? .cellular
-                : path.usesInterfaceType(.wiredEthernet) ? .wired : .other
+                : path.usesInterfaceType(.wiredEthernet) ? .wired : cellular ? .cellular : .other
             let snap = NetworkSnapshot(reachable: path.status == .satisfied, onPrivateNetwork: tailnet,
                                        route: path.availableInterfaces.map(\.name).joined(separator: ","),
                                        expensive: expensive, interface: kind, tunnel: tunnel)

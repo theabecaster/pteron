@@ -176,12 +176,12 @@ final class SavedTabs {
     }
 
     /// What the app keeps of the window's tab as it goes to the background. A tab whose saved text shows
-    /// has nothing newer, nor has one whose pane has no screen of its own or has closed. A screen whose
-    /// stream has dropped is kept with the date it was last current: the phone may have just gone offline.
+    /// has nothing newer, nor has one whose pane has no whole screen to keep. One whose stream has dropped
+    /// is kept with the date it was last current: the phone may have just gone offline.
     func leaving() -> LastTabStore.Tab {
         if let saved = appWindow.saved { return .saved(saved.tab) }
         guard let sel = appWindow.selection, !SampleComputer.isSample(sel.serverID), let source = source(),
-              let host = host(source.tab), !host.paneClosed, !LastTabStore.isOld(source.tab.date) else { return .keep }
+              host(source.tab)?.hasScreenToKeep == true, !LastTabStore.isOld(source.tab.date) else { return .keep }
         behindPicture = nil
         return .live(source)
     }
