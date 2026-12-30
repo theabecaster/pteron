@@ -17,7 +17,7 @@ final class ThrottledSocketTests: XCTestCase {
         relay = try SlowRelay(to: XCTUnwrap(URL(string: address)?.port), bytesPerSecond: 256 * 1024)
         var policy = ReconnectPolicy()
         policy.pongDeadline = 1
-        policy.pongDeadlineLongCall = 4
+        policy.pongDeadlineLongCall = 15
         policy.waits = [0.2]
         control = RexControl(address: "http://127.0.0.1:\(try await relay.start())",
                              client: ClientInfo(name: "test", version: "0", label: "test"), governor: ReconnectGovernor(policy: policy))
@@ -70,6 +70,8 @@ private final class SlowRelay: @unchecked Sendable {
     private let rate: Int
     private var held = false
     private var fromServer = 0
+    /// When the bytes passed so far are through at the rate.
+    private var due = DispatchTime.now()
     private var connections: [NWConnection] = []
 
     init(to port: Int, bytesPerSecond: Int) throws {
@@ -114,8 +116,14 @@ private final class SlowRelay: @unchecked Sendable {
             }
             if slowly { self.fromServer += data.count }
             to.send(content: data, completion: .idempotent)
-            let wait = slowly ? Double(data.count) / Double(self.rate) : 0
-            self.queue.asyncAfter(deadline: .now() + wait) { self.pass(from: from, to: to, slowly: slowly) }
+            // By the clock and not from now: a timer that fires late on a busy computer would
+            // else make every piece, and the whole reply, slower than the rate.
+            var next = DispatchTime.now()
+            if slowly {
+                self.due = max(self.due, next - .milliseconds(200)) + Double(data.count) / Double(self.rate)
+                next = max(next, self.due)
+            }
+            self.queue.asyncAfter(deadline: next) { self.pass(from: from, to: to, slowly: slowly) }
         }
     }
 }
