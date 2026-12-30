@@ -269,6 +269,7 @@ final class FindHostTests: XCTestCase {
         let host = makeHost()
         host.isActive = true
         try await settle()
+        host.hideKeyboard()
         host.performFind(.open)
         try await settle()
         try XCTSkipUnless(host.findFieldHoldingKeyboard == .overlay, "the test host gave no first responder")
@@ -290,6 +291,7 @@ final class FindHostTests: XCTestCase {
         let host = makeHost()
         host.isActive = true
         try await settle()
+        host.hideKeyboard()
         host.performFind(.open)
         try await settle()
         try XCTSkipUnless(host.findFieldHoldingKeyboard == .overlay, "the test host gave no first responder")
