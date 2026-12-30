@@ -868,10 +868,16 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
     /// uses the atlas.
     func wipeForTesting() { wipe() }
 
-    /// Test hook: parks the glyph worker (every atlas's) until the returned closure is called.
+    /// Test hook: parks the glyph worker (every atlas's) until the returned closure is called. It is
+    /// parked when this returns: a worker still busy with an atlas's first glyphs would draw what
+    /// the test asks for next, the newest request first.
     static func parkHelperForTesting() -> @Sendable () -> Void {
-        let gate = DispatchSemaphore(value: 0)
-        GhosttyGlyphWorker.shared.run { gate.wait() }
+        let parked = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        GhosttyGlyphWorker.shared.run {
+            parked.signal()
+            gate.wait()
+        }
+        parked.wait()
         return { gate.signal() }
     }
 
