@@ -42,6 +42,13 @@ final class ServerEventsTests: XCTestCase {
                 get { lock.withLock { failing } }
                 set { lock.withLock { failing = newValue } }
             }
+            private var moreTabs: [String] = []
+            /// Tabs of one pane beside session 1's first, by number; a close takes them away.
+            var tabs: [String] {
+                get { lock.withLock { moreTabs } }
+                set { lock.withLock { moreTabs = newValue } }
+            }
+            func closeTab(_ id: String) { lock.withLock { moreTabs.removeAll { "window:\($0)" == id } } }
             /// Blocks added to session 1's view, newest last.
             var extra: [String] {
                 get { lock.withLock { more } }
@@ -84,7 +91,11 @@ final class ServerEventsTests: XCTestCase {
                 case "session.attach", "session.view":
                     let sid = r.payload.str("session_id") ?? ""
                     return .result(["view": ServerEventsTests.view(sid, extra: sid == "session:1" ? listed.extra : [],
-                                                                           others: sid == "session:1" ? listed.otherBlocks : [])])
+                                                                           others: sid == "session:1" ? listed.otherBlocks : [],
+                                                                           tabs: sid == "session:1" ? listed.tabs : [])])
+                case "session.close_window":
+                    listed.closeTab(r.payload.str("window_id") ?? "")
+                    return nil
                 case "session.bootstrap":
                     return .result(ServerEventsTests.bootstrap(listed.value, instance: listed.instance))
                 case "session.list":
@@ -115,6 +126,13 @@ final class ServerEventsTests: XCTestCase {
         func setStatus(_ block: String, _ records: [JSONObject]?) { listed.setStatus(block, records) }
         /// Places another pane in session 1's first tab, in a newer view.
         func setViewExtra(_ block: String) { listed.extra.append(block) }
+        /// Gives session 1 these tabs beside its first ("8" is `window:8` with `block:8`), and waits
+        /// until the app shows them.
+        func setTabs(_ tabs: [String]) async {
+            listed.tabs = tabs
+            server.refreshView("session:1")
+            _ = await eventually { self.server.views["session:1"]?.windows.count == tabs.count + 1 }
+        }
         /// Places a block of any creator there too.
         func setOther(_ block: JSONObject) { listed.otherBlocks.append(block) }
         /// The server process the next bootstrap names (`instance_id`).
@@ -145,7 +163,8 @@ final class ServerEventsTests: XCTestCase {
         }
     }
 
-    nonisolated static func view(_ sid: String, extra: [String] = [], others: [JSONObject] = []) -> JSONObject {
+    nonisolated static func view(_ sid: String, extra: [String] = [], others: [JSONObject] = [],
+                                 tabs: [String] = []) -> JSONObject {
         let n = sid.split(separator: ":").last.map(String.init) ?? "0"
         func block(_ id: String) -> JSONObject {
             ["block_id": id, "creator_name": terminal, "flavor": "\(terminal).shell", "host_id": "host-a", "label": "shell"]
@@ -163,7 +182,11 @@ final class ServerEventsTests: XCTestCase {
                         "after": ["block_id": "block:\(n)b", "rect": [0.5, 0, 0.5, 1]],
                     ] as JSONObject] as JSONObject,
                 ] as JSONObject],
-            ] as JSONObject],
+            ] as JSONObject] + tabs.map { t -> JSONObject in
+                ["window_id": "window:\(t)", "label": "tab", "focused_block_id": "block:\(t)",
+                 "layers": [["kind": "tiled", "layer_id": "layer:\(t)", "bounds": [0, 0, 1, 1],
+                             "blocks": [block("block:\(t)")]] as JSONObject]]
+            },
         ]
     }
 
@@ -308,7 +331,9 @@ final class ServerEventsTests: XCTestCase {
         // The next close retires the notice before it leaves, and several closes offer nothing.
         await s.closeBlocks("session:1", ["block:1a", "block:1b"])
         XCTAssertNil(offered())
-        await s.closeWindows("session:1", ["window:1", "window:9"])
+        await one.setTabs(["8", "9"])
+        let tabs = ["window:8", "window:9"]
+        await s.closeWindows("session:1", tabs, asked: s.closeQuestion("session:1", .tabs(tabs, keeping: "window:1"), says: .several(2, agent: true)))
         XCTAssertNil(offered())
         XCTAssertEqual(one.fake.count("session.close_window"), 3)
         // One other tab or pane is a single close.
@@ -819,6 +844,26 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertNil(s.agentInFront("block:1a"))
     }
 
+    /// Predicted echo goes by the newest report: Claude Code is gone though the pane's row still
+    /// says it runs.
+    func testAProgramThatEndedGetsNoGuessBeforeItsRowSaysSo() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply("\(Self.terminal).process", ["foreground": ["name": "claude", "pid": 7] as JSONObject])
+        await rig.connect()
+        func place() -> EchoPlace? {
+            let c = s.echoContext("block:1a")
+            return EchoHostConditions(agent: c.agent, agentInFront: c.inFront, foreground: c.foreground).place
+        }
+        XCTAssertEqual(place(), .field(.claude), snapshot(s))
+        s.handleBlockEvent(sessionID: "session:1", ["block_id": "block:1a", "name": "process_changed",
+                                                    "payload": ["foreground": ["name": "zsh", "pid": 3] as JSONObject] as JSONObject])
+        XCTAssertEqual(s.meta["block:1a"]?.foreground, "claude", "the row waits")
+        XCTAssertEqual(s.echoContext("block:1a").foreground, "zsh")
+        XCTAssertNotEqual(place(), .field(.claude))
+    }
+
     private static let claude: JSONObject = ["foreground": ["name": "claude", "pid": 7] as JSONObject]
 
     private func blockEvent(_ rig: Rig, _ block: String, _ name: String, _ payload: JSONObject) {
@@ -1236,6 +1281,36 @@ final class ServerEventsTests: XCTestCase {
         let known = await eventually { s.layoutKnown("session:1") }
         XCTAssertTrue(known)
         XCTAssertEqual(rig.fake.count("session.view"), before + 2, "the first answer was older than the change")
+    }
+
+    /// The answer to a close question waits for the layout that is being read. Close Other Tabs
+    /// ends at a tab with a pane the question didn't hold, and on another connection.
+    func testACloseAnswerHoldsForWhatWasAsked() async throws {
+        let rig = try await Rig(revision: 33)
+        defer { rig.stop() }
+        let s = rig.server
+        await rig.connect()
+        rig.fake.reply("session.close_window", [:])
+        let session = s.closeQuestion("session:1", .session, says: .session(name: "label session:1"))
+        let before = await s.mayClose(session)
+        XCTAssertTrue(before)
+        rig.fake.delay("session.view", seconds: 0.3)
+        rig.setViewExtra("block:new")
+        s.refreshView("session:1")
+        let after = await s.mayClose(session)
+        XCTAssertFalse(after, "a pane came")
+        rig.fake.delay("session.view", seconds: 0)
+
+        await rig.setTabs(["7", "8", "9"])
+        let tabs = ["window:7", "window:8", "window:9"]
+        var others = s.closeQuestion("session:1", .tabs(tabs, keeping: "window:1"), says: .several(3, agent: true))
+        others.serial -= 1
+        await s.closeWindows("session:1", tabs, asked: others)
+        XCTAssertEqual(rig.fake.count("session.close_window"), 0)
+        others.serial += 1
+        others.facts.panes.remove("block:8")
+        await s.closeWindows("session:1", tabs, asked: others)
+        XCTAssertEqual(rig.fake.calls("session.close_window").map { $0.str("window_id") }, ["window:7"])
     }
 
     private func statusEvent(_ rig: Rig, _ block: String, session: String, _ record: JSONObject) {

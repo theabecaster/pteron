@@ -22,9 +22,9 @@ import UIKit
 ///   the others.
 /// - `-replayDelay`: seconds between the pane being live and the first output of a file that
 ///   holds no snapshot (default 1), so launch work stays out of the measured window.
-/// - `-echoScript`: with a `rex` capture, the pane is a real stream on a scripted link that opens
-///   with the capture, and a recorded typing session is typed into it (`EchoScript`); the other
-///   replay arguments but the font size do not apply.
+/// - `-echoScript`: the pane is a real stream on a scripted link that opens with the file (plain
+///   output is given the script's grid), and a recorded typing session is typed into it
+///   (`EchoScript`); the other replay arguments but the font size do not apply.
 /// - If the snapshot in a `rex` capture can't be restored, the screen is seeded from `<file>.vt`
 ///   if it exists (what `terminal.format` returned when the capture was made), else from nothing.
 struct ReplayConfig {
@@ -188,14 +188,18 @@ final class ReplayView: UIView {
     /// stream's queue, its round-trip samples, the server's gate and the host's own gates all
     /// run as they do on a slow link. Nothing forces predictions on.
     private func openScripted(_ script: EchoScript, capture: ReplayCapture, in area: CGRect) {
-        let link = ScriptedEchoLink(writeDelay: EchoScript.delay(), opening: [UInt8](capture.data), nonce: capture.nonce)
+        let opening = capture.grid == nil ? ReplayCapture.resizeMessage(cols: script.cols, rows: script.rows) + capture.data : capture.data
+        let link = ScriptedEchoLink(writeDelay: EchoScript.delay(), opening: [UInt8](opening), nonce: capture.nonce)
         let control = RexControl(address: "", client: ClientInfo(name: "replay", version: "0", label: "replay"))
         // `-predict never`: no gate at all, which is the pane without predicted echo, to compare.
         let gate = UserDefaults.standard.string(forKey: "predict") == "never" ? nil : EchoGate()
         let stream = link.stream(control: control, sessionID: "replay", blockID: "replay", echoGate: gate)
         let host = TerminalHost(stream: stream, sizing: .mirror, face: config.face, fontSize: config.fontSize, theme: theme)
         let player = EchoScriptPlayer(script: script, link: link, host: host)
-        host.echoContext = { [weak player] in (agent: false, foreground: player?.foreground) }
+        host.echoContext = { [weak player] in
+            let agent = player?.foreground.flatMap(AgentKind.fromProgram)
+            return (agent: agent, inFront: agent != nil, foreground: player?.foreground)
+        }
         host.frame = area
         addSubview(host)
         self.host = host

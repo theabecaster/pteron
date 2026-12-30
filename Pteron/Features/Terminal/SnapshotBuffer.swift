@@ -57,6 +57,15 @@ struct SnapshotBuffer {
         return true
     }
 
+    /// A copy of the first `n` bytes, or of all there are. What is held stays as it is.
+    func prefix(_ n: Int) -> [UInt8] {
+        let n = min(max(0, n), count)
+        var out: [UInt8] = []
+        out.reserveCapacity(n)
+        for block in blocks where out.count < n { out.append(contentsOf: block.prefix(n - out.count)) }
+        return out
+    }
+
     /// Frees everything held.
     mutating func reset() {
         blocks = []

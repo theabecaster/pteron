@@ -26,7 +26,8 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   the session's first). Safe: it connects to nothing real. It counts as a test launch (no
   first-run guide, no remembered tab is opened or saved) and starts no push, but it is not one
   for the widgets: the snapshot is written, so widget and watch screenshots can use it. The saved
-  drafts, recent messages, what was shared to the app and the results seen are neither read nor written.
+  drafts, recent messages, what was shared to the app, the results seen and the tab last on screen are
+  neither read nor written.
 - `-openLinks YES`: when a program asks to open a link ([terminal.md](terminal.md), Links a program
   opens), Open is tapped a second after it may be. The log says `LINK_OPEN <host> <opened>`. Use
   it with `-autoOpen zz-…` and a `rex open` of your own in that session.
@@ -56,7 +57,10 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   trips from the moment a new data socket is opened before its first message (TCP, TLS 1.3 and
   the WebSocket upgrade), then half per message either way. It is a model, not checked against a
   real slow link. It delays without limiting: a burst stays a burst. Events, file transfers and
-  tunnels are not delayed. Also in the benchmark's `BENCH` build.
+  tunnels are not delayed. Typed input is checked against the screen and the connection before the
+  delay, not after it, so a Return can still leave after a change within that half. Without the
+  argument a write leaves in the turn it is checked. Over SSH a pane's check at a return can pass
+  output that still waits in the delay (`pingBehindMessages`). Also in the benchmark's `BENCH` build.
 - No argument: a Debug build logs one `CONTROL_API negotiated=<n> server=<n>` line per control
   connection (the API revision it got and the newest the server speaks), one
   `CONTROL_SYNC creators=read|kept` line per full sync (whether it read `block_creator.list`), and
@@ -491,11 +495,11 @@ Unless an entry says otherwise, these also work in the benchmark's `BENCH` Relea
     thread and the feed queue (`mainSendUs` for the host's whole send, `mainKeyUs` for
     prediction's part, `mainGateUs` for the gate alone, `feedKeyUs`, `feedSliceUs`). A `-perfLog`
     result of the same run holds all of it under `echo`.
-- `-echoScript <file> [-echoDelay <ms>] [-echoLoops <n>]`, with `-replay <rex capture>`: the pane
-  is a real stream on a scripted link that opens with the capture and answers every call after
-  the delay (default 150 ms), and a recorded typing session (`PteronTests/Fixtures/echo`) is typed
-  into it at its own pace, `-echoLoops` times (default 1). No server. The benchmark's `predict`
-  scenario; a file name without a folder is looked for beside the capture. With `-predict never`
+- `-echoScript <file> [-echoDelay <ms>] [-echoLoops <n>] [-echoPause <s>]`, with `-replay <capture>`: the pane
+  is a real stream on a scripted link that opens with the capture (plain output gets the script's
+  grid) and answers every call after the delay (default 150 ms), and a recorded typing session (`PteronTests/Fixtures/echo`) is typed
+  into it at its own pace, `-echoLoops` times (default 1), `-echoPause` seconds apart (default 1). No server. The benchmark's `predict`
+  scenarios; a file name without a folder is looked for beside the capture. With `-predict never`
   the pane's stream gets no gate at all (`predict-off`).
 - `-portsLoop <n>`: no computer needed. Open the browser `n` times on a page the app serves to
   itself on 127.0.0.1, as fast as each page loads, closing it each time (`PortsLoop`). Use it with

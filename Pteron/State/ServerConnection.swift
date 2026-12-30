@@ -391,7 +391,7 @@ final class ServerConnection: Identifiable {
     #endif
     @ObservationIgnored private var refreshScheduled: Set<String> = []
     /// `refreshView`s scheduled or under way.
-    @ObservationIgnored private var viewReads = 0
+    @ObservationIgnored private(set) var viewReads = 0
     /// Sessions whose layout changed on the server and hasn't been read since, each with the number
     /// of its last change: a pane there may have closed or moved (`layoutKnown`).
     @ObservationIgnored private var layoutChanges: [String: Int] = [:]
@@ -487,6 +487,9 @@ final class ServerConnection: Identifiable {
     /// A tab moved to another session of this computer, by this iPhone or any other client. Told
     /// in the turn the views show it, before `viewsChanged`. Set by `AppModel`.
     @ObservationIgnored var tabMoved: (@MainActor (ServerConnection, TabMoves.Move) -> Void)?
+    /// The tabs of this computer whose saved text a window shows now (`WindowModel.saved`). Set by
+    /// `AppModel`.
+    @ObservationIgnored var savedTabs: (@MainActor (ServerConnection) -> [Selection])?
     /// This iPhone's move of a tab began or failed, with the tab's panes. Set by `AppModel`.
     @ObservationIgnored var tabMoving: (@MainActor (ServerConnection, TabMoves.Moving) -> Void)?
     // Coalescing and status hold.
@@ -1752,6 +1755,7 @@ final class ServerConnection: Identifiable {
     }
 
     func closeBlock(_ sid: String, _ bid: String) async {
+        guard mayClose(sid, { $0 == self.views[sid]?.windowContaining(block: bid)?.id }) else { return }
         let undo = beginClose(sid, [bid])
         guard await act("close the pane", session: sid, {
             try await self.control.call("block.close", self.personsClose(["session_id": sid, "block_id": bid]))
@@ -1762,22 +1766,36 @@ final class ServerConnection: Identifiable {
     /// True when the server closed it.
     @discardableResult
     func closeWindow(_ sid: String, _ wid: String) async -> Bool {
+        guard mayClose(sid, { $0 == wid }) else { return false }
         let undo = beginClose(sid, views[sid]?.window(wid)?.allBlocks.map(\.id) ?? [])
         guard await sendClose(sid, wid) else { return false }
         offerUndo(undo, "Tab closed.")
         return true
     }
 
-    /// Close Other Tabs. Several closes are several undos, so only a single one offers it.
-    func closeWindows(_ sid: String, _ ids: [String]) async {
+    /// Close Other Tabs, once the answer to its question `q` may close them. Several closes are
+    /// several undos, so only a single one offers it. Each close waits for the one before, and
+    /// the series ends when it may not go on (`mayGoOn`).
+    func closeWindows(_ sid: String, _ ids: [String], asked q: CloseQuestion) async {
+        guard mayClose(sid, { ids.contains($0) }) else { return }
         if ids.count == 1 {
             await closeWindow(sid, ids[0])
             return
         }
         for wid in ids {
+            guard mayGoOn(q, to: wid) else { return }
             _ = beginClose(sid, [])
             _ = await sendClose(sid, wid)
         }
+    }
+
+    /// False, and said so, when the close would end a tab whose saved text shows: what runs in it now,
+    /// nobody sees. Without a connection the close fails in its own words. `tab`: whether it would end
+    /// that tab of the session.
+    func mayClose(_ sid: String, _ tab: (String) -> Bool) -> Bool {
+        guard phase.problem == nil, savedTabs?(self).contains(where: { $0.sessionID == sid && tab($0.windowID) }) == true else { return true }
+        Notice.shared.show(Messages.notClosed, style: .neutral)
+        return false
     }
 
     private func sendClose(_ sid: String, _ wid: String) async -> Bool {
@@ -1787,6 +1805,7 @@ final class ServerConnection: Identifiable {
     }
 
     func destroySession(_ sid: String) async {
+        guard mayClose(sid, { _ in true }) else { return }
         let undo = beginClose(sid, views[sid]?.windows.flatMap(\.allBlocks).map(\.id) ?? [])
         // Only drop it locally once the server agrees.
         guard await act("close the session", session: nil, {
@@ -1974,7 +1993,13 @@ final class ServerConnection: Identifiable {
 
     /// An agent runs in one of the tab's panes, also one of a kind the app has no name for.
     func windowHasAgent(_ w: WindowInfo) -> Bool {
-        w.allBlocks.contains { meta[$0.id]?.hasAgent == true }
+        w.allBlocks.contains { holdsAgent($0.id) }
+    }
+
+    /// An agent runs in the pane, also one that isn't on screen yet (`pendingMeta`). One that left
+    /// counts until the screen shows that, so a status that flickers changes nothing.
+    func holdsAgent(_ bid: String) -> Bool {
+        pendingMeta[bid]?.hasAgent == true || meta[bid]?.hasAgent == true
     }
 }
 

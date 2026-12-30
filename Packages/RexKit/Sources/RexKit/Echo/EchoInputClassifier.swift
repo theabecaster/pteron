@@ -8,13 +8,19 @@ public enum EchoInputKind: Equatable, Sendable {
     case char(UInt8)
     /// Exactly DEL (0x7f), the encoder's Backspace without the Kitty protocol.
     case backspace
-    /// Anything else: control bytes, escape sequences, several bytes in one call (paste, swipe,
+    /// What the keyboard changed in one write: `backspaces` DELs, then printable ASCII. An
+    /// autocorrection, a swiped word, a double space made a period.
+    case edit(backspaces: Int, text: [UInt8])
+    /// Anything else: control bytes, escape sequences, several bytes in one call (a paste, a long
     /// dictation), reports, server actions. `newLine` marks the end of the prompt's input: Enter,
-    /// Ctrl-C, Ctrl-D, Ctrl-Z, and every server action, whose effect is unknown.
-    case boundary(newLine: Bool)
+    /// Ctrl-C, Ctrl-D, Ctrl-Z, and every server action, whose effect is unknown. `isReturn`: the Return key
+    /// alone.
+    case boundary(newLine: Bool, isReturn: Bool = false)
+    /// A focus report: nobody typed it and it shows no letter. It ends a line, and is no input besides.
+    case focus
 
     public var isNewLine: Bool {
-        if case .boundary(true) = self { return true }
+        if case .boundary(true, _) = self { return true }
         return false
     }
 }
@@ -29,8 +35,22 @@ public enum EchoInputClassifier {
             let b = bytes[0]
             if b >= 0x20 && b <= 0x7e { return .char(b) }
             if b == 0x7f { return .backspace }
+            if b == 0x0d { return .boundary(newLine: true, isReturn: true) }
         }
         return boundary(bytes)
+    }
+
+    /// The longest write that is taken as an edit; a longer one may be shown as something else
+    /// than its text.
+    static let longestEdit = 64
+
+    /// A send of `bytes` that the keyboard typed: only here do several characters count as typing.
+    /// A paste is the same bytes and never comes here.
+    public static func classify(edit bytes: [UInt8]) -> EchoInputKind {
+        guard bytes.count > 1, bytes.count <= longestEdit else { return classify(bytes) }
+        let text = bytes.drop { $0 == 0x7f }
+        guard text.allSatisfy({ $0 >= 0x20 && $0 <= 0x7e }) else { return boundary(bytes) }
+        return .edit(backspaces: bytes.count - text.count, text: Array(text))
     }
 
     /// `bytes` as a boundary, whatever they hold: a report, keys the fence held or released,
@@ -88,8 +108,16 @@ public struct EchoInputMode: Equatable, Sendable {
 public enum EchoForeground {
     public static let shells: Set<String> = ["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu", "ssh"]
 
+    /// Small ASCII letters, digits and inner hyphens only (`zsh`, `cursor-agent`), which is what the server
+    /// sends as a rule: no path, no extension, nothing to trim or lowercase.
+    static func isPlain(_ name: String) -> Bool {
+        guard let first = name.utf8.first, first != UInt8(ascii: "-") else { return false }
+        return name.utf8.allSatisfy { 97...122 ~= $0 || 48...57 ~= $0 || $0 == UInt8(ascii: "-") }
+    }
+
     /// The last path component, a login shell's leading `-` removed, lowercased.
     public static func normalize(_ name: String?) -> String? {
+        if let name, isPlain(name) { return name }
         guard var n = name?.split(separator: "/").last.map(String.init), !n.isEmpty else { return nil }
         if n.hasPrefix("-") { n.removeFirst() }
         return n.isEmpty ? nil : n.lowercased()
@@ -131,6 +159,7 @@ public enum EchoClearReason: Equatable, Sendable {
 /// Hears every input call, classified, before it is queued (`TerminalStream.inputObserver`).
 @MainActor
 public protocol EchoInputObserver: AnyObject {
+    /// `seq` is a new number, but for `.focus`: that comes with the one before it.
     func input(_ kind: EchoInputKind, seq: Int)
 }
 

@@ -238,8 +238,10 @@ final class GhosttyInputMirror: @unchecked Sendable {
     /// one thing that could break out of the block, the end marker `ESC [ 201 ~`, can't survive
     /// the encoder, which replaces ESC with a space. That is the terminal-aware rule
     /// `ghostty_terminal_paste` applies (paste.h); the check by itself ignores the mode.
-    func pasteNeedsConfirmation(_ text: String) -> Bool {
-        guard !text.isEmpty, !modes.bracketedPaste else { return false }
+    func pasteNeedsConfirmation(_ text: String) -> Bool { Self.pasteNeedsConfirmation(text, bracketed: modes.bracketedPaste) }
+
+    static func pasteNeedsConfirmation(_ text: String, bracketed: Bool) -> Bool {
+        guard !text.isEmpty, !bracketed else { return false }
         var copy = text
         return copy.withUTF8 { utf8 in
             utf8.withMemoryRebound(to: CChar.self) { !ghostty_paste_is_safe($0.baseAddress, $0.count) }

@@ -87,6 +87,7 @@ final class StreamReconnectTests: XCTestCase {
     func testWakeResumesASocketThatDoesNotAnswer() async {
         let link = FakeLink()
         let (stream, sink, log) = await liveStream(link)
+        await catchUp(stream, link)
         link.sockets[0].push([1, 2, 3])
         await settle()
         // Half open after a suspension: the ping goes unanswered and the stream must not freeze.
@@ -99,7 +100,7 @@ final class StreamReconnectTests: XCTestCase {
         XCTAssertTrue(link.sockets[0].aborted)
         XCTAssertFalse(link.sockets[0].closed, "no status 1000, which would end the stream on the server")
         XCTAssertTrue(link.sockets[1].isResume)
-        XCTAssertEqual(link.sockets[1].resumeCount, 3)
+        XCTAssertEqual(link.sockets[1].resumeCount, UInt64(Wire.opening.count) + 3)
         XCTAssertEqual(link.count("data.connect"), 1, "a resume needs neither a ticket nor the control connection")
     }
 
@@ -397,7 +398,7 @@ final class StreamReconnectTests: XCTestCase {
             let link = FakeLink(connected: false)
             let sink = Sink()
             let (stream, log) = makeStream(link: link, sink: sink)
-            if !snapshots { stream.snapshotRestoreFailed() }
+            if !snapshots { stream.snapshotRestoreFailed(of: stream.snapshotSerial) }
             stream.start()
             let waiting = await eventually { stream.waitingForControl }
             XCTAssertTrue(waiting)

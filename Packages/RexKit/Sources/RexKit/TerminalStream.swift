@@ -303,7 +303,7 @@ public protocol TerminalSink: AnyObject {
     /// Return false from any part if the snapshot can't be restored. The sink then gets no more
     /// parts of it; once the snapshot's bytes have gone by, the stream sends `streamReset`,
     /// `streamResized` and `streamSnapshot` (from `terminal.format`) instead, as it does after
-    /// `end(complete: false)`. If a restore fails after `end`, call `snapshotRestoreFailed()`.
+    /// `end(complete: false)`. If a restore fails after `end`, call `snapshotRestoreFailed(of:)`.
     ///
     /// The bytes are borrowed views of the received chunks. The filter copies nothing, and the
     /// sink makes the one copy a restore needs: into the buffer its decoder reads, which has to
@@ -348,9 +348,9 @@ public extension TerminalSink {
 ///   the snapshot's `end`. Until `begin` the sink keeps showing what it had.
 /// - On a resume (RESUME): `streamStatus(.reconnecting)`, `streamStatus(.live)`, then
 ///   the stream goes on from the first byte not yet received, which may be in the middle of the
-///   snapshot. No reset and no new snapshot.
+///   snapshot (the fence then stays up until its end). No reset and no new snapshot.
 /// - If the Ghostty snapshot can't be used (the sink returns false for a part, the snapshot ends
-///   with `end(complete: false)` or never begins, or `snapshotRestoreFailed()` is called): the
+///   with `end(complete: false)` or never begins, or `snapshotRestoreFailed(of:)` is called): the
 ///   data stream stays open. Once the snapshot's bytes have gone by, the stream's output is
 ///   dropped while `terminal.size` and `terminal.format` are read, then come `streamReset`,
 ///   `streamResized`, `streamSnapshot`, and output again. Messages (`streamResized` and the
@@ -434,7 +434,10 @@ public final class TerminalStream {
     /// The pane's cell size as its program is told it, from the newest size the server sent;
     /// nil when the server didn't say.
     public private(set) var cellPixels: CellPixels?
-    private var ws: (any StreamSocket)?
+    private var ws: (any StreamSocket)? {
+        // The check of a return is about the socket it pinged.
+        didSet { wakeCheck = nil }
+    }
     /// Counts starts and stops. Work begun under an older value is stale and must do nothing.
     private(set) var gen = 0
     private var filter: APCFilter?
@@ -478,10 +481,10 @@ public final class TerminalStream {
     private var failedStarts = 0
     /// True while a resync reads the screen; stream output is dropped meanwhile.
     private var resyncing = false
-    /// The stream was parked or dropped while a resync read the screen: the output dropped for it
-    /// is in no screen the sink has, so a RESUME reads the screen again. A fresh start draws it
-    /// anyway.
-    private var readWasCut = false
+    /// A RESUME owes the sink a screen read: the stream was parked or dropped while a resync
+    /// read the screen, so the output dropped for it is in no screen the sink has, or a restore
+    /// failed with no live stream to read beside. A fresh start draws the screen anyway.
+    private var owesScreenRead = false
     private var resyncSeq = 0
     /// True between `pauseReading()` and `resumeReading()`.
     public private(set) var readingPaused = false
@@ -498,6 +501,12 @@ public final class TerminalStream {
     /// unused (the old path takes over at the first Rex message, which follows the snapshot).
     private enum SnapshotState { case none, awaiting, restoring, refused }
     private var snapshotState = SnapshotState.none
+    /// Which stream's snapshot a restore's result belongs to. A RESUME goes on with the same one.
+    public private(set) var snapshotSerial = 0
+    /// Counts the screens given to the sink (`screenGiven`).
+    private var screensGiven = 0
+    /// The latest one, while the sink may still be decoding or parsing it. It outlives a park.
+    private var decoding: Int?
 
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
@@ -572,7 +581,7 @@ public final class TerminalStream {
     /// dropped queue, a write that failed, a stream that is stopped or parked. Whoever mirrors the
     /// program's line (the keyboard's shadow document) can't count on what it sent so far.
     public var onInputDropped: (@MainActor () -> Void)?
-    /// True once the sink has been given a screen (a snapshot or a screen read).
+    /// True once the sink has a screen: a snapshot it has restored, or a text it has parsed.
     private var hasScreen = false
 
     /// `echoGate` is the server's predicted-echo gate: the stream gives it a sample per answered
@@ -642,11 +651,14 @@ public final class TerminalStream {
         return (inputSeq, hasPendingInput ? answeredSeq : inputSeq, settled)
     }
 
+    /// This phone typed in the pane before, here or through an earlier stream. Focus reports don't count.
+    public var wasTypedInto: Bool { control.inputActivity.typed(in: blockID) > 0 }
+
     /// An observer was set. Input still queued or out was never numbered: one number stands for
     /// all of it, so nothing new counts as acknowledged before it is answered. Answers that
     /// came unobserved left no time, so the stream counts as settled only 50 ms from now.
     private func echoAttached() {
-        if hasPendingInput {
+        if wasTypedInto, inFlight || queueHoldsInput {
             inputSeq += 1
             unseenThrough = inputSeq
         } else {
@@ -660,24 +672,24 @@ public final class TerminalStream {
     /// The number of the last input call `item` holds, as the observer knows it.
     private func seq(_ item: InputItem) -> Int { max(item.through, unseenThrough) }
 
-    /// The number the answer to `item` acknowledges. The number that stands for unseen input
+    /// The number the answer to `item` acknowledges, a refusal too. The number that stands for unseen input
     /// is acknowledged only by the answer that covers all of it: an item that also holds
-    /// numbered input (it left after everything unseen), or the last item of the queue. An
+    /// numbered input (it left after everything unseen), or the last input of the queue. An
     /// earlier unseen item's answer acknowledges nothing new, so no guess starts on a screen
     /// that still lacks the echo of input on its way.
     private func acknowledged(by item: InputItem) -> Int {
-        if item.through >= unseenThrough || inputQueue.isEmpty { return seq(item) }
+        if item.through >= unseenThrough || !queueHoldsInput { return seq(item) }
         return unseenThrough - 1
     }
 
     /// Counts an input call, numbers it and tells the observer what it is. Without an observer it
     /// only counts: the item carries the last number given, and `echoAttached` covers it.
-    /// `typing` false: the terminal said it by itself (`isFocusReport`).
+    /// `typing` false: the terminal said it by itself (`isFocusReport`), so it gets no number of its own.
     @inline(__always)
     private func noteInput(_ kind: @autoclosure () -> EchoInputKind, typing: Bool = true) -> Int {
         if typing { control.inputActivity.noteTyped(in: blockID) }
         guard let observer = inputObserver else { return inputSeq }
-        inputSeq += 1
+        if typing { inputSeq += 1 }
         observer.input(kind(), seq: inputSeq)
         return inputSeq
     }
@@ -731,6 +743,9 @@ public final class TerminalStream {
     private func wireFence() {
         fence.onChange = { [weak self] up in
             guard let self else { return }
+            // A focus report made before it may be for another program by now: the sink says anew where
+            // the pane is, to one that asks.
+            if !up { self.inputQueue.removeAll(where: Self.isFocusReport) }
             self.sink?.streamFence(up, screen: self.hasScreen)
             // What waited in the queue behind the fence goes now.
             if !up { self.pump() }
@@ -739,9 +754,9 @@ public final class TerminalStream {
             guard let self, !self.inputQueue.isEmpty else { return false }
             // The fence's notice says that nothing was sent. A message that had begun to leave
             // says itself what became of it (`Message`).
-            let begun = self.queueHoldsBegunMessage
-            self.dropQueue(ended: true)
-            return !begun
+            let tells = self.queueHoldsInput && !self.queueHoldsBegunMessage
+            self.dropQueue(ended: true, echo: .dropped)
+            return tells
         }
         // Held keys go out through the same queue as any typed key.
         fence.onFlush = { [weak self] bytes in self?.enqueueHeld(bytes) }
@@ -760,6 +775,7 @@ public final class TerminalStream {
             sink.streamWhenParsed(done)
         }
         fence.sameScreen = { [weak self] in self?.sink?.streamShowsScreenItHeld() ?? false }
+        fence.inputWaits = { [weak self] in self?.queueHoldsInput == true }
     }
 
     /// The host asked the server for a new size for this pane (true), or that ended: the pane
@@ -784,6 +800,10 @@ public final class TerminalStream {
     /// nothing; a typed path or a key's action tells the user, once per fence).
     public func noteFenceDrop() { fence.noteDropped() }
 
+    /// The sink shows a picture of a newer screen over its own while the stream catches up. Keys
+    /// held so far are dropped, and none is held or sent until the fence is down.
+    public func screenCovered() { fence.screenCovered() }
+
     public func start() {
         stopped = false
         isParked = false
@@ -807,11 +827,14 @@ public final class TerminalStream {
         live = false
         waitingForControl = false
         token = nil
+        snapshotSerial += 1
         failedStarts = 0
         attachRetries = 0
         dropInput()
         fence.reset()
         hasScreen = false
+        decoding = nil
+        keptFrame = false
         // A write still out ends on its own; a read waiting for this pane's input waits no more.
         hasPendingInput = false
         control.inputActivity.remove(ObjectIdentifier(self))
@@ -840,14 +863,13 @@ public final class TerminalStream {
         waitingForControl = false
         failedStarts = 0
         attachRetries = 0
-        unansweredPing = nil
         dropInput()
         fence.reset()
         hasPendingInput = false
         control.inputActivity.remove(ObjectIdentifier(self))
         control.streamStopped(self)
         // The resume window runs from the moment the socket goes; an earlier drop keeps its time.
-        if live || droppedAt == nil { droppedAt = .now }
+        if live || droppedAt == nil { droppedAt = now() }
         live = false
         endSnapshotTurn()
         ws?.abort()
@@ -865,6 +887,9 @@ public final class TerminalStream {
         stopped = false
         control.streamStarted(self)
         fence.raise(exact: hasScreen)
+        // A screen that came before the park is still to replace the one on show, and the stream
+        // will not say so again: keys go only if it brings the same screen.
+        if decoding != nil { fence.changed() }
         let myGen = gen
         Task {
             guard myGen == self.gen, !self.stopped else { return }
@@ -880,8 +905,14 @@ public final class TerminalStream {
     public func returned() {
         guard !stopped, live, !fence.isUp, snapshotState == .none else { return }
         fence.raise(exact: hasScreen)
-        // A screen read that is out ends with the arrival.
-        if !resyncing { fence.arrived() }
+        arriveIfCurrent()
+    }
+
+    /// The one way to the fence's `arrived()`. Of a WELCOME, a snapshot's end, a screen read's end
+    /// and the pong of a return, whichever comes last is the arrival: nothing else may be out.
+    private func arriveIfCurrent() {
+        guard live, snapshotState == .none, !resyncing, wakeCheck == nil else { return }
+        fence.arrived()
     }
 
     deinit {
@@ -901,6 +932,7 @@ public final class TerminalStream {
         waitingForControl = false
         // The old stream is over: a status 1000 close ends it on the server.
         token = nil
+        snapshotSerial += 1
         endSnapshotTurn()
         ws?.close()
         ws = nil
@@ -934,6 +966,12 @@ public final class TerminalStream {
         guard session != sessionID else { return }
         sessionID = session
         token = nil
+        // The fence goes up first, so what is typed from here on doesn't go without what is lost. Its
+        // notice is for what never left; a message that had begun to leave says itself what became of it.
+        if !stopped, inFlight && textIsOut || queueHoldsInput {
+            fence.raise(exact: hasScreen)
+            if queueHoldsInput || fence.heldCount > 0, !queueHoldsBegunMessage { fence.noteDropped() }
+        }
         dropInput()
         guard !stopped else { return }
         restart()
@@ -953,13 +991,33 @@ public final class TerminalStream {
 
     /// How long `wake()` waits for the data socket to answer a ping before it drops it, when
     /// the control connection has no verdict to wait for (the app was not in the background).
+    /// Bytes that came meanwhile earn the socket the same time again (`judge`).
     var wakeTimeout: Duration = .milliseconds(2500)
     /// After the background the stream has no deadline of its own: it follows the control
     /// connection's verdict. Once that connection has answered, a data socket that still has
     /// not gets this long, then it is dropped.
     var wakeGrace: Duration = .milliseconds(500)
-    /// The socket `wake()` pinged, until it answers.
-    private var unansweredPing: ObjectIdentifier?
+    /// The longest a data socket's own bytes keep it without its pong. A RESUME then costs one
+    /// handshake, and brings nothing twice.
+    private static let wakeCap: Duration = .seconds(60)
+
+    /// The data socket's check at a return to the front.
+    private struct WakeCheck {
+        /// Tells one return's ping from the next one's.
+        let serial: Int
+        /// `received` when it was last looked at.
+        var seen: UInt64
+        var waited = Duration.zero
+        /// The wait that judges it. Nil while the control connection's verdict is still to come.
+        var wait: Int?
+    }
+    /// Open from the ping until its pong, the drop, or the end of that socket (`ws`). The fence
+    /// stays up meanwhile (`arriveIfCurrent`).
+    private var wakeCheck: WakeCheck?
+    /// Counts checks and their waits.
+    private var wakeSerial = 0
+    /// The app left the front and the host keeps the frame of that moment on show (`leftFront`).
+    private var keptFrame = false
 
     /// The wait of a handshake's deadline. Apart from `sleep`, which tests skip: skipping this
     /// one would end every handshake at once. A test ends it by hand.
@@ -1009,7 +1067,8 @@ public final class TerminalStream {
     /// Counts the early sockets kept through a wait, so that one's age limit does nothing
     /// for a later one.
     private var earlySerial = 0
-    /// The time, for an early socket's age. Tests set it.
+    /// The time: an early socket's age, how long ago the stream dropped, and the limit of
+    /// `sendOnce`. Tests set it.
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
     /// The wait for a kept early socket's age limit. Apart from `sleep`, which tests skip:
     /// skipping this one would close every kept socket at once.
@@ -1035,7 +1094,7 @@ public final class TerminalStream {
         guard mayOpen, let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return nil }
         let opened = OpenedSocket(socket, at: now())
         // The handshake's one deadline starts here and covers the wait for the ticket too.
-        opened.clock = HandshakeClock(seconds: control.dataHandshakeDeadline, sleep: handshakeSleep) { [weak opened] in
+        opened.clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak opened] in
             guard let opened, !opened.closed else { return }
             opened.closed = true
             opened.socket.close()
@@ -1063,19 +1122,22 @@ public final class TerminalStream {
     /// there. A RESUME keeps its token, and the stream waits for the control connection's
     /// verdict after the return; the handshake it makes then has a deadline of its own.
     func enteredBackground() {
+        // No socket is judged there. The verdict after the return judges it (`settleCheck`), or
+        // `wake()` checks it anew.
+        wakeCheck?.wait = nil
         handshakeClock?.expireNow()
         dropEarly()
         endSnapshotTurn()
     }
 
     /// Sets the one deadline of `socket`'s handshake: the connect deadline of the path the
-    /// phone is on (`RexControl.dataHandshakeDeadline`). When it passes, the socket's wait is
+    /// phone is on (`RexControl.dataHandshakeWait`). When it passes, the socket's wait is
     /// ended: a RESUME is dropped with no close frame (`abort`), so the server keeps the stream
     /// and the token stays good; a HELLO is closed with status 1000, which also ends a stream
     /// the server may have opened for it. It does nothing for a stream that has moved on (`gen`).
     private func beginHandshake(_ socket: any StreamSocket, fresh: Bool, gen myGen: Int) -> HandshakeClock {
         handshakeClock?.end()
-        let clock = HandshakeClock(seconds: control.dataHandshakeDeadline, sleep: handshakeSleep) { [weak self, weak socket] in
+        let clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak self, weak socket] in
             guard let self, let socket, myGen == self.gen, !self.stopped else { return }
             if fresh { socket.close() } else { socket.abort() }
         }
@@ -1127,38 +1189,86 @@ public final class TerminalStream {
     /// is dropped (`abort`, no status 1000). When that is follows the control connection, which
     /// alone judges a host after the background (`RexControl.awaitsVerdict`): no pong there
     /// drops this socket with it (`hostDied()`), and a pong there gives this one `wakeGrace`
-    /// more. Without a verdict to wait for, the socket has `wakeTimeout`. Either way the stream
+    /// more. Without a verdict to wait for, the socket has `wakeTimeout`. A socket whose bytes
+    /// come has longer (`judge`): its pong is behind them. Either way the stream
     /// goes on with a RESUME while the server keeps it, with no new snapshot, once the control
     /// connection lets it (`mayOpen`), else with a fresh start. A socket that answers is live,
     /// and nothing happens.
     public func wake() {
+        checkSocket()
+        guard keptFrame else { return }
+        keptFrame = false
+        fence.mustCompare()
+    }
+
+    /// The app leaves the front, or the pane's window does, and the host keeps this frame on show
+    /// until the return has caught up, while the stream runs on. What the program writes until the
+    /// next `wake()` is on no screen the user sees, whether the fence was up for it or not. That
+    /// `wake()` has to come, on screen or off it: a fence that is up for a check waits for it.
+    public func leftFront() { keptFrame = true }
+
+    /// Raises the fence and asks the data socket, on that socket, whether it still works.
+    private func checkSocket() {
         guard !stopped, live, let socket = ws else { return }
-        let myGen = gen, sleep = self.sleep, timeout = wakeTimeout
-        let id = ObjectIdentifier(socket)
-        unansweredPing = id
+        let myGen = gen
+        wakeSerial += 1
+        let serial = wakeSerial
+        wakeCheck = WakeCheck(serial: serial, seen: received)
         // Until the socket answers, nobody knows what the program wrote meanwhile.
         fence.raise(exact: hasScreen)
         Task { [weak self] in
-            let answered = (try? await socket.ping()) != nil
-            guard let self, self.unansweredPing == id else { return }
-            self.unansweredPing = nil
+            let answered = (try? await socket.pingBehindMessages()) != nil
+            guard let self, self.wakeCheck?.serial == serial else { return }
+            self.wakeCheck = nil
             // The waiting `receive` fails with the socket and handles the drop.
-            if !answered {
-                self.drop(socket, gen: myGen)
-            } else if myGen == self.gen, self.live, self.snapshotState == .none, !self.resyncing {
-                // A stream still receiving its snapshot, or reading its screen, arrives when that
-                // ends, not now.
-                self.fence.arrived()
+            guard answered else { return self.drop(socket, gen: myGen) }
+            // Under a kept frame it is an earlier return's pong, and may be as old as that: the
+            // next `wake()` checks anew.
+            if !self.keptFrame { self.arriveIfCurrent() }
+        }
+        // The control connection's verdict decides (`settleCheck()`, `hostDied()`).
+        if !control.awaitsVerdict { judge(after: silence(wakeTimeout)) }
+    }
+
+    /// The silence a checked socket may keep: `plain`, or the connect deadline while a snapshot
+    /// arrives. Rex sends one in messages of 65,536 bytes, and nothing shows of a message before it
+    /// is whole: 8 s at 8 KB/s.
+    private func silence(_ plain: Duration) -> Duration {
+        snapshotState == .none ? plain : max(plain, .seconds(control.dataHandshakeWait.seconds))
+    }
+
+    /// Drops the checked socket if it stays silent for `first`. While its bytes come, its pong is
+    /// behind them: it is looked at again every `wakeTimeout` (`silence`), for `wakeCap` in all. A
+    /// newer wait takes the place of this one.
+    private func judge(after first: Duration) {
+        guard let check = wakeCheck else { return }
+        wakeSerial += 1
+        let mine = wakeSerial, sleep = self.sleep
+        wakeCheck?.wait = mine
+        Task { [weak self] in
+            var next = min(first, Self.wakeCap - check.waited)
+            while true {
+                await sleep(next)
+                guard let self, var check = self.wakeCheck, check.wait == mine, let socket = self.ws else { return }
+                // No pong comes past a message that nobody reads: `resumeReading()` starts over.
+                guard !self.readingPaused else { return }
+                check.waited += next
+                guard check.seen != self.received, check.waited < Self.wakeCap else {
+                    self.wakeCheck = nil
+                    self.drop(socket, gen: self.gen)
+                    return
+                }
+                check.seen = self.received
+                self.wakeCheck = check
+                next = min(self.silence(self.wakeTimeout), Self.wakeCap - check.waited)
             }
         }
-        // The control connection's verdict decides (`controlAnswered()`, `hostDied()`).
-        guard !control.awaitsVerdict else { return }
-        Task { [weak self] in
-            await sleep(timeout)
-            guard let self, self.unansweredPing == id else { return }
-            self.unansweredPing = nil
-            self.drop(socket, gen: myGen)
-        }
+    }
+
+    /// The control connection works, so a check that waited for its verdict is judged now.
+    private func settleCheck() {
+        guard let check = wakeCheck, check.wait == nil else { return }
+        judge(after: silence(wakeGrace))
     }
 
     /// The host's control socket got no answer (`RexControl.hostDied`): this stream's socket is
@@ -1167,8 +1277,18 @@ public final class TerminalStream {
     func hostDied() {
         endSnapshotTurn()
         guard !stopped, let socket = ws else { return }
-        unansweredPing = nil
+        wakeCheck = nil
         socket.abort()
+    }
+
+    /// The control connection's ping passed its deadline and waits on (`RexControl.controlLate`),
+    /// because bytes come on some socket of the computer. That says nothing about this one: the
+    /// pane takes no input until its own socket has answered. A pane whose snapshot or screen read
+    /// is under way takes none as it is, and its pong would be behind all of that. One that is
+    /// being checked goes on with that check.
+    func controlLate() {
+        guard snapshotState == .none, !resyncing, wakeCheck == nil else { return }
+        checkSocket()
     }
 
     /// Ends a socket that stopped answering, if it is still this stream's: its `receive` fails,
@@ -1187,6 +1307,8 @@ public final class TerminalStream {
 
     /// Goes on reading where `pauseReading()` stopped.
     public func resumeReading() {
+        // Its pong could not come while a message was unread.
+        if readingPaused, wakeCheck?.wait != nil { judge(after: silence(wakeTimeout)) }
         readingPaused = false
         wakeReader()
     }
@@ -1210,6 +1332,16 @@ public final class TerminalStream {
         retrySerial += 1
         attachRetries = 0
         echoCleared(.reconnected)
+        if live, !clientSurvives, let socket = ws {
+            // A new client's welcome says that the server has ended this stream, whatever the
+            // socket answered before.
+            wakeCheck = nil
+            fence.raise(exact: hasScreen)
+            drop(socket, gen: gen)
+        } else {
+            // The connection that owed a verdict on the return is gone, and this one is the verdict.
+            settleCheck()
+        }
         if waitingForControl, !stopped {
             waitingForControl = false
             let myGen = gen
@@ -1226,16 +1358,8 @@ public final class TerminalStream {
     /// owed a new start.
     private func controlAnswered() {
         // The host is there. A data socket that was pinged at the return and still has not
-        // answered gets a moment more, then it is taken for dead.
-        if let id = unansweredPing, let socket = ws, ObjectIdentifier(socket) == id, !stopped {
-            let myGen = gen, sleep = self.sleep, grace = wakeGrace
-            Task { [weak self] in
-                await sleep(grace)
-                guard let self, self.unansweredPing == id else { return }
-                self.unansweredPing = nil
-                self.drop(socket, gen: myGen)
-            }
-        }
+        // answered gets a moment more, then it is taken for dead, unless its bytes come.
+        settleCheck()
         guard waitingForControl, !stopped, mayOpen else { return }
         retrySerial += 1
         waitingForControl = false
@@ -1262,7 +1386,7 @@ public final class TerminalStream {
     /// since, and the time it keeps a stream for hasn't passed.
     private var canResume: Bool {
         guard token != nil, let droppedAt else { return false }
-        return ContinuousClock.now - droppedAt < resumeWindow
+        return now() - droppedAt < resumeWindow
     }
 
     /// The control connection's client count when this stream was last welcomed
@@ -1317,11 +1441,22 @@ public final class TerminalStream {
 
     /// The sink could not restore a Ghostty snapshot it had accepted. Redraws from
     /// `terminal.format` on the open data stream (no reconnect), and stops using snapshots.
-    public func snapshotRestoreFailed() {
-        guard !ghosttySnapshotFailed else { return }
+    ///
+    /// `serial` is the `snapshotSerial` the snapshot ended under: a failure from before a
+    /// restart says nothing about the new stream's snapshot, and is ignored. The sink reports it
+    /// before it answers a `streamWhenParsed` asked after the snapshot.
+    public func snapshotRestoreFailed(of serial: Int) {
+        guard serial == snapshotSerial, !ghosttySnapshotFailed else { return }
         ghosttySnapshotFailed = true
         switch snapshotState {
         case .none:
+            // No stream to read beside: the next RESUME reads first (`acceptWelcome`).
+            guard live else {
+                owesScreenRead = true
+                return
+            }
+            // The snapshot's end was no arrival after all: the read's is.
+            fence.raise(exact: hasScreen)
             readScreenAndRedraw()
         case .awaiting, .restoring:
             // The snapshot is still on its way. It gets no more parts, and its framing is no
@@ -1350,8 +1485,9 @@ public final class TerminalStream {
             endSnapshotTurn()
             if ok, complete {
                 snapshotState = .none
-                hasScreen = true
-                fence.arrived()
+                let serial = snapshotSerial
+                screenGiven { $0.snapshotSerial == serial && !$0.ghosttySnapshotFailed }
+                arriveIfCurrent()
                 return true
             }
         } else if ok {
@@ -1363,6 +1499,20 @@ public final class TerminalStream {
         snapshotState = .refused
         endSnapshotTurn()
         return false
+    }
+
+    /// The sink was given a whole screen, a snapshot or a text. It may still be decoding or parsing
+    /// it: the pane has a screen only once that is done and `worked`.
+    private func screenGiven(worked: @escaping @MainActor (TerminalStream) -> Bool = { _ in true }) {
+        screensGiven += 1
+        let mine = screensGiven
+        decoding = mine
+        let parsed: @MainActor () -> Void = { [weak self] in
+            guard let self, self.decoding == mine else { return }
+            self.decoding = nil
+            if worked(self) { self.hasScreen = true }
+        }
+        if let sink { sink.streamWhenParsed(parsed) } else { parsed() }
     }
 
     /// How often the data stream has said the pane's size (its `resize` message) since it began.
@@ -1407,8 +1557,10 @@ public final class TerminalStream {
                 sink?.streamReset(cols: serverCols, rows: serverRows)
                 sink?.streamResized(cols: serverCols, rows: serverRows, owner: owner)
                 sink?.streamSnapshot(screen)
-                hasScreen = true
-                if live { fence.arrived() }
+                screenGiven()
+                // Before the gate, which asks for it. The sink may have asked for a newer read.
+                if mySeq == resyncSeq { resyncing = false }
+                arriveIfCurrent()
             } catch {
                 guard myGen == gen, mySeq == resyncSeq, !stopped else { return }
                 restart()
@@ -1422,7 +1574,7 @@ public final class TerminalStream {
         guard resyncing else { return }
         resyncing = false
         resyncSeq += 1
-        readWasCut = true
+        owesScreenRead = true
     }
 
     /// - Parameter kept: the early socket of the start that waited for its session's attach,
@@ -1442,8 +1594,8 @@ public final class TerminalStream {
         endSnapshotTurn()
         wakeReader()
         resyncing = false
-        readWasCut = false
-        snapshotState = .none
+        // `snapshotState` stays with the old stream's filter until the WELCOME (`beginStream`):
+        // a start that never sends its HELLO leaves that stream to a RESUME.
         live = false
         waitingForControl = false
         let myGen = gen
@@ -1470,7 +1622,7 @@ public final class TerminalStream {
                 sink?.streamReset(cols: serverCols, rows: serverRows)
                 sink?.streamResized(cols: serverCols, rows: serverRows, owner: owner)
                 sink?.streamSnapshot(initial)
-                hasScreen = true
+                screenGiven()
             }
 
             // On cellular, the unseen panes of a host get their fresh snapshots one at a time
@@ -1818,14 +1970,14 @@ public final class TerminalStream {
         live = true
         sink?.streamStatus(.live)
         // A resume goes on where it stopped, and a stream without a snapshot was just seeded:
-        // what comes now is new. A snapshot arrives first otherwise (`handleSnapshot`).
-        // Unless a screen read was cut by a park or a drop: it runs again, and the fence waits
-        // for it.
-        if readWasCut {
-            readWasCut = false
+        // what comes now is new. Unless a snapshot is still to come, or its rest is: its end is
+        // the arrival (`handleSnapshot`), or the read that stands in for it. An owed screen read
+        // runs now, and the fence waits for it.
+        if owesScreenRead {
+            owesScreenRead = false
             readScreenAndRedraw()
-        } else if !fresh || !collectSnapshot {
-            fence.arrived()
+        } else {
+            arriveIfCurrent()
         }
     }
 
@@ -1858,6 +2010,8 @@ public final class TerminalStream {
     /// A fresh stream starts: byte count zero and a new filter. (Internal for tests.)
     func beginStream(nonce nn: UInt64, collectSnapshot: Bool) {
         nonce = nn
+        snapshotSerial += 1
+        owesScreenRead = false
         received = 0
         sizesSaid = 0
         filter = APCFilter(nonce: nn, passesSnapshot: collectSnapshot)
@@ -1927,7 +2081,7 @@ public final class TerminalStream {
         // says what comes next (`moved(to:)`, `moveFailed()`). The screen stays, behind the fence.
         if isMoving {
             fence.raise(exact: hasScreen)
-            droppedAt = .now
+            droppedAt = now()
             dropWhileMoving = code
             return
         }
@@ -1942,7 +2096,7 @@ public final class TerminalStream {
     /// ends as any closed pane.
     private func holdClose(code: Int, gen myGen: Int) {
         fence.raise(exact: hasScreen)
-        droppedAt = .now
+        droppedAt = now()
         isMoving = true
         dropWhileMoving = code
         closeHeld = true
@@ -1977,7 +2131,7 @@ public final class TerminalStream {
         }
         fence.raise(exact: hasScreen)
         sink?.streamStatus(.reconnecting)
-        droppedAt = .now
+        droppedAt = now()
         // 1013: the server dropped the stream (e.g. too much output piled up); a resume can't work.
         if code == 1013 { token = nil }
         let sleep = self.sleep, delay = resumeDelay
@@ -2042,7 +2196,8 @@ public final class TerminalStream {
     //   (`onActionFailed`).
     //
     // A message and its Return (`send(_:thenAlone:)`) take several writes and have one fate
-    // (`Message`): once a piece of it is refused or dropped, nothing further of it is sent.
+    // (`Message`): once a piece of it failed or was dropped, nothing further of it is sent. If a
+    // piece had arrived, what was queued behind it goes too: a Return there would run the half line.
 
     /// Each item carries the sequence number of the last input call it holds, and a text the
     /// message it is a piece of. A message's pieces stand together in the queue and are never
@@ -2061,11 +2216,18 @@ public final class TerminalStream {
         var message: Message? {
             if case .text(_, _, let message) = self { message } else { nil }
         }
+
+        /// Dropped with the queue, nobody is told what became of it: keys, and a key's action.
+        var endsUntold: Bool {
+            switch self {
+            case .text(_, _, let message): message == nil
+            case .work(let work, _): work.once == nil
+            }
+        }
     }
     /// One thing to send, however many writes it takes, and who hears what became of it.
     @MainActor
     private final class Message {
-        private var leaving: [@MainActor () -> Void] = []
         private var ended: [@MainActor (Delivery) -> Void] = []
         private var stills: [@MainActor () -> Bool] = []
         /// The server took a piece of it.
@@ -2073,21 +2235,13 @@ public final class TerminalStream {
         /// What was left of it was dropped while a piece was out: that piece's answer ends it.
         var cut = false
 
-        func add(still: (@MainActor () -> Bool)?, leaving: (@MainActor () -> Void)?, ended: @escaping @MainActor (Delivery) -> Void) {
+        func add(still: (@MainActor () -> Bool)?, ended: @escaping @MainActor (Delivery) -> Void) {
             if let still { stills.append(still) }
-            if let leaving { self.leaving.append(leaving) }
             self.ended.append(ended)
         }
 
         /// Its sender still wants it sent. Asked right before each piece leaves.
         var isWanted: Bool { stills.allSatisfy { $0() } }
-
-        /// A piece is about to leave: said for the first one.
-        func leaves() {
-            let told = leaving
-            leaving = []
-            for tell in told { tell() }
-        }
 
         /// It is over; only the first word counts. A message that stops after a piece of it
         /// arrived was neither unsent nor refused.
@@ -2111,6 +2265,8 @@ public final class TerminalStream {
         /// Set for input that goes once or not at all (`sendOnce`): told how it ended, always,
         /// and never reported through `onActionFailed`.
         var once: (@MainActor (Delivery) -> Void)?
+        /// The terminal said it by itself (`isFocusReport`): losing it leaves nothing half typed.
+        var focusReport = false
         let run: @MainActor () async throws -> Void
     }
     private enum Fate { case unsent, refused, unknown }
@@ -2123,6 +2279,11 @@ public final class TerminalStream {
         var fence: Int
         var live: Bool
     }
+    /// What input made now would be meant for.
+    public var inputStamp: InputStamp {
+        InputStamp(raises: fence.raises, fenced: fence.isUp, connection: connectEpoch, connected: link.isConnected, input: inputEpoch, losses: fence.losses)
+    }
+
     private var moment: Moment { Moment(input: inputEpoch, connection: connectEpoch, fence: fence.epoch, live: live) }
 
     /// What is still to send, oldest first. Text typed in a row is one item.
@@ -2148,6 +2309,7 @@ public final class TerminalStream {
     private var inputEpoch = 0
     private var inputRetryScheduled = false
     /// A slow action (a Lua function may run for seconds) holds typing back at most this long.
+    /// A write (`sendOnce`, a report of its own) holds it until its answer, as typed text does.
     var actionHold: Duration = .milliseconds(1500)
 
     /// Types `bytes` into the terminal. Returns false if they were dropped, which happens in two
@@ -2165,10 +2327,13 @@ public final class TerminalStream {
     /// write may carry (a paste) goes as consecutive writes, each after the one before it was
     /// answered (`cutFront`). See the note above for what happens when the connection breaks in
     /// the middle of a write: it drops the rest of a long paste too.
+    ///
+    /// `edit`: the keyboard typed these bytes, so predicted echo may take several characters as
+    /// typing (`EchoInputClassifier.classify(edit:)`). It changes nothing that is sent.
     @discardableResult
-    public func send(_ bytes: [UInt8]) -> Bool { send(bytes, report: false) }
+    public func send(_ bytes: [UInt8], edit: Bool = false) -> Bool { send(bytes, report: false, edit: edit) }
 
-    private func send(_ bytes: [UInt8], report: Bool) -> Bool {
+    private func send(_ bytes: [UInt8], report: Bool, edit: Bool = false) -> Bool {
         guard !bytes.isEmpty else { return true }
         guard !stopped, let text = String(bytes: bytes, encoding: .utf8) else {
             if !report { onInputDropped?() }
@@ -2179,23 +2344,23 @@ public final class TerminalStream {
             _ = noteInput(EchoInputClassifier.boundary(bytes))
             return true
         }
-        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes),
-                            typing: !(report && Self.isFocusReport(bytes)))
-        append(text, through: seq, now: true)
+        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes)
+                                : edit ? EchoInputClassifier.classify(edit: bytes) : EchoInputClassifier.classify(bytes))
+        append(text, through: seq)
         return true
     }
 
-    /// Types `bytes`, then `after` as a write of its own: it leaves once the write before it has
+    /// Types `bytes`, then `after`, if there is any, as a write of its own: it leaves once the write before it has
     /// been answered, and is never joined with it or with what is typed around them. Compose's
-    /// message and its Return, so a program reads the two apart. Behind the fence both are held
+    /// message and its Return, so a program reads the two apart, or a paste that was asked about. Behind the fence both are held
     /// together, as typed keys are, and go as one write only if the screen was exact. Returns
     /// false when they were dropped.
     ///
     /// The two are one message with one fate, also when `bytes` takes several writes. `still` is
     /// asked in the turn each of its writes would leave, right before it does, however long the
     /// message waited (other input, a connection, the fence): false drops it there, `.unsent`
-    /// when nothing of it had left, and what is queued behind it goes on. `leaving`
-    /// is called once, in the turn its first write leaves and before it does. `ended` is told
+    /// when nothing of it had left. What is queued behind a message that stops goes with it, as
+    /// it was typed assuming the message arrived. `ended` is told
     /// once what became of it, now or much later, and is the only one told: `.unsent` when it
     /// was dropped here (the fence, a queue that was emptied, a stream that stopped) and
     /// `.refused` when the server took none of it, `.partial` when that happened after a piece
@@ -2203,9 +2368,8 @@ public final class TerminalStream {
     /// which would answer whatever is on screen.
     @discardableResult
     public func send(_ bytes: [UInt8], thenAlone after: [UInt8], still: (@MainActor () -> Bool)? = nil,
-                     leaving: (@MainActor () -> Void)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
-        guard !stopped, let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
+        guard !stopped, !(bytes.isEmpty && after.isEmpty), let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
             ended(.unsent)
             return false
@@ -2213,28 +2377,32 @@ public final class TerminalStream {
         if fence.isUp {
             // First: a fence that holds nothing any more drops it at once (`onDiscarded`).
             let message = heldMessage ?? Message()
-            message.add(still: still, leaving: leaving, ended: ended)
+            message.add(still: still, ended: ended)
             heldMessage = message
             return send(bytes + after)
         }
         let message = Message()
-        message.add(still: still, leaving: leaving, ended: ended)
+        message.add(still: still, ended: ended)
         // Both are queued before anything leaves: the first answer may come at once.
         if !text.isEmpty { inputQueue.append(.text(text, through: noteInput(EchoInputClassifier.classify(bytes)), of: message)) }
-        inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message))
-        pump(now: true)
+        if !tail.isEmpty { inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message)) }
+        pump()
         return true
     }
 
     /// The messages the fence holds, as one: they go in one write.
     private var heldMessage: Message?
 
-    /// The fence dropped what it held.
+    /// The fence dropped what it held, and drops what is typed behind that itself.
     private func endHeldMessage() {
-        let message = heldMessage
+        guard let message = heldMessage else { return }
         heldMessage = nil
-        message?.ends(.unsent)
+        fence.countLoss()
+        message.ends(.unsent)
     }
+
+    /// Whether something waits in the queue that isn't a focus report alone.
+    private var queueHoldsInput: Bool { inputQueue.contains { !Self.isFocusReport($0) } }
 
     /// Whether a message in the queue has a piece that arrived or is out.
     private var queueHoldsBegunMessage: Bool {
@@ -2253,13 +2421,21 @@ public final class TerminalStream {
     @discardableResult
     public func send(report bytes: [UInt8]) -> Bool {
         guard !fence.isUp else { return false }
-        return send(bytes, report: true)
+        // Losing one loses nothing typed, so it never goes as text.
+        return Self.isFocusReport(bytes) ? send(report: bytes, left: {}) : send(bytes, report: true)
     }
 
     /// The pane came to the front or left it: the one report that nobody's hand made. It changes
     /// nothing in what a program is being told, unlike a click or a wheel turn.
-    private static func isFocusReport(_ bytes: [UInt8]) -> Bool {
+    public static func isFocusReport(_ bytes: [UInt8]) -> Bool {
         bytes == [0x1b, 0x5b, 0x49] || bytes == [0x1b, 0x5b, 0x4f]
+    }
+
+    private static func isFocusReport(_ item: InputItem) -> Bool {
+        switch item {
+        case .text: false
+        case .work(let work, _): work.focusReport
+        }
     }
 
     /// What the fence held and lets through: checked as UTF-8 when it was typed. With a message
@@ -2271,14 +2447,13 @@ public final class TerminalStream {
         append(text, through: noteInput(EchoInputClassifier.boundary(bytes)), of: message)
     }
 
-    /// `now`: typed in this turn, so it may leave in it (`pump(now:)`).
-    private func append(_ text: String, through seq: Int, of message: Message? = nil, now: Bool = false) {
+    private func append(_ text: String, through seq: Int, of message: Message? = nil) {
         if message == nil, case .text(let have, _, nil)? = inputQueue.last {
             inputQueue[inputQueue.count - 1] = .text(have + text, through: seq, of: nil)
         } else {
             inputQueue.append(.text(text, through: seq, of: message))
         }
-        pump(now: now)
+        pump()
     }
 
     @discardableResult
@@ -2287,19 +2462,19 @@ public final class TerminalStream {
     /// Sends the next item, unless one is out, the queue is empty, there is no connection
     /// (`controlConnected()` pumps again) or the fence is up (it pumps when it comes down).
     ///
-    /// `now`: text was just typed. If nothing is out, its write is handed to the socket before
-    /// this returns (`StreamLink.start`), so the key doesn't wait for a task to start, nor for
-    /// what the caller still does in this turn of the main actor. Every other pump (the answer
-    /// of the request before, the fence coming down, a reconnect, a retry) and every item that
-    /// isn't text starts its request in a task, as before. Either way the item is in flight
-    /// before its request starts, and its end goes through `finished`.
-    private func pump(now: Bool = false) {
+    /// A write of text is handed to the socket before this returns (`StreamLink.start`), so it
+    /// doesn't wait for a task to start, and nothing can change between its turn and its request.
+    /// Where the link can't take it now, and for every item that isn't text, the request starts in
+    /// a task: the write names the session it was typed in, and a piece of a message goes only if
+    /// nothing changed since its turn. Either way the item is in flight before its request
+    /// starts, and its end goes through `finished`.
+    private func pump() {
         // Nothing leaves while the screen may be behind: the queue waits for the fence.
         guard !inFlight, !stopped, !inputQueue.isEmpty, link.isConnected, !fence.isUp else { return }
         if let message = inputQueue.first?.message, !message.isWanted {
             dropFirst(message)
             // From the top: whoever heard that it ended may have sent something.
-            return pump(now: now)
+            return pump()
         }
         // In flight first, so the stream never looks idle between the two.
         inFlight = true
@@ -2313,7 +2488,6 @@ public final class TerminalStream {
         if let observer = writeObserver { observer.left(through: seq(item)) }
         switch item {
         case .text(let text, _, let message):
-            message?.leaves()
             // The round trip runs from here, so time spent waiting in the queue never counts.
             // Without a gate nothing is timed.
             let timed = echoGate.map { _ in Flight(started: echoNow(), syncMark: syncCalls?.mark) }
@@ -2322,12 +2496,16 @@ public final class TerminalStream {
                 self.finished(item, failure: failure, id: id, epoch: epoch, timed: timed)
             }
             let write = writeRequest(text)
-            if now, link.start(write.method, write.payload, answer: { reply in
+            if link.start(write.method, write.payload, answer: { reply in
                 if case .failure(let error) = reply { ended(error) } else { ended(nil) }
             }) { return }
+            let stamp = inputStamp
             Task {
                 var failure: Error?
-                do { _ = try await self.blockCall("com.superlogical.terminal.write", args: ["data": text]) } catch { failure = error }
+                do {
+                    if let message, self.inputStamp != stamp || !message.isWanted { throw Outdated() }
+                    _ = try await self.link.call(write.method, write.payload)
+                } catch { failure = error }
                 ended(failure)
             }
         case .work(let work, _):
@@ -2336,7 +2514,9 @@ public final class TerminalStream {
                 do { try await work.run() } catch { failure = error }
                 self.finished(item, failure: failure, id: id, epoch: epoch)
             }
-            // Typing goes on after `actionHold` even if the action hasn't answered.
+            // Typing goes on after `actionHold` even if the action hasn't answered. Not behind a
+            // write: Rex doesn't order writes, so the next one could overtake it.
+            guard work.once == nil else { return }
             let sleep = self.sleep, hold = actionHold
             Task { [weak self] in
                 await sleep(hold)
@@ -2347,12 +2527,14 @@ public final class TerminalStream {
         }
     }
 
-    /// What is left of `message`, whose turn it is and nothing of which is out, never leaves.
+    /// What is left of `message`, whose turn it is and nothing of which is out, never leaves, nor
+    /// does what was typed behind it.
     private func dropFirst(_ message: Message) {
         while let next = inputQueue.first, next.message === message {
             inputQueue.removeFirst()
             echoCleared(.dropped, through: seq(next))
         }
+        dropBehind(.dropped)
         onInputDropped?()
         message.ends(.unsent)
     }
@@ -2423,9 +2605,10 @@ public final class TerminalStream {
             // input still queued.
             echoAnswered(through: acknowledged(by: item), at: now)
         }
-        // Typed text that did not arrive, or may not have. Not text that goes again (below).
+        // Typed text that did not arrive, or may not have. Not text that goes again (below), which
+        // a message never does.
         // One out at a `park()` was told of then (`dropInput`): what is typed since is not lost.
-        if let failure, case .text = item, epoch == inputEpoch, !(current && Self.fate(of: failure) == .unsent) {
+        if let failure, case .text = item, epoch == inputEpoch, !(current && item.message == nil && Self.fate(of: failure) == .unsent) {
             onInputDropped?()
         }
         if let message = item.message,
@@ -2438,9 +2621,12 @@ public final class TerminalStream {
             let delivery = Delivery(failure: failure)
             // Nobody knows whether it ran: what was typed behind it goes, as for a key.
             if delivery == .unknown, current, epoch == inputEpoch {
-                dropQueue(echo: .unknown)
+                // The report's loss is no news, but keys that go with it are. A message, and input that
+                // goes once, say so themselves, after this.
+                if work.focusReport, inputQueue.contains(where: \.endsUntold) { onActionFailed?(.inputLost) }
+                dropQueue(ended: true, echo: .unknown, lost: !work.focusReport)
             } else if failure != nil, epoch == inputEpoch {
-                echoCleared(delivery == .unknown ? .unknown : .refused, through: seq(item))
+                echoCleared(delivery == .unknown ? .unknown : .refused, through: acknowledged(by: item))
             }
             once(delivery)
             if current { pump() }
@@ -2453,7 +2639,7 @@ public final class TerminalStream {
             return
         }
         if case .work(let work, _) = item, work.fromPalette {
-            paletteWorkFailed(work, failure: failure, current: current, through: seq(item))
+            paletteWorkFailed(work, failure: failure, current: current, through: acknowledged(by: item))
             return
         }
         switch Self.fate(of: failure) {
@@ -2471,14 +2657,14 @@ public final class TerminalStream {
             if link.isConnected { retryInputSoon() }
         case .unsent, .refused:
             // Dropped: text writes go silently, so the guesses for them go too.
-            echoCleared(.refused, through: seq(item))
+            echoCleared(.refused, through: acknowledged(by: item))
             if case .work(let work, _) = item, let action = work.action {
                 onActionFailed?(Self.unsent(failure) ? .actionNotSent(action: action, title: work.title)
                                                      : .actionRefused(action: action, title: work.title, code: Self.code(failure)))
             }
             if current { pump() }
         case .unknown:
-            if current { dropQueue(echo: .unknown) } else { echoCleared(.unknown, through: seq(item)) }
+            if current { dropBehind(.unknown) } else { echoCleared(.unknown, through: seq(item)) }
             if case .work(let work, _) = item, let action = work.action {
                 onActionFailed?(.actionLost(action: action, title: work.title))
             } else {
@@ -2496,6 +2682,8 @@ public final class TerminalStream {
             message.arrived = true
             // The rest of it is next in the queue, unless that was dropped meanwhile.
             if message.cut {
+                // What was typed since would run the part that arrived.
+                if live { dropBehind(.dropped) }
                 message.ends(.unsent)
             } else if inputQueue.first?.message !== message {
                 message.ends(.delivered)
@@ -2503,13 +2691,10 @@ public final class TerminalStream {
             return false
         }
         let delivery = Delivery(failure: failure)
-        // It never left: it goes first again, as any text does.
-        if delivery == .unsent, live, !message.cut { return false }
         if live {
-            var last = item
-            while let next = inputQueue.first, next.message === message { last = inputQueue.removeFirst() }
-            // Nobody knows whether it ran: what was typed behind it goes too, as for a key.
-            if delivery == .unknown { dropQueue(echo: .unknown) } else { echoCleared(.refused, through: seq(last)) }
+            while let next = inputQueue.first, next.message === message { inputQueue.removeFirst() }
+            // Also when none of it arrived: a Return typed behind it would run what stood there before.
+            dropBehind(delivery == .unknown ? .unknown : .refused)
         }
         message.ends(delivery)
         return true
@@ -2528,7 +2713,7 @@ public final class TerminalStream {
             echoCleared(.refused, through: through)
             onActionFailed?(.actionRefused(action: action, title: work.title, code: Self.code(failure)))
         case .unknown:
-            if current { dropQueue(echo: .unknown) } else { echoCleared(.unknown, through: through) }
+            if current { dropBehind(.unknown) } else { echoCleared(.unknown, through: through) }
         }
         if current { pump() }
     }
@@ -2556,22 +2741,43 @@ public final class TerminalStream {
 
     private func dropInput() {
         inputEpoch += 1
-        dropQueue(echo: .stopped)
         // Nobody will hear how the write that is out ends.
-        if inFlight, textIsOut { onInputDropped?() }
+        let outIsLost = inFlight && textIsOut
+        dropQueue(echo: .stopped, lost: outIsLost)
+        if outIsLost { onInputDropped?() }
     }
 
-    /// Empties the queue. Input that goes once or not at all is told that it never left. Every
-    /// guess goes with it (`echo` says why).
-    private func dropQueue(ended: Bool = false, echo reason: EchoClearReason = .dropped) {
+    /// What was typed behind input that is lost, or arrived in part, never goes without it: the
+    /// queue, and what the fence holds.
+    ///
+    /// Every way a message is given up on ends here while the stream goes on, whole or in part.
+    private func dropBehind(_ reason: EchoClearReason) {
+        dropQueue(ended: true, echo: reason, lost: true)
+    }
+
+    /// Empties the queue: the one place that does. Input that goes once or not at all is told that
+    /// it never left. Every guess goes with it (`echo` says why).
+    ///
+    /// Input dropped here counts as lost, whoever drops it, and what the fence holds behind it goes
+    /// too. So does input that is lost already (`lost`). A focus report alone is no input.
+    private func dropQueue(ended: Bool = false, echo reason: EchoClearReason, lost: Bool = false) {
         let dropped = inputQueue
         inputQueue.removeAll()
+        // Before anyone is told: whoever read the pane before this and would type there now sees
+        // that it changed.
+        if lost || dropped.contains(where: { !Self.isFocusReport($0) }) {
+            control.inputActivity.noteTyped(in: blockID)
+            fence.dropHeld()
+        }
         echoCleared(reason)
+        if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
+        // A message that had begun to leave says so last: its warning stays on screen.
+        var begun: Message?
         for item in dropped {
             switch item {
             case .text(_, _, let message?):
                 // With a piece of it out, that piece's answer says what became of the message.
-                if isOut(message) { message.cut = true } else { message.ends(.unsent) }
+                if isOut(message) { message.cut = true } else if message.arrived { begun = message } else { message.ends(.unsent) }
             case .text: break
             case .work(let work, _):
                 work.once?(.unsent)
@@ -2579,7 +2785,7 @@ public final class TerminalStream {
                 if ended, work.once == nil { work.ended?(false) }
             }
         }
-        if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
+        begun?.ends(.unsent)
     }
 
     /// How input that goes once or not at all (`sendOnce`), or a message (`send(_:thenAlone:)`), ended.
@@ -2617,16 +2823,16 @@ public final class TerminalStream {
     /// one request in flight, so what is typed meanwhile stays behind it. `still` is asked
     /// right before the write: false drops it, unsent. `settle` is waited out after the write, in
     /// the same turn: after an Esc, so a key typed right behind it is not read as Alt and that
-    /// key. Like every server call bound to a key, it holds typing back for `actionHold` at most.
+    /// key. Typing waits behind it until it is answered, as behind any text.
     @discardableResult
     public func sendOnce(text: String, within limit: Duration = .seconds(4),
                          hold: (@MainActor () -> Duration)? = nil, still: (@MainActor () -> Bool)? = nil,
                          settle: Duration = .zero, ended: @escaping @MainActor (Delivery) -> Void) -> Bool {
         // Behind the fence it is not sent later either: what it answered may be gone.
         guard !stopped, link.isConnected, !text.isEmpty, !fence.isUp else { ended(.unsent); return false }
-        let latest = ContinuousClock.now + limit
-        var work = Work(action: nil) { [link, sleep, write = writeRequest(text)] in
-            guard ContinuousClock.now <= latest else { throw RexError.unsent("too late") }
+        let latest = now() + limit
+        var work = Work(action: nil) { [link, sleep, now, write = writeRequest(text)] in
+            guard now() <= latest else { throw RexError.unsent("too late") }
             if let wait = hold?(), wait > .zero { await sleep(wait) }
             if let still, !still() { throw RexError.unsent("no longer wanted") }
             _ = try await link.call(write.method, write.payload)
@@ -2643,12 +2849,15 @@ public final class TerminalStream {
     @discardableResult
     public func send(report bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
         guard !stopped, !fence.isUp, !bytes.isEmpty, let text = String(bytes: bytes, encoding: .utf8) else { return false }
-        var work = Work(action: nil) { [link, write = writeRequest(text)] in
+        var work = Work(action: nil) { [link, fence, raises = fence.raises, write = writeRequest(text)] in
+            // The fence rose between its turn and here: dropped as behind it.
+            guard fence.raises == raises else { throw Outdated() }
             left()
             _ = try await link.call(write.method, write.payload)
         }
         work.once = { _ in }
-        enqueue(work, kind: EchoInputClassifier.boundary(bytes), typing: !Self.isFocusReport(bytes))
+        work.focusReport = Self.isFocusReport(bytes)
+        enqueue(work, kind: work.focusReport ? .focus : EchoInputClassifier.boundary(bytes), typing: !work.focusReport)
         return true
     }
 
@@ -2724,4 +2933,31 @@ public final class TerminalStream {
     public func release() async {
         _ = try? await link.call("session.disown_block", ["session_id": sessionID, "block_ids": [blockID]])
     }
+}
+
+/// What typed input was meant for: the screen and the connection of one moment
+/// (`TerminalStream.inputStamp`). Compared before the input is written: with another stamp it
+/// would reach a program state the user did not see.
+public struct InputStamp: Equatable, Sendable {
+    /// How many fences went up.
+    var raises: Int
+    /// The fence was up.
+    var fenced: Bool
+    /// How often the control connection connected, and whether it was up.
+    var connection: Int
+    public internal(set) var connected: Bool
+    /// Moves when the stream stops, parks or changes sessions.
+    var input: Int
+    /// How often input was lost, or arrived in part: a piece of it may stand in the program's line.
+    var losses: Int
+
+    /// The same moment but for the fence, which may have come down since: it judged what it held.
+    public func isSameBehindFence(as other: InputStamp) -> Bool {
+        var other = other
+        other.fenced = fenced
+        return self == other
+    }
+
+    /// Input was lost, or arrived in part, since `other`: whoever lost it told the user.
+    public func lostInput(since other: InputStamp) -> Bool { losses != other.losses }
 }

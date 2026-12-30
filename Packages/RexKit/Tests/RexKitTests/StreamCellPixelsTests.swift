@@ -89,7 +89,7 @@ final class StreamCellPixelsTests: XCTestCase {
             }
             link.replies["com.superlogical.terminal.size"] = reply
             let (s, sink) = stream(link)
-            s.snapshotRestoreFailed()
+            s.snapshotRestoreFailed(of: s.snapshotSerial)
             s.start()
             let live = await eventually { sink.statuses.last == .live }
             XCTAssertTrue(live)

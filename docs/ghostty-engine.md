@@ -82,6 +82,7 @@ that terminal's lock.
 | `rex.ghostty.feed` (serial queue, user-initiated) | one per `GhosttyCore` | parses bytes; resize, colors, reset, snapshot restore and history compression, in the order asked |
 | `rex.ghostty.render` (thread, user-interactive) | `GhosttyRenderThread.shared`, one per process | one `CADisplayLink` (60 to 120 Hz) and the cursor blink timer for all panes; builds and presents frames; exits with the last pane |
 | `rex.ghostty.glyphs` (thread, user-initiated) | `GhosttyGlyphWorker.shared` | rasterizes fallback glyphs and clusters with CoreText |
+| `rex.ghostty.picture` (serial queue, user-initiated) | `SnapshotPicture`, one per process | the still image of a slow snapshot's screen |
 | `rex.ghostty.find` (serial queue, user-initiated) | `GhosttyFind.queue`, one per process | find's passes for every pane: ticks, feeds, steps, closing (`GhosttyCore+Find.swift`) |
 
 Locks of one `GhosttyCore` (`GhosttyLock`, an `os_unfair_lock`):
@@ -153,8 +154,13 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
   guess beside the character that confirms it, or rows without the guess they were judged
   against. Every grid change from outside the parser (resize, reset, restore, theme, dropped
   output) clears the guesses in its own lock section.
-- **Drawing.** The row builder turns the overlay into three small instance lists (masks, glyphs,
-  underlines and the cursor) with a version of their own; rows keep their `rowsVersion` reuse.
+- **A hold's frame has its own guesses.** One slice can end an update and begin the next, as Codex
+  often does. So when a hold begins, a line in an agent's field is judged on the screen just finished
+  (`echoFinished`, inside the write), and only then does the held frame take the overlay. Rows
+  drawn while the update is open (a scroll, the 1 s limit) get none from a field (`echoUpdateBegan`).
+- **Drawing.** The row builder turns the overlay into three small instance lists (masks with the
+  cursor a program paints itself, glyphs, underlines and the cursor) with a version of their own;
+  rows keep their `rowsVersion` reuse.
   The renderer keeps them in their own buffers, one set per frame in flight, and fills a set only
   when its `EchoFill` (the lists' version and the cursor) differs from what it holds. A pane with
   no overlay has no buffers and builds nothing.
@@ -162,7 +168,8 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
   (one `nil` check per input call), `echoPublished` stays `nil`, and builder and renderer take
   the path without it. `EchoParityTests` holds that.
 - **Timers.** One `asyncAfter` on the feed queue for the predictor's next deadline (the 1.5 s
-  cap, the 300 ms slow signal), armed only while a guess is pending.
+  cap, the 300 ms slow signal, the 100 ms before a field's line is given up), armed only while a
+  guess is pending. The last one waits for a finished screen, so a cut update keeps no timer running.
 
 ## From bytes to a frame
 
@@ -271,9 +278,10 @@ A fresh stream (HELLO) starts with a snapshot; a resumed one (RESUME) does not.
    chunk's snapshot bytes are passed on as a view, as `GhosttySnapshotPart`s: `begin`, `bytes`…,
    `ready`, `bytes`…, `end(complete:)`, all before the first Rex message.
 2. **`TerminalHost.streamGhosttySnapshot`** joins the bytes on the main thread (`SnapshotBuffer`,
-   which refuses more than 16 MiB) and calls `restoreSnapshot` at `end(complete: true)`. It
-   ignores `ready` and decodes the whole snapshot at once; showing the screen at READY would only
-   matter for a long history over a slow link.
+   which refuses more than 16 MiB) and calls `restoreSnapshot` at `end(complete: true)`, which
+   decodes the whole snapshot at once. When the end takes more than 1 s after `ready`, the bytes
+   through READY are drawn as a still image meanwhile (`SnapshotPicture`, below;
+   [terminal.md](terminal.md), The early picture).
 3. **`GhosttyCore.restore`** runs on the feed queue, so it keeps its place among fed bytes:
    `ghostty_snapshot_decoder_new_buf`, history compression on, Kitty image storage 0, `_decode`,
    then the scrollback limits, clipboard and prompt callbacks and theme colors are set on the new
@@ -285,8 +293,15 @@ A fresh stream (HELLO) starts with a snapshot; a resumed one (RESUME) does not.
 4. **If anything fails**, nothing is lost. The filter stops walking records and scans for the
    first Rex message as soon as a part is refused, so a damaged length can't swallow the stream.
    A failed decode leaves the old terminal in place and calls
-   `TerminalStream.snapshotRestoreFailed()` on the main thread. Either way the stream falls back
+   `TerminalStream.snapshotRestoreFailed(of:)` on the main thread. Either way the stream falls back
    to `terminal.format` ([terminal.md](terminal.md), If the snapshot can't be restored).
+
+**The still image** (`SnapshotPicture`) is made on one serial queue for all panes. It decodes the
+bytes through READY (`restore(snapshot:ready:)`, `_ready` in place of `_decode`, with no hold seeded)
+into a core of its own and draws one frame with a renderer and a glyph atlas of its own, at the size
+it is shown at, then frees them. A frame over 12 million pixels is not drawn. The command buffer is
+committed under the job's lock and not after `cancel()`, which the pane calls as the app goes to the
+background: iOS ends an app that submits GPU work from there.
 
 The snapshot format (version 1) carries no compatibility promise. The decoder fails cleanly on a
 mismatch (version, CRC, record order), which is what the fallback is for. Re-pin when Rex updates
@@ -498,8 +513,11 @@ and, with find open, `find` (passes, feeds, total) and a `find` phase for the st
 `seq 1 3000`, 80×24 at 8 pt) on a scripted link with a 150 ms round trip (`ScriptedEchoLink`),
 typed into from a recorded zsh session (`EchoScript`) three times over. Nothing forces
 predictions on: the gate turns them on during the first pass, as on a real slow link.
-`predict-off` is the same with no gate. `predict-fast` and `predict-fast-off` are the pair on a
-5 ms link, where the gate is there and stays off.
+`predict-off` is the same with no gate. `predict-agent` is a sentence typed to Claude Code at 100
+columns, recorded and played at a 1 s round trip, twice. `predict-field-claude` and
+`predict-field-codex` are words typed to either agent below a transcript that fills the 60×50 screen,
+each word a message of its own (`gen.mjs`). `predict-fast` and `predict-fast-off` are
+the pair on a 5 ms link, where the gate is there and stays off.
 
 | Number (median of 3 runs) | Budget |
 | --- | --- |
@@ -507,6 +525,8 @@ predictions on: the gate turns them on during the first pass, as on a real slow 
 | guesses the user saw taken back; guesses that vanished | 0; 0 |
 | a key on the main thread, prediction's part, gate on | 50 µs |
 | a key on the feed queue | 40 µs |
+| an agent's field: a finished screen while a line is pending | 40 µs |
+| an agent's field: finding it on a 60×50 screen, two or three times per line | 300 µs |
 | main busy, more than with no gate | 15 ms |
 | gate present and off: predictors made, keys through prediction code | 0; 0 |
 | gate present and off: a key's send, against the same with no gate | 1.05 times |

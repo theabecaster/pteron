@@ -38,7 +38,10 @@ import Synchronization
 /// queue; `mainGateUs` is the gate alone, the rest is waking the feed queue; `mainSendUs` is
 /// the whole of the host's send of one typed key, with or without predicted echo), `feedKeyUs`
 /// (split into `feedGridUs`, `feedCallUs` and `feedPublishUs`, with `feedCellReads`) on the feed queue (placing the guess and publishing the overlay) and
-/// `feedSliceUs` (the overlay's check after a slice of output while a predictor exists).
+/// `feedSliceUs` (the overlay's check after a slice of output while a predictor exists). In an
+/// agent's field `feedFinishedUs` is the look at a screen the program finished, at a slice's end or
+/// inside the write (`feedSliceUs` then has only the slices that end in an open update), and
+/// `feedFieldUs` finding the field: as a line starts, at its proof and at its Return.
 ///
 /// `-echoScript <file>` (`EchoScriptPlayer`, the benchmark's `predict` scenario) turns the probe
 /// on as well; there the script types, not `EchoDriver`.
@@ -67,7 +70,7 @@ final class EchoProbe: Sendable {
 
     /// A step of a key's path whose cost is sampled.
     enum Cost: Int, CaseIterable {
-        case mainSend, mainKey, mainGate, feedKey, feedGrid, feedCall, feedPublish, feedSlice
+        case mainSend, mainKey, mainGate, feedKey, feedGrid, feedCall, feedPublish, feedSlice, feedFinished, feedField
 
         var title: String {
             switch self {
@@ -79,6 +82,8 @@ final class EchoProbe: Sendable {
             case .feedCall: "feedCallUs"
             case .feedPublish: "feedPublishUs"
             case .feedSlice: "feedSliceUs"
+            case .feedFinished: "feedFinishedUs"
+            case .feedField: "feedFieldUs"
             }
         }
     }

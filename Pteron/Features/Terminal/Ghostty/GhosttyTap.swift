@@ -137,7 +137,9 @@ extension GhosttyCore {
     /// cursor or the shell did not ask for arrow keys. Takes the terminal lock once.
     func echoTapFacts(viewportCol col: Int, row: Int) -> EchoTapFacts? {
         stateLock.lock()
-        let predicted = frameEcho?.cursor
+        // An agent's field moves its cursor in its own way: a shell's click mode from before it says
+        // nothing about it.
+        let predicted = frameEcho?.place == .prompt ? frameEcho?.cursor : nil
         stateLock.unlock()
         guard let predicted else { return nil }
         return withTerminal { t -> EchoTapFacts? in

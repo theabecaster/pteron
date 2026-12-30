@@ -440,6 +440,8 @@ public enum AgentKind: String, Sendable, CaseIterable {
     /// "cli.js" of `claude-code` are Claude, "claude-notes" is not. Neither is "pi.py" Pi: a script
     /// of that name, or of Qwen's, is somebody's own.
     public static func fromProgram(_ name: String) -> AgentKind? {
+        // Asked for every typed key while predictions are on (docs/terminal.md, Predicted echo).
+        if EchoForeground.isPlain(name) { return programs[name] }
         var l = name.trimmingCharacters(in: .whitespaces).lowercased()
         for ext in [".js", ".mjs", ".cjs", ".py", ".exe"] where l.hasSuffix(ext) {
             l.removeLast(ext.count)

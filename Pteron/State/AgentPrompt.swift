@@ -118,18 +118,46 @@ struct AgentPrompt: Equatable, Sendable {
     /// from a side conversation, another agent or a new session is gone once something is typed, so
     /// here the rows around the field must tell, and what isn't known there counts as another one.
     static func halfTyped(_ screen: ScreenRows, of agent: AgentKind) -> HalfTyped? {
-        guard screen.rows.indices.contains(screen.row), isBlank(screen.after) else { return nil }
-        let first: Int? = switch agent {
-        case .claude: claudeMain(screen)
-        case .codex: codexMain(screen)
-        default: nil
-        }
-        guard let first, screen.row - first < clearableRows else { return nil }
+        guard screen.rows.indices.contains(screen.row), isBlank(screen.after),
+              let first = mainRow(screen, of: agent), screen.row - first < clearableRows else { return nil }
         // The cursor may stand in a row that is trimmed shorter than where it is.
         let text = (screen.rows[first..<screen.row] + [screen.before]).joined(separator: "\n").dropFirst()
         // In a further row there is at least a line end.
         guard screen.row > first || !text.allSatisfy(\.isWhitespace) else { return nil }
         return HalfTyped(text: String(text), keys: String(repeating: "\u{15}", count: 2 * (screen.row - first + 1)))
+    }
+
+    /// How the first row begins that `mainField` looks at: the rule above Claude Code's field, Codex's
+    /// field itself.
+    static func topMark(of agent: AgentKind) -> UInt32? {
+        switch agent {
+        case .claude: 0x2500  // ─
+        case .codex: 0x203A  // ›
+        default: nil
+        }
+    }
+
+    /// The agent's main field with the cursor at the end of its text, for predicted echo. Nil for any
+    /// field that isn't surely the main one, as in `halfTyped`. Read under the terminal's lock while the
+    /// person types, so nothing here or below it uses a regular expression: each costs some 100 µs.
+    static func mainField(_ screen: ScreenRows, of agent: AgentKind) -> EchoField? {
+        let prompt = AgentPrompt(screen, of: agent), isEmpty = prompt?.isEmpty ?? false
+        guard screen.rows.indices.contains(screen.row), isEmpty || isBlank(screen.after),
+              let first = mainRow(screen, of: agent, anyTime: true) else { return nil }
+        let inserts = screen.rows[screen.row...].contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("-- INSERT -- ") }
+        if isEmpty { return EchoField(markRow: first, hinted: prompt?.rest.isEmpty == false, inserts: inserts) }
+        let text = (screen.rows[first..<screen.row] + [screen.before]).joined(separator: "\n").dropFirst()
+        return text.first { !$0.isWhitespace }.flatMap { $0.unicodeScalars.first }.map { EchoField(markRow: first, first: $0.value, inserts: inserts) }
+    }
+
+    /// The first row of the field that is surely the agent's main one. `anyTime`: also an empty one, and
+    /// while the agent works.
+    private static func mainRow(_ screen: ScreenRows, of agent: AgentKind, anyTime: Bool = false) -> Int? {
+        switch agent {
+        case .claude: claudeMain(screen)
+        case .codex: codexMain(screen, anyTime: anyTime)
+        default: nil
+        }
     }
 
     /// The first row of Claude Code's main field. The rule above it carries a name for a subagent's
@@ -140,16 +168,28 @@ struct AgentPrompt: Equatable, Sendable {
         let below = screen.rows[(field.last + 2)...].map { $0.trimmingCharacters(in: .whitespaces) }
         guard screen.rows[field.first - 1].trimmingCharacters(in: .whitespaces).allSatisfy({ $0 == "─" })
                 || below.contains(where: { $0.hasPrefix("⏺ main") }),
-              below.contains(where: { $0.prefixMatch(of: /(-- INSERT -- )?(⏵⏵|⏸) [a-z ]+ on( |$)/) != nil }),
+              below.contains(where: namesMode),
               !below.contains(where: { $0.hasPrefix("◯ main") || $0.contains("esc to stop") || $0.contains("· enter to ") })
         else { return nil }
         return field.first
     }
 
+    /// "⏵⏵ auto mode on" and what may follow it, behind vim's "-- INSERT -- " or not. Every space counts:
+    /// `mainField` looks for the same prefix.
+    private static func namesMode(_ row: String) -> Bool {
+        var rest = row[...]
+        if rest.hasPrefix("-- INSERT -- ") { rest = rest.dropFirst(13) }
+        guard let mark = ["⏵⏵ ", "⏸ "].first(where: rest.hasPrefix) else { return false }
+        rest = rest.dropFirst(mark.count)
+        let name = rest.prefix { $0 == " " || $0.isASCII && $0.isLowercase }
+        return (name.dropFirst() + (name.endIndex == rest.endIndex ? " " : "")).contains(" on ")
+    }
+
     /// The first row of Codex's main field. Below it stand an empty row, the status line and, as the
     /// screen's last row, the hints, where a side conversation says so if it has the room. Where it
-    /// has not, the status line still ends with the name of the agent on screen.
-    private static func codexMain(_ screen: ScreenRows) -> Int? {
+    /// has not, the status line still ends with the name of the agent on screen. The hints name
+    /// keys while the field is empty or Codex works.
+    private static func codexMain(_ screen: ScreenRows, anyTime: Bool) -> Int? {
         let rows = screen.rows, row = screen.row
         guard let first = rows[...row].lastIndex(where: { begins($0, with: "›") }),
               rows[first...row].dropFirst().allSatisfy({ isBlank($0) || isIndented($0) }),
@@ -157,12 +197,37 @@ struct AgentPrompt: Equatable, Sendable {
               // a column of its own, the line between the two stands in every row, so none is blank.
               !rows[first].hasSuffix("↑"), row + 3 < rows.count, isBlank(rows[row + 1]) else { return nil }
         let status = rows[(row + 2)..<(rows.count - 1)].map { $0.trimmingCharacters(in: .whitespaces) }
-        let hints = rows[rows.count - 1].trimmingCharacters(in: .whitespaces)
+        var hints = rows[rows.count - 1].trimmingCharacters(in: .whitespaces)[...]
+        if anyTime {
+            for known in [["← for agents", "tab to queue message"], [" · "], ["? for shortcuts", "esc to interrupt"]] {
+                if let hint = known.first(where: hints.hasPrefix) { hints = hints.dropFirst(hint.count) }
+            }
+        }
         guard status.allSatisfy({ !$0.isEmpty && !$0.contains("enter ") && !$0.contains("esc ") }),
-              hints.wholeMatch(of: /(\S+ for side)?\s*(⚠ \d+( warnings?)?( · \S+( to view)?)?)?/) != nil else { return nil }
+              isQuiet(hints) else { return nil }
         let line = status.joined(separator: " "), name = line.components(separatedBy: " · ").last ?? ""
         guard !line.hasSuffix("…"), !name.hasPrefix("Agent"), !name.hasPrefix("`"), !name.hasSuffix("]") || name == "Main [default]" else { return nil }
         return first
+    }
+
+    /// Codex's hints say no more than the key for a side conversation and a count of warnings, each or both:
+    /// "ctrl+s for side", "⚠ 2 warnings · /status to view".
+    private static func isQuiet(_ hints: Substring) -> Bool {
+        func afterWord(_ text: Substring) -> Substring { text.drop { !$0.isWhitespace } }
+        var rest = hints
+        let key = afterWord(rest)
+        if key.startIndex > rest.startIndex, key.hasPrefix(" for side") { rest = key.dropFirst(9) }
+        rest = rest.drop(while: \.isWhitespace)
+        if rest.isEmpty { return true }
+        guard rest.hasPrefix("⚠ ") else { return false }
+        let count = rest.dropFirst(2)
+        rest = count.drop { $0.unicodeScalars.first?.properties.numericType != nil }
+        guard rest.startIndex > count.startIndex else { return false }
+        if let word = [" warnings", " warning"].first(where: rest.hasPrefix) { rest = rest.dropFirst(word.count) }
+        if rest.isEmpty { return true }
+        guard rest.hasPrefix(" · ") else { return false }
+        let view = rest.dropFirst(3), end = afterWord(view)
+        return end.startIndex > view.startIndex && (end.isEmpty || end == " to view")
     }
 
     /// Without the spaces and line ends a field adds or drops when it wraps.

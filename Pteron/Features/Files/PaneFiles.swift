@@ -84,13 +84,27 @@ final class PaneFiles {
     var onSupportChanged: (() -> Void)?
     /// Writes text into the pane as a paste does (`TerminalHost.paste`).
     var insertText: ((String) -> Void)?
+    /// Called as a question about text is shown, with how the program takes it. What it returns writes
+    /// the text after a yes, only while the pane is still the one the person was asked about.
+    var insertAfterQuestion: ((PathInsert.Decision) -> (String) -> Void)?
+    /// The pane as it is now: whether its screen is current, and what says later why input meant for
+    /// this moment can't go any more, nil while it can (`TerminalHost.changed`).
+    var moment: (() -> (isCurrent: Bool, changed: @MainActor () -> String?))?
+    /// Counts `close()`.
+    private var closes = 0
     /// Runs its argument once the pane's stream has caught up: at once when it is current.
     var whenCurrent: ((@escaping @MainActor () -> Void) -> Void)?
+    /// The tab's saved text (`TerminalHost.underSaved`) or an early picture lies over the pane: nothing is
+    /// sent to it. The catch-up fence alone doesn't count: a large upload makes a slow link's pong
+    /// late, which raises it, and the upload would end for that. A new send waits for it (`whenCurrent`).
+    var isBehind: () -> Bool = { false } { didSet { sender.isBehind = isBehind } }
+    /// The pane is parked: it has no fence to wait for, and nobody sees what a send would type.
+    var isParked: () -> Bool = { false }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
-    /// The files waiting for the pane to be current.
-    private var waiting: (id: Int, files: [StagedFile], owner: FileSender.Owner?)?
+    /// What waits for the pane to be current, and what its notice's Try Again does if it doesn't go.
+    private var waiting: (id: Int, hold: SendHold, again: @MainActor ([Outgoing]) -> Void)?
     private var waitSerial = 0
     /// Whether the pane's program asked for bracketed paste.
     var bracketedPaste: () -> Bool = { false }
@@ -130,6 +144,10 @@ final class PaneFiles {
         lister = DirLister(control: server.control, sessionID: sessionID, blockID: blockID)
         sender.target = { [weak self] in self?.target ?? "this computer" }
         sender.computer = { [weak self] in self?.machineName ?? "this computer" }
+        sender.sendAgain = { [weak self] files in self?.sendAsFiles(files) }
+        sender.sendTreeAgain = { [weak self] items in
+            if let self { self.sendTree(items) } else { Outgoing.release(items) }
+        }
         picker.onPicked = { [weak self] files in self?.send(files) }
         picker.onPickedInPlace = { [weak self] urls in
             guard let self else { return Outgoing.release(urls) }
@@ -419,6 +437,7 @@ final class PaneFiles {
 
     /// The pane let go of its stream (closed, or long off screen): stop a download and drop its copy.
     func close() {
+        closes += 1
         opener.close()
         drafts.cancel()
         notSent()
@@ -517,21 +536,23 @@ final class PaneFiles {
 
     /// One archive through an fs block (`FileSender.sendTree`), then the items' paths are
     /// inserted into the pane as Insert Path writes them.
-    private func sendTree(_ items: [Outgoing]) {
-        // The user picked files, not a place on the screen: they go once the pane is current.
-        let go: @MainActor () -> Void = { [weak self] in
+    func sendTree(_ items: [Outgoing]) {
+        let again: @MainActor ([Outgoing]) -> Void = { [weak self] items in
+            if let self { self.sendTree(items) } else { Outgoing.release(items) }
+        }
+        onceCurrent(items, again: again) { [weak self] items in
             guard let self else { return Outgoing.release(items) }
+            guard !self.isBehind() else { return self.sayNotSent(items, again: again) }
             self.sender.sendTree(items, over: self.view) { [weak self] paths, done in
                 self?.insertSent(paths, done: done)
             }
         }
-        guard let whenCurrent else { return go() }
-        whenCurrent(go)
     }
 
     /// Writes the paths that just landed into the pane, by `PathInsert`'s rules for the program
-    /// there now. Where it takes no path (an ssh in front, a Windows computer), the notice says
-    /// where they are and offers to copy them.
+    /// there now. Where it takes no path (an ssh in front, a Windows computer), while a message is
+    /// being saved, and while the pane isn't current or something lies over it, the notice says where
+    /// they are and offers to copy them.
     func insertSent(_ paths: [String], done: String) {
         let decision = insertDecision
         let texts = paths.compactMap { p -> String? in
@@ -539,14 +560,16 @@ final class PaneFiles {
             return nil
         }
         let copy = Notice.Action(title: "Copy Path") { UIPasteboard.general.string = paths.joined(separator: " ") }
-        guard decision.offered, texts.count == paths.count else {
+        guard decision.offered, texts.count == paths.count, !isBehind(), moment?().isCurrent != false,
+              !server.control.inputActivity.expects(in: blockID) else {
             return Notice.shared.show(done + ".", style: .neutral, action: copy)
         }
         let text = texts.joined()
         Notice.shared.show(done, style: .neutral)
         if case .ask(let program) = decision {
             let title = PathInsert.question(program: program)
-            let answer: @MainActor (Bool) -> Void = { [weak self] yes in if yes { self?.insertText?(text) } }
+            let insert = insertAfterQuestion?(decision) ?? insertText
+            let answer: @MainActor (Bool) -> Void = { yes in if yes { insert?(text) } }
             if let confirmInsert {
                 confirmInsert(title, text, answer)
             } else if let view {
@@ -558,28 +581,37 @@ final class PaneFiles {
     }
 
     /// Today's send: one `upload_begin` batch of the pane's terminal, which types the paths.
-    func sendAsFiles(_ files: [StagedFile], for owner: FileSender.Owner? = nil) {
+    func sendAsFiles(_ files: [StagedFile]) {
         guard support.upload == true else {
             FileStaging.discard(files)
-            owner?.ended(.unsent)
             Notice.shared.show(Messages.updateRex(machineName, to: "send files"))
             return
         }
-        // The user picked files, not a place on the screen: they go once the pane is current.
-        guard let whenCurrent else { return sender.send(files, over: view, for: owner) }
+        onceCurrent(files.map(Outgoing.init), again: { [weak self] items in
+            if let self { self.send(files) } else { Outgoing.release(items) }
+        }, send: { [weak self] items in
+            if let self { self.sender.send(files, over: self.view) } else { Outgoing.release(items) }
+        })
+    }
+
+    /// Sends `items` once the pane is current: the user picked files, not a place on the screen. Until
+    /// then they are `waiting`'s, one send at a time; if they don't go, `again` is their Try Again.
+    private func onceCurrent(_ items: [Outgoing], again: @escaping @MainActor ([Outgoing]) -> Void,
+                             send: @escaping @MainActor ([Outgoing]) -> Void) {
+        guard !isParked() else { return sayNotSent(items, again: again) }
+        guard let whenCurrent else { return send(items) }
         guard waiting == nil else {
-            FileStaging.discard(files)
-            owner?.ended(.unsent)
+            Outgoing.release(items)
             Notice.shared.show("Wait for the files on their way to finish.")
             return
         }
         waitSerial += 1
         let id = waitSerial
-        waiting = (id, files, owner)
+        waiting = (id, SendHold(items), again)
         whenCurrent { [weak self] in
-            guard let self, self.waiting?.id == id else { return }
+            guard let self, let hold = self.waiting?.hold, self.waiting?.id == id else { return }
             self.waiting = nil
-            self.sender.send(files, over: self.view, for: owner)
+            send(hold.take())
         }
         guard waiting?.id == id else { return }
         // Not for ever: a pane that stays behind says so, and the user sends again when it is back.
@@ -594,21 +626,19 @@ final class PaneFiles {
     /// The files that waited for the pane to be current don't go: the pane left the screen,
     /// closed, or stayed behind for `currentWait`. Said as any send that didn't happen, with Try Again.
     private func notSent() {
-        guard let (_, files, owner) = waiting else { return }
+        guard let w = waiting else { return }
         waiting = nil
-        if let owner {
-            FileStaging.discard(files)
-            Notice.shared.show(Self.notSentText(files.map(\.name)), style: .neutral)
-            return owner.ended(.unsent)
-        }
-        let retry = Notice.Action(title: "Try Again") { [weak self] in
-            if let self { self.send(files) } else { FileStaging.discard(files) }
-        }
-        Notice.shared.show(Self.notSentText(files.map(\.name)), style: .neutral, action: retry)
+        sayNotSent(w.hold.take(), again: w.again)
     }
 
-    static func notSentText(_ names: [String]) -> String {
-        "Didn't send \(SendTarget.what(names)): the pane was still reconnecting. Try again in a moment."
+    private func sayNotSent(_ items: [Outgoing], again: @escaping @MainActor ([Outgoing]) -> Void) {
+        Notice.shared.show(Self.notSentText(items.map(\.name)), style: .neutral, action: .tryAgain(items, send: again))
+    }
+
+    /// `messageFirst`: a message was being saved, which their paths would have become part of.
+    static func notSentText(_ names: [String], messageFirst: Bool = false) -> String {
+        "Didn't send \(SendTarget.what(names)): "
+            + (messageFirst ? "a message was on its way to this pane. Try again." : "the pane was still reconnecting. Try again in a moment.")
     }
 
     func cancel() { sender.cancel() }
@@ -689,24 +719,43 @@ final class PaneFiles {
     }
 
     /// The capsule's Insert, where the computer only takes files that it types the path of: a copy
-    /// goes as any file sent to the pane, and the draft's own leaves the draft with it. It is back
-    /// there only when nothing of it was typed.
-    /// It goes only to the program the person saw in front at the tap, looked at again as it
-    /// leaves, and to none that runs somewhere else: Rex types the computer's own path.
+    /// goes as any file sent to the pane, but once, and the draft's own leaves the draft with it: a
+    /// message of its own, on disk before the upload starts. It is one of the draft's again when
+    /// nothing of it was typed, and a draft that says so when that isn't known.
+    /// It goes only to the program the person saw in front at the tap, looked at again until the
+    /// computer is told to type, and to none that runs somewhere else: Rex types the computer's own path.
+    /// The upload starts only while the pane is as it was at the tap; it may take minutes, so after that
+    /// the program alone counts.
     func insert(_ file: DraftFile, of slot: ComposeSlot) {
-        let seen = programShown
+        let seen = programShown, moment = self.moment?(), closes = self.closes
         let refusal: @MainActor () -> String? = { [weak self] in
             guard let self else { return Messages.otherProgram }
             if let why = self.refusal(seen, withFiles: true) { return why }
             return seen.name.flatMap { ProcessNames.isRemoteWrapper($0) ? Messages.cantInsert(into: $0) : nil }
         }
-        if let why = refusal() { return Notice.shared.show(why, style: .neutral) }
+        if let why = moment?.isCurrent == false ? Messages.stillReconnecting : refusal() { return Notice.shared.show(why, style: .neutral) }
+        guard support.upload == true else { return Notice.shared.show(Messages.updateRex(machineName, to: "send files")) }
         guard let copy = try? FileStaging.stage(copying: slot.url(of: file), as: file.name) else {
             return Notice.shared.show("Couldn't read \(file.name) on this \(DeviceWord.current).")
         }
         guard let message = slot.startSend(file: file.id) else { return FileStaging.discard([copy]) }
-        sendAsFiles([copy], for: .init(refusal: refusal, leaves: { slot.sendLeaves(message) },
-                                       ended: { _ = slot.sendEnded(message, $0, joins: true) }))
+        // The copy and the message end well also when the pane is gone by then.
+        let stays: @MainActor (String) -> Void = { why in
+            FileStaging.discard([copy])
+            _ = slot.sendEnded(message, .unsent, joins: true)
+            Notice.shared.show(why, style: .neutral)
+        }
+        let send: @MainActor (Bool) -> Void = { [weak self] saved in
+            guard saved else { return stays(Messages.messageNotSaved) }
+            guard let self, self.closes == closes else { return stays(Messages.paneChanged) }
+            if let why = moment?.changed() ?? refusal() { return stays(why) }
+            self.sender.send([copy], over: self.view, for: .init(starts: { [weak self] in
+                                                                     self?.closes == closes ? moment?.changed() : Messages.paneChanged
+                                                                 }, refusal: refusal,
+                                                                 ended: { _ = slot.sendEnded(message, $0, joins: true) }))
+        }
+        guard slot.kept else { return send(true) }
+        Task { send(await slot.secure()) }
     }
 
     /// The message with its files' paths under it, one a line, as the pane's program takes them.
@@ -839,23 +888,24 @@ final class PaneFiles {
         case .failure(let refusal):
             Notice.shared.show(refusal.message)
         case .success(let text):
-            let write: @MainActor () -> Void = { [weak self] in
+            let write: @MainActor (((String) -> Void)?) -> Void = { [weak self] insert in
                 guard let self else { return }
-                self.insertText?(text)
+                insert?(text)
                 let prefs = self.server.prefs
                 prefs.pathRecents = PathRecents.adding(path, key: self.recentsKey, to: prefs.pathRecents,
                                                        servers: prefs.servers.map(\.id))
             }
             if case .ask(let program) = decision {
                 let title = PathInsert.question(program: program)
-                let answer: @MainActor (Bool) -> Void = { yes in if yes { write() } }
+                let insert = insertAfterQuestion?(decision) ?? insertText
+                let answer: @MainActor (Bool) -> Void = { yes in if yes { write(insert) } }
                 if let confirmInsert {
                     confirmInsert(title, text, answer)
                 } else if let view {
                     TerminalPrompt.ask(over: view, title: title, message: text, confirm: "Insert", answer: answer)
                 }
             } else {
-                write()
+                write(insertText)
             }
         }
     }

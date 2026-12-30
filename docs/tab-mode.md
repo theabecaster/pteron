@@ -84,7 +84,8 @@ A chip shows up to three pane icons, the tab's title and its status (`TabChip`, 
   questions show from one view laid over the row, not from a chip: chips are drawn only in
   view, and the question stays up while they are drawn again, scrolled away or moved. Each
   question holds the ids it was asked about, so its answer closes that tab even after the
-  computer reordered the tabs, and while one is up another tap asks nothing
+  computer reordered the tabs, and nothing once what it said is no longer true
+  ([architecture.md](architecture.md), Close questions), and while one is up another tap asks nothing
   (`StripRoutesTests`, `StripViewTests`). The rename alert shows in the middle, as alerts do.
 - A move shows at once and is held for the server. A server without `session.move_window`
   offers no Move rows. Chips aren't dragged: a sideways drag scrolls the row.
@@ -145,7 +146,9 @@ tall enough.
 - With no tab on screen the strip stays, for its session chip, and the screen says "Pick a
   session." with Change Session, which opens the palette's sessions. A computer that is down
   shows its offline screen below the strip, so another computer's sessions stay a tap away; its
-  Show Sidebar is Change Session.
+  Show Sidebar is Change Session. So does the saved text of a tab (docs/architecture.md, Last tab),
+  with "Last seen…" as a chip over the panes: the strip then has no pane menu, dots, Unzoom, floats
+  or New Tab, and that tab's chip changes nothing.
 - Nothing in tab mode writes the sidebar's state (`SidebarState.write`): not a tab that is
   shown, not book mode, not a key. Back in sidebar mode it shows as it was left, except that the
   list starts at its top and the tab on screen has its row, session and computer unfolded.

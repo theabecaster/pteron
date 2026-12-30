@@ -10,7 +10,7 @@ final class DraftUploader {
     enum Route: Equatable {
         /// Through an fs block: the files land, and nothing is typed.
         case upload
-        /// The computer only takes files that it types the path of (`PaneFiles.sendAsFiles`): each
+        /// The computer only takes files that it types the path of (`PaneFiles.insert`): each
         /// goes with a tap of its own.
         case insert
     }

@@ -81,6 +81,8 @@ final class FakeRexServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "test.fake-rex")
     private let listener: NWListener
     private var connections: [NWConnection] = []
+    /// Those that opened with a ticket: an upload's file.
+    private var uploads: [NWConnection] = []
     private var revision: Int?
     private var serverRevision: Int?
     private var features: [String]?
@@ -147,6 +149,9 @@ final class FakeRexServer: @unchecked Sendable {
     }
 
     // MARK: Script
+
+    /// False: a data connection is taken and never answered. Set before `start()`.
+    var answersData = true
 
     /// The revision the next welcome names: the server was updated or downgraded.
     func play(revision: Int?, serverRevision: Int? = nil) {
@@ -222,6 +227,7 @@ final class FakeRexServer: @unchecked Sendable {
             guard let self else { return }
             self.reading -= 1
             self.frames += 1
+            if error == nil, self.takesUpload(c, data ?? Data()) { return }
             guard error == nil, let data else {
                 self.readError = error.map { "\($0)" } ?? "no data"
                 return
@@ -276,6 +282,29 @@ final class FakeRexServer: @unchecked Sendable {
             }
             self.receive(c)
         }
+    }
+
+    /// A data connection: any ticket is welcome, and the empty message after a file's bytes is
+    /// answered with the close that says the file is in place. False for a control connection.
+    private func takesUpload(_ c: NWConnection, _ data: Data) -> Bool {
+        guard answersData else { return false }
+        if uploads.contains(where: { $0 === c }) {
+            if data.isEmpty {
+                uploads.removeAll { $0 === c }
+                connections.removeAll { $0 === c }
+                sendClose(c, code: 1000, reason: "")
+            } else {
+                receive(c)
+            }
+            return true
+        }
+        guard data.count == 17, data.first == 0x01 else { return false }
+        uploads.append(c)
+        let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
+        let ctx = NWConnection.ContentContext(identifier: "binary", metadata: [meta])
+        c.send(content: Data([0x81] + [UInt8](repeating: 0, count: 31)), contentContext: ctx, completion: .idempotent)
+        receive(c)
+        return true
     }
 
     private func sendText(_ c: NWConnection, _ text: String) {

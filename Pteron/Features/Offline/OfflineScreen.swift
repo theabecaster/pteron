@@ -202,6 +202,19 @@ enum OfflineAction: Equatable {
         default: nil
         }
     }
+
+    @MainActor
+    func perform(for server: ServerConnection, in appWindow: WindowModel) {
+        Haptic.tap()
+        switch self {
+        case .openSettings:
+            if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+        case .serverSettings: appWindow.openSettings(at: .servers)
+        case .getTailscale: TailscaleApp.showInAppStore(over: appWindow.uiWindow)
+        case .signInAgain, .review: appWindow.connectSSH(.init(again: server.config))
+        case .startRex: appWindow.connectSSH(.init(again: server.config, startsRex: true))
+        }
+    }
 }
 
 /// "Signal lost": the static backdrop with a solid card on top that says what's wrong and what to do.
@@ -222,6 +235,8 @@ struct OfflineScreen: View {
     let server: ServerConnection
     /// Over a tab whose server dropped: the stale tab shows through, dimmed, and takes no touches.
     var overTab = false
+    /// Opened from the bar over a tab's saved text (`OfflineBar`): goes back to it.
+    var onClose: (() -> Void)?
     @Binding var sidebarVisible: Bool
 
     @State private var showDetails = false
@@ -368,6 +383,8 @@ struct OfflineScreen: View {
                     .controlSize(.small)
                     .tint(theme.chrome.secondary)
                     .padding(.top, 18)
+                close(theme)
+                    .padding(.top, 8)
             }
         }
         .padding(.horizontal, 24)
@@ -404,6 +421,18 @@ struct OfflineScreen: View {
                 }
             }
             if !compact { showSidebar(theme, height: 44) }
+            close(theme)
+        }
+    }
+
+    /// Back to the saved text, whatever the card says.
+    @ViewBuilder
+    private func close(_ theme: TermTheme) -> some View {
+        if let onClose {
+            Button("Close", action: onClose)
+                .font(.footnote)
+                .foregroundStyle(theme.chrome.secondary)
+                .frame(minWidth: 44, minHeight: 44)
         }
     }
 
@@ -461,17 +490,7 @@ struct OfflineScreen: View {
         .accessibilityLabel(showDetails ? "Hide Details" : "Show Details")
     }
 
-    private func perform(_ a: OfflineAction) {
-        Haptic.tap()
-        switch a {
-        case .openSettings:
-            if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
-        case .serverSettings: appWindow.openSettings(at: .servers)
-        case .getTailscale: TailscaleApp.showInAppStore(over: appWindow.uiWindow)
-        case .signInAgain, .review: appWindow.connectSSH(.init(again: server.config))
-        case .startRex: appWindow.connectSSH(.init(again: server.config, startsRex: true))
-        }
-    }
+    private func perform(_ a: OfflineAction) { a.perform(for: server, in: appWindow) }
 }
 
 /// The filled capsule button. Busy swaps the title for a spinner and `busyTitle` in the same frame,

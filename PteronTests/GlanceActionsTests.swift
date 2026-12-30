@@ -742,6 +742,23 @@ import Testing
             #expect(await channel.write("\r", session: "session:1", block: "block:1a", within: 60) { true } == .refused)
             #expect(w.writes.isEmpty)
         }
+        // The pane leaves the screen after the read with a message half sent: its text stands in the
+        // line, and Enter would run it.
+        w.fake.reply(Self.status, ["records": [Self.asked("2")]])
+        w.fake.forget()
+        w.fake.delay(Self.write, seconds: 1)
+        stream.start()
+        stream.fence.reset()
+        stream.send(Array("message".utf8), thenAlone: [0x0d])
+        let left = LiveActionChannel(w.server)
+        #expect(await eventually { w.writes.count == 1 })
+        _ = await left.statuses(session: "session:1", block: "block:1a")
+        #expect(stream.hasPendingInput, "the Return waits for the text's answer")
+        stream.park()
+        #expect(await left.write("\r", session: "session:1", block: "block:1a", within: 60) { true } == .refused)
+        stream.stop()
+        w.fake.reply(Self.status, ["records": [Self.asked("1")]])
+        w.fake.forget()
         // Records the app had not read yet, which go while the text waits: gone is news too.
         func leaves() {
             w.server.handleBlockEvent(sessionID: "session:1", ["block_id": "block:1a", "name": "program_status_removed",

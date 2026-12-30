@@ -120,17 +120,21 @@ struct SessionsList: View {
         // doesn't re-render the row's contents.
         switch row.kind {
         case .machine(let id):
-            MachineRow(server: server, sessionCount: server.sessions.count,
-                       windows: server.sessions.flatMap { server.views[$0.id]?.windows ?? [] },
-                       collapsed: collapsed.contains(SidebarCollapse.machine(id)),
-                       topGap: row.first ? 4 : machineGap, theme: theme, actions: actions)
-                .equatable()
-                .modifier(SidebarStackRow(theme: theme))
-                .modifier(SidebarSwipe(id: row.id, leading: [
-                    SwipeAction(title: "New Session", symbol: "plus", tint: theme.accent) { actions.newSession(server) },
-                ], trailing: server.offersReconnect ? [
-                    SwipeAction(title: "Reconnect", symbol: "arrow.clockwise", tint: theme.chrome.working) { server.reconnect() },
-                ] : [], fullLeading: true, state: swipe, ink: theme.onTint))
+            let closed = collapsed.contains(SidebarCollapse.machine(id))
+            VStack(spacing: 0) {
+                MachineRow(server: server, sessionCount: server.sessions.count,
+                           windows: server.sessions.flatMap { server.views[$0.id]?.windows ?? [] },
+                           collapsed: closed,
+                           topGap: row.first ? 4 : machineGap, theme: theme, actions: actions)
+                    .equatable()
+                    .modifier(SidebarStackRow(theme: theme))
+                    .modifier(SidebarSwipe(id: row.id, leading: [
+                        SwipeAction(title: "New Session", symbol: "plus", tint: theme.accent) { actions.newSession(server) },
+                    ], trailing: server.offersReconnect ? [
+                        SwipeAction(title: "Reconnect", symbol: "arrow.clockwise", tint: theme.chrome.working) { server.reconnect() },
+                    ] : [], fullLeading: true, state: swipe, ink: theme.onTint))
+                if !closed { SavedTitlesRows(server: server, theme: theme, gap: sessionGap) }
+            }
         case .session(let id, let sid):
             if let entry = server.sessions.first(where: { $0.id == sid }) {
                 let target = SidebarActions.Target(server: server, sessionID: sid, label: entry.label)
@@ -151,7 +155,7 @@ struct SessionsList: View {
                             appWindow.addTab(server, session: sid)
                         },
                     ], trailing: [
-                        SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) { actions.closing = target },
+                        SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) { actions.closeSession(target) },
                         SwipeAction(title: "Rename", symbol: "pencil", tint: theme.chrome.secondary) {
                             actions.rename(target, current: entry.label)
                         },
@@ -368,6 +372,14 @@ final class SidebarActions {
         var sessionID: String
         var windowID: String?
         var label: String = ""
+        /// A close question's: what it was asked about (`CloseQuestion`).
+        var asked: CloseQuestion?
+
+        /// Whether the question's answer may still close it; if not, a notice says why.
+        @MainActor func mayClose() async -> Bool {
+            guard let asked else { return false }
+            return await server.mayClose(asked)
+        }
     }
 
     @ObservationIgnored var onSelect: (Selection) -> Void = { _ in }
@@ -399,12 +411,35 @@ final class SidebarActions {
         renaming = t
     }
 
+    /// Close Session: always asks.
+    func closeSession(_ t: Target) {
+        var t = t
+        t.asked = t.server.closeQuestion(t.sessionID, .session, says: .session(name: t.label))
+        closing = t
+    }
+
+    /// Close Tab's question.
+    func askCloseTab(_ t: Target, _ ask: CloseTabAsk) {
+        guard let w = t.windowID else { return }
+        var t = t
+        t.asked = t.server.closeQuestion(t.sessionID, .tab(w), says: .tab(ask))
+        closingTabAsk = ask
+        closingTab = t
+    }
+
+    /// Close Other Tabs: always asks. `t` is the tab that stays.
+    func closeOthers(_ t: Target, tabs: [String], agent: Bool) {
+        guard let w = t.windowID else { return }
+        var t = t
+        t.asked = t.server.closeQuestion(t.sessionID, .tabs(tabs, keeping: w), says: .several(tabs.count, agent: agent))
+        closingOthers = Others(target: t, tabs: tabs, agent: agent)
+    }
+
     /// Destructive: a confirmation when an agent would stop or several panes close (`CloseTabAsk`).
     func closeTab(_ t: Target, hasAgent: Bool, panes: Int = 1) {
         guard let w = t.windowID else { return }
         if let ask = CloseTabAsk.decide(panes: panes, agent: hasAgent) {
-            closingTabAsk = ask
-            closingTab = t
+            askCloseTab(t, ask)
         } else {
             Task { await t.server.closeWindow(t.sessionID, w) }
         }
@@ -434,7 +469,9 @@ struct SidebarDialogs: ViewModifier {
     var shows: Set<Question> = Set(Question.allCases)
     /// What Close Tab runs: closes `actions.closingTab` and clears it.
     var closeTab: @MainActor (SidebarActions) -> Void = { actions in
-        if let c = actions.closingTab, let w = c.windowID { Task { await c.server.closeWindow(c.sessionID, w) } }
+        if let c = actions.closingTab, let w = c.windowID {
+            Task { if await c.mayClose() { await c.server.closeWindow(c.sessionID, w) } }
+        }
         actions.closingTab = nil
     }
 
@@ -459,7 +496,7 @@ struct SidebarDialogs: ViewModifier {
                                 isPresented: Binding(get: { shows.contains(.closeSession) && actions.closing != nil }, set: { if !$0 { actions.closing = nil } }),
                                 titleVisibility: .visible) {
                 Button("Close Session", role: .destructive) {
-                    if let c = actions.closing { Task { await c.server.destroySession(c.sessionID) } }
+                    if let c = actions.closing { Task { if await c.mayClose() { await c.server.destroySession(c.sessionID) } } }
                     actions.closing = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closing = nil }
@@ -478,8 +515,10 @@ struct SidebarDialogs: ViewModifier {
                                 isPresented: Binding(get: { shows.contains(.closeOthers) && actions.closingOthers != nil }, set: { if !$0 { actions.closingOthers = nil } }),
                                 titleVisibility: .visible, presenting: actions.closingOthers) { c in
                 Button(c.tabs.count == 1 ? "Close Other Tab" : "Close Other Tabs", role: .destructive) {
-                    let server = c.target.server, sid = c.target.sessionID
-                    Task { await server.closeWindows(sid, c.tabs) }
+                    let t = c.target
+                    if let asked = t.asked {
+                        Task { if await t.mayClose() { await t.server.closeWindows(t.sessionID, c.tabs, asked: asked) } }
+                    }
                     actions.closingOthers = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closingOthers = nil }
@@ -571,7 +610,7 @@ struct SessionRow: View, Equatable {
             .contextMenu {
                 Button(action: newTab) { Label("New Tab", systemImage: "plus.square") }
                 Button { actions.rename(target, current: s.label) } label: { Label("Rename Session…", systemImage: "pencil") }
-                Button(role: .destructive) { actions.closing = target } label: { Label("Close Session", systemImage: "xmark") }
+                Button(role: .destructive) { actions.closeSession(target) } label: { Label("Close Session", systemImage: "xmark") }
             }
             .modifier(SidebarLift(enabled: canDrag) { actions.drag.lift(.session(server: server.id, session: s.id)) })
             .padding(.top, topGap)
@@ -655,6 +694,42 @@ enum SidebarRowKeys {
 
     static func windows(_ ws: [WindowInfo]) -> [Window] {
         ws.map { Window(id: $0.id, label: $0.label, focused: $0.focusedBlockID, blocks: $0.allBlocks.map(\.id)) }
+    }
+}
+
+/// The names of the sessions and tabs a computer had when the app was left, until it says which it has
+/// now (`LastTabFile`). Text only: no row of the outline, so nothing opens, moves, closes or finds them.
+struct SavedTitlesRows: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let server: ServerConnection
+    let theme: TermTheme
+    let gap: CGFloat
+
+    var body: some View {
+        let sessions = model.lastTab.sessions(of: server)
+        if !sessions.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(sessions.enumerated()), id: \.element.id) { i, session in
+                    Text(session.title.isEmpty ? "session" : session.title)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 36, alignment: .leading)
+                        .padding(.leading, SidebarMetrics.sessionLeading)
+                        .padding(.top, i == 0 ? 0 : gap)
+                    ForEach(Array(session.tabs.enumerated()), id: \.offset) { _, tab in
+                        Text(tab)
+                            .font(.subheadline)
+                            .frame(minHeight: 36, alignment: .leading)
+                            .padding(.leading, SidebarMetrics.tabLeading + 8)
+                    }
+                }
+            }
+            .lineLimit(SidebarMetrics.lines(typeSize))
+            .foregroundStyle(theme.chrome.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, SidebarMetrics.pad)
+            .modifier(SidebarStackRow(theme: theme))
+        }
     }
 }
 

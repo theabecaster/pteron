@@ -18,6 +18,7 @@ final class StreamFenceTests: XCTestCase {
         /// What `streamShowsScreenItHeld` answers: the screen came back the one on show.
         var screenItHeld = false
         private(set) var screenAsked = 0
+        var fenceDown: (() -> Void)?
         func streamShowsScreenItHeld() -> Bool {
             screenAsked += 1
             return screenItHeld
@@ -35,6 +36,7 @@ final class StreamFenceTests: XCTestCase {
         func streamFence(_ up: Bool, screen: Bool) {
             fence.append(up)
             screens.append(screen)
+            if !up { fenceDown?() }
         }
         func streamWhenParsed(_ done: @escaping @MainActor () -> Void) {
             if parsesLate { parsed.append(done) } else { done() }
@@ -51,6 +53,10 @@ final class StreamFenceTests: XCTestCase {
             for done in p { done() }
         }
     }
+
+    /// What a message's `still` answers.
+    @MainActor
+    private final class Flag { var isUp = true }
 
     private var notices: [TerminalStream.Notice] = []
     private var streams: [TerminalStream] = []
@@ -1141,6 +1147,154 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, ["held\r"])
     }
 
+    /// "ls" is out as the fence goes up and holds its Return. Nobody knows whether "ls" arrived,
+    /// so the Return doesn't go alone.
+    func testAHeldReturnGoesWithTheWriteWhoseAnswerWasLost() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var dropped = 0
+        s.onInputDropped = { dropped += 1 }
+        link.held = [Self.write]
+        s.send(text: "ls")
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.fail(RexError.local("connection lost"))
+        let told = await eventually { !self.notices.isEmpty }
+        XCTAssertTrue(told)
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced }
+        await settle()
+        XCTAssertEqual(link.written, ["ls"])
+        XCTAssertEqual(notices, [.inputLost], "told once")
+        XCTAssertGreaterThan(dropped, 0)
+        // What is typed at the current screen goes as usual.
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["ls", "y"])
+    }
+
+    /// A message's text arrived behind the fence, and as the fence comes down its Return is no longer
+    /// wanted. The Return the fence held would submit the text all the same: it goes too.
+    func testAHeldReturnGoesWithTheMessageThatEndsAsTheFenceComesDown() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        let wanted = Flag()
+        var ends: [TerminalStream.Delivery] = [], dropped = 0
+        s.onInputDropped = { dropped += 1 }
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted.isUp }, ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        await settle()
+        wanted.isUp = false
+        socket.push(FakeLink.welcome())
+        let ended = await eventually { ends == [.partial] && !s.isFenced }
+        XCTAssertTrue(ended, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        XCTAssertGreaterThan(dropped, 0)
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
+    /// The same with a paste held behind the message: the paste says that it never left, and the
+    /// message says last that a part of it arrived.
+    func testAMessageThatEndsAsTheFenceComesDownSaysSoAfterTheHeldPaste() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        let wanted = Flag()
+        var ends: [String] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], still: { wanted.isUp }, ended: { ends.append("message \($0)") })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(Array("paste".utf8), thenAlone: [], ended: { ends.append("paste \($0)") })
+        link.held = []
+        link.release()
+        await settle()
+        wanted.isUp = false
+        socket.push(FakeLink.welcome())
+        let ended = await eventually { ends.count == 2 && !s.isFenced }
+        XCTAssertTrue(ended, "\(ends)")
+        XCTAssertEqual(ends, ["paste unsent", "message partial"])
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
+    /// A paste that was asked about waits behind a write as the socket drops, and Return is typed
+    /// behind the fence. The screen comes back the same, but the paste was for the moment before:
+    /// the Return doesn't go to the line without it.
+    func testAHeldReturnGoesWithThePasteThatNeverLeft() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(text: "a")
+        _ = await eventually { link.waitingCount == 1 }
+        let stamp = s.inputStamp
+        s.send(Array("paste".utf8), thenAlone: [], still: { s.inputStamp == stamp }, ended: { ends.append($0) })
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        await settle()
+        let before = s.inputStamp
+        socket.push(FakeLink.welcome())
+        let ended = await eventually { ends == [.unsent] && !s.isFenced }
+        XCTAssertTrue(ended, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["a"])
+        XCTAssertTrue(s.inputStamp.lostInput(since: before))
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["a", "y"])
+    }
+
+    /// The text of a message arrived and the fence drops its Return over another screen. Whoever
+    /// looked at the pane in between (the watch) sees that its line is no longer the one it read.
+    func testAReturnTheFenceDropsBehindItsMessageCountsAsLost() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        link.held = []
+        link.release()
+        await settle()
+        let stamp = s.inputStamp, typed = s.control.inputActivity.typed(in: s.blockID)
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let ended = await eventually { ends == [.partial] && !s.isFenced }
+        XCTAssertTrue(ended, "\(ends)")
+        XCTAssertEqual(link.written, ["message"])
+        XCTAssertGreaterThan(s.control.inputActivity.typed(in: s.blockID), typed)
+        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+        XCTAssertEqual(notices, [], "the message says it")
+    }
+
+    /// The fence drops a message it held: one that was made behind it is not for the same line.
+    func testAMessageTheFenceHeldAndDroppedCountsAsLost() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        _ = await dropAndWaitForResume(link, s)
+        s.send(Array("held".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        let stamp = s.inputStamp
+        await settle()
+        log.release(s.fence.timing.heldLife)
+        let ended = await eventually { ends == [.unsent] }
+        XCTAssertTrue(ended, "\(ends)")
+        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+        XCTAssertEqual(notices, [waiting], "told once")
+    }
+
     /// The screen changes with a message half sent: its Return is dropped, it says so itself, and
     /// the fence doesn't say that nothing was sent.
     func testAMessageTheFenceCutSaysThatAPartArrived() async {
@@ -1162,6 +1316,289 @@ final class StreamFenceTests: XCTestCase {
         await settle()
         XCTAssertEqual(link.written, ["message"])
         XCTAssertEqual(told, [])
+    }
+
+    /// The same with the answer after the fence came down, and a Return typed between the two: it
+    /// would submit the part that arrived.
+    func testAReturnTypedBeforeTheAnswerOfACutMessageGoesWithIt() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertEqual(ends, [])
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        let ended = await eventually { ends == [.partial] }
+        XCTAssertTrue(ended, "\(ends)")
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["message", "y"])
+    }
+
+    /// The report that the pane came to the front is nothing typed: when its answer is lost, what the
+    /// fence holds goes over the same screen.
+    func testALostFocusReportTakesNoHeldKeysAlong() async {
+        for report in ["\u{1b}[I", "\u{1b}[O"] {
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            link.held = [Self.write]
+            s.send(report: Array(report.utf8))
+            _ = await eventually { link.waitingCount == 1 }
+            let socket = await dropAndWaitForResume(link, s)
+            s.send(text: "x")
+            link.held = []
+            link.fail(RexError.local("connection lost"))
+            await settle()
+            s.send(text: "z")
+            socket.push(FakeLink.welcome())
+            _ = await eventually { !s.isFenced && !s.hasPendingInput }
+            await settle()
+            XCTAssertEqual(link.written, [report, "xz"])
+            XCTAssertEqual(notices, [])
+        }
+    }
+
+    /// The app leaves with a write out, and the report of it waits. Back, the fence comes down over the
+    /// same screen: the old report never goes, as another program may be in front, and one that asks
+    /// for reports hears once where its pane is now, behind what was typed before.
+    func testAQueuedFocusReportIsSaidAnewAsTheFenceComesDown() async {
+        for asks in [false, true] {
+            for typed in [false, true] {
+                let link = FakeLink()
+                let (s, sink, _) = await current(link)
+                link.held = [Self.write]
+                s.send(text: "a")
+                _ = await eventually { link.waitingCount == 1 }
+                s.send(report: Array("\u{1b}[O".utf8))
+                if typed { s.send(text: "b") }
+                if asks { sink.fenceDown = { [weak s] in s?.send(report: Array("\u{1b}[I".utf8)) } }
+                let socket = await dropAndWaitForResume(link, s)
+                link.held = []
+                link.release()
+                await settle()
+                socket.push(FakeLink.welcome())
+                _ = await eventually { !s.isFenced && !s.hasPendingInput }
+                await settle()
+                XCTAssertEqual(link.written, ["a"] + (typed ? ["b"] : []) + (asks ? ["\u{1b}[I"] : []))
+                XCTAssertEqual(notices, [])
+            }
+        }
+    }
+
+    /// The report's turn came, and the fence went up before its write started: it goes no more.
+    func testAFocusReportWhoseTurnCameBeforeTheFenceIsNotWritten() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var left = false
+        s.send(report: Array("\u{1b}[O".utf8), left: { left = true })
+        s.fence.raise(exact: true)
+        _ = await eventually { !s.hasPendingInput }
+        await settle()
+        XCTAssertEqual(link.written, [])
+        XCTAssertFalse(left)
+        XCTAssertEqual(notices, [])
+    }
+
+    /// Keys typed behind a report whose answer is lost go with it, and that is said; a message behind
+    /// it says so itself.
+    func testKeysLostBehindAFocusReportAreSaid() async {
+        for keys in [true, false] {
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            notices = []
+            var ends: [TerminalStream.Delivery] = []
+            link.held = [Self.write]
+            s.send(report: Array("\u{1b}[O".utf8))
+            _ = await eventually { link.waitingCount == 1 }
+            if keys { s.send(text: "ls") } else { s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) }) }
+            link.held = []
+            link.fail(RexError.local("connection lost"))
+            _ = await eventually { !s.hasPendingInput }
+            await settle()
+            XCTAssertEqual(link.written, ["\u{1b}[O"])
+            XCTAssertEqual(notices, keys ? [.inputLost] : [])
+            XCTAssertEqual(ends, keys ? [] : [.unsent])
+        }
+    }
+
+    /// Without a fence a report keeps its place among the keys.
+    func testAFocusReportKeepsItsPlaceAmongTheKeys() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.held = [Self.write]
+        s.send(text: "a")
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(text: "b")
+        s.send(report: Array("\u{1b}[O".utf8))
+        s.send(text: "c")
+        link.held = []
+        link.release()
+        _ = await eventually { !s.hasPendingInput }
+        XCTAssertEqual(link.written.joined(), "ab\u{1b}[Oc")
+    }
+
+    /// With a paste queued behind that report the paste is lost, and the Return the fence holds would
+    /// run the line without it: it goes too, and the loss counts.
+    func testALostFocusReportWithAPasteBehindItTakesTheHeldReturnAlong() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(report: Array("\u{1b}[I".utf8), left: {})
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(Array("paste".utf8), thenAlone: [], ended: { ends.append($0) })
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        let stamp = s.inputStamp, typed = s.control.inputActivity.typed(in: s.blockID)
+        link.held = []
+        link.fail(RexError.local("connection lost"))
+        let ended = await eventually { ends == [.unsent] }
+        XCTAssertTrue(ended, "\(ends)")
+        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+        XCTAssertGreaterThan(s.control.inputActivity.typed(in: s.blockID), typed)
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced }
+        await settle()
+        XCTAssertEqual(link.written, ["\u{1b}[I"])
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["\u{1b}[I", "y"])
+    }
+
+    /// The fence drops the Return of a message whose text arrived, and a paste queued behind it: the
+    /// message says last that a part arrived, and by then the loss is counted.
+    func testAMessageThatHadBegunSaysSoAfterWhatWasDroppedBehindIt() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [String] = [], counted: [Bool] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append("message \($0)") })
+        _ = await eventually { link.waitingCount == 1 }
+        let stamp = s.inputStamp
+        s.send(Array("paste".utf8), thenAlone: [], ended: {
+            ends.append("paste \($0)")
+            counted.append(s.inputStamp.lostInput(since: stamp))
+        })
+        let socket = await dropAndWaitForResume(link, s)
+        link.held = []
+        link.release()
+        await settle()
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let ended = await eventually { ends.count == 2 && !s.isFenced }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(ends, ["paste unsent", "message partial"])
+        XCTAssertEqual(counted, [true])
+        XCTAssertEqual(link.written, ["message"])
+    }
+
+    /// The pane's tab moves with a key queued and a Return held behind it: neither goes through the new
+    /// session, and nor does a Return typed before the new screen is there.
+    func testAMoveThatDropsQueuedKeysTakesTheHeldReturnAlong() async {
+        for fenced in [true, false] {
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            sink.screenItHeld = true
+            notices = []
+            link.held = [Self.write]
+            s.send(text: "a")
+            _ = await eventually { link.waitingCount == 1 }
+            s.send(text: "b")
+            if fenced {
+                _ = await dropAndWaitForResume(link, s)
+                s.send(text: "\r")
+            }
+            let stamp = s.inputStamp, sockets = link.sockets.count
+            s.moved(to: "session:other")
+            XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+            s.send(text: "\r")
+            link.held = []
+            link.release()
+            let opened = await eventually { link.sockets.count > sockets }
+            XCTAssertTrue(opened)
+            await catchUp(s, link)
+            await settle()
+            XCTAssertEqual(link.written, ["a"], "fenced: \(fenced)")
+            XCTAssertEqual(notices, [waiting], "told once")
+            s.send(text: "y")
+            XCTAssertEqual(link.written, ["a", "y"])
+        }
+    }
+
+    /// The pane's tab moves with a write out: it left, so nothing says that it wasn't sent. A key
+    /// held behind it never left, and that is said.
+    func testAMoveSaysNothingOfAWriteThatHasLeft() async {
+        for held in [false, true] {
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            notices = []
+            link.held = [Self.write]
+            s.send(text: "a")
+            _ = await eventually { link.waitingCount == 1 }
+            if held {
+                _ = await dropAndWaitForResume(link, s)
+                s.send(text: "\r")
+            }
+            let stamp = s.inputStamp
+            s.moved(to: "session:other")
+            XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
+            XCTAssertEqual(notices, held ? [waiting] : [], "held: \(held)")
+            link.held = []
+            link.release()
+            await settle()
+            XCTAssertEqual(link.written, ["a"])
+        }
+    }
+
+    /// The same with a message's text out and its Return queued: only the message says what became of it.
+    func testAMoveLeavesItToAMessageThatHadBegun() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        s.moved(to: "session:other")
+        link.held = []
+        link.release()
+        let ended = await eventually { !ends.isEmpty }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(ends, [.partial])
+        XCTAssertEqual(notices, [])
+        XCTAssertEqual(link.written, ["message"])
+    }
+
+    /// A focus report alone waits as the screen changes behind the fence: nobody typed it, so nothing
+    /// is said and nothing counts as typed or lost.
+    func testAFocusReportTheFenceDropsIsNoInput() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.held = [Self.write]
+        s.send(text: "a")
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(report: Array("\u{1b}[I".utf8))
+        let socket = await dropAndWaitForResume(link, s)
+        link.held = []
+        link.release()
+        await settle()
+        let stamp = s.inputStamp, typed = s.control.inputActivity.typed(in: s.blockID)
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, ["a"])
+        XCTAssertEqual(notices, [])
+        XCTAssertFalse(s.inputStamp.lostInput(since: stamp))
+        XCTAssertEqual(s.control.inputActivity.typed(in: s.blockID), typed)
     }
 
     // MARK: A key that would leave in its own turn (`StreamLink.start`)
@@ -1203,5 +1640,78 @@ final class StreamFenceTests: XCTestCase {
         await settle()
         XCTAssertEqual(link.written, [])
         XCTAssertEqual(link.startedNow, started)
+    }
+
+    // MARK: A picture over the screen
+
+    func testAKeyHeldWhenAPictureCoversItsScreenIsDroppedWithOneNotice() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "y")
+        s.screenCovered()
+        XCTAssertEqual(notices, [waiting])
+        s.send(text: "\r")
+        // Nothing else came: the screen is the one the key was typed at, and still it stays out.
+        socket.push(FakeLink.welcome())
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        XCTAssertEqual(notices, [waiting])
+        s.send(text: "after")
+        let sent = await eventually { link.written == ["after"] }
+        XCTAssertTrue(sent, "the live screen takes keys, and the next fence starts afresh")
+    }
+
+    func testAPictureOverAPaneNobodyTypedInSaysNothing() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.screenCovered()
+        XCTAssertTrue(s.send(text: "a"), "without a fence there is nothing to cover")
+        _ = await eventually { link.written == ["a"] }
+        let socket = await dropAndWaitForResume(link, s)
+        s.screenCovered()
+        socket.push(FakeLink.welcome())
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertEqual(notices, [])
+        // The next fence holds keys again.
+        let next = await dropAndWaitForResume(link, s)
+        s.send(text: "b")
+        next.push(FakeLink.welcome())
+        let sent = await eventually { link.written == ["a", "b"] }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(notices, [])
+    }
+
+    func testNothingTypedUnderAPictureIsSentThoughTheScreenComesBackTheSame() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        sink.screenItHeld = true
+        log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap])
+        defer {
+            log.release(s.fence.timing.redrawStart)
+            log.release(s.fence.timing.redrawCap)
+        }
+        s.setClaimPending(true)
+        let socket = await dropAndWaitForResume(link, s)
+        s.screenCovered()
+        // The start of a command under the picture; the rest after a touch took the picture away.
+        s.send(text: "rm -rf ")
+        s.send(text: "build\r")
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.resize(cols: 60, rows: 40, owner: "client:test"))
+        await settle()
+        s.setClaimPending(false)
+        await settle()
+        XCTAssertTrue(s.isFenced, "the redraw for our resize is still waited for")
+        XCTAssertTrue(s.awaitsRedraw)
+        socket.push(Array("\u{1b}[2J$ ".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        XCTAssertEqual(notices.count, 1)
     }
 }

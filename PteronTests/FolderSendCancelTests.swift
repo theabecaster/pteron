@@ -153,6 +153,27 @@ struct FolderSendCancelTests {
         blocks.finish()
     }
 
+    /// Try Again is a new send of the pane's, which waits for its screen, as a file's is.
+    @Test func tryAgainGoesBackToThePane() async throws {
+        let notice = Notice(), blocks = Blocks(), sent = Sent()
+        let s = sender(notice, blocks)
+        var again: [[Outgoing]] = []
+        s.sendTreeAgain = { again.append($0) }
+        let item = try folder("big")
+        sendTree(s, item, sent)
+        #expect(await eventually { blocks.waiting == 1 })
+        blocks.letGo(runningBody: true)
+        #expect(await eventually { notice.actionTitle == "Try Again" })
+        notice.runAction()
+        #expect(again == [[item]])
+        #expect(blocks.started.count == 1 && !s.busy, "nothing starts by itself")
+        // One that can't be read, too.
+        sendTree(s, Outgoing(url: item.url.appendingPathComponent("gone"), name: "gone", isFolder: true, owned: false, scoped: false), sent)
+        #expect(await eventually { notice.actionTitle == "Try Again" })
+        notice.runAction()
+        #expect(again.count == 2 && blocks.started.count == 1)
+    }
+
     @Test func aFileSendIsNotHeldBackByACancelledTree() async throws {
         let notice = Notice(), blocks = Blocks(), sent = Sent()
         let s = sender(notice, blocks)

@@ -76,6 +76,14 @@ final class ScreenPrintTests: XCTestCase {
         XCTAssertFalse(core.showsHeldScreen())
     }
 
+    func testAScreenParsedBehindTheProgramsOwnHoldIsNotTheOneOnShow() {
+        // A synchronized update is half through: the frame on show is from before it.
+        let core = GhosttyCore(cols: 40, rows: 4)
+        feed(core, left + "\u{1b}[?2026h\u{1b}[2J\u{1b}[HProceed? ")
+        core.setCatchUpHold(true, limited: false)
+        XCTAssertFalse(core.showsHeldScreen())
+    }
+
     func testASnapshotOfTheSameScreenIsTheSameScreen() throws {
         // A long time away: the stream starts fresh and its snapshot replaces the terminal.
         let core = held()

@@ -77,7 +77,7 @@ pub struct Session {
 /// One reading of the computer. None is a source that could not be read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Reading {
-    /// Seconds since the last keyboard, mouse or trackpad input.
+    /// Seconds since the last key, click, scroll or drag.
     pub idle: Option<f64>,
     /// None when the window server gave no session (no GUI login, or the call failed).
     pub session: Option<Session>,

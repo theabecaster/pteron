@@ -2351,7 +2351,9 @@ question is held, and every 30 s while a Rex desktop app runs here and a phone h
 key; anything unknown means not at the desk:
 
 - macOS only. On Linux and Windows nothing is known, so pushes go out as before.
-- Input within the last 5 minutes (IOHIDSystem's `HIDIdleTime`, no permission needed).
+- A key, click, scroll or drag within the last 5 minutes (`CGEventSourceSecondsSinceLastEventType`, no
+  permission needed). A mere move of the pointer doesn't count: apps that keep a Mac awake, such as
+  Caffeine, make one every minute or two.
 - The window server gives a session (`CGSessionCopyCurrentDictionary`), the screen is not
   locked, this user has the console (not switched away from), and the main display is awake
   (`CGDisplayIsAsleep`), so a dark wake or Power Nap never counts.

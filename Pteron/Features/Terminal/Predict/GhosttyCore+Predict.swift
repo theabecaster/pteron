@@ -25,13 +25,20 @@ enum GhosttyEchoEvent: Equatable, Sendable {
     case retired
 }
 
-/// The feed queue's echo state. `@unchecked Sendable`: `predictor`, `level` and `tickAt` are only
-/// touched on the feed queue with `termLock` held; `clock` is set once, before the pane's first
-/// level; the rest are atomics or a mutex.
+/// The feed queue's echo state. `@unchecked Sendable`: `predictor`, `level`, `tickAt` and
+/// `owesPublish` are only touched on the feed queue with `termLock` held; `updates` is guarded by
+/// `termLock` (the render thread ends a hold that takes too long); `clock` is set once, before the
+/// pane's first level; the rest are atomics or a mutex.
 final class GhosttyEchoState: @unchecked Sendable {
     var predictor: EchoPredictor?
     var level = EchoPaneLevel()
     var tickAt: Double?
+    /// The synchronized updates seen since the predictor was made.
+    var updates = EchoUpdates()
+    /// The predictor ran inside a write (`echoFinished`): the slice's end publishes what it said.
+    var owesPublish = false
+    /// How often a deadline ran (tests).
+    let ticks = Atomic<Int>(0)
     /// A test's clock for every predictor call, set before the first level. With one, no timer
     /// is armed: the test moves time and calls `echoTick()` itself.
     var clock: (@Sendable () -> Double)?
@@ -57,21 +64,23 @@ extension GhosttyCore {
     // MARK: From the main thread, in order with the bytes
 
     /// The pane's wanted level. Leaving `.off` makes the predictor, with the stream's
-    /// acknowledgement state; a lower level applies once nothing is pending.
-    func setEchoLevel(_ level: EchoLevel, ack: (lastSeq: Int, answeredThrough: Int, settled: Bool)) {
+    /// acknowledgement state; a lower level applies once nothing is pending. `typedInto`: something was typed
+    /// in the pane before (`TerminalStream.wasTypedInto`).
+    func setEchoLevel(_ level: EchoLevel, ack: (lastSeq: Int, answeredThrough: Int, settled: Bool), typedInto: Bool = true) {
         enqueue { [self] in
             termLock.lock()
             let current = echo.level.want(level, pending: echo.predictor?.hasPending ?? false)
             if current != .off, echo.predictor == nil {
                 echo.predictor = EchoPredictor(level: current, lastSeq: ack.lastSeq, answeredThrough: ack.answeredThrough,
-                                               settled: ack.settled)
+                                               settled: ack.settled, typedInto: typedInto, at: echo.now)
+                echo.updates = EchoUpdates()
                 echo.created.add(1, ordering: .relaxed)
             }
             var events: [GhosttyEchoEvent] = []
             var changed = false
             if let t = terminal, let p = echo.predictor {
                 if current != .off { p.level = current }
-                p.tick(grid: GhosttyEchoGrid(t, marks: promptWatch.marks), now: echo.now)
+                p.tick(grid: GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates), now: echo.now)
                 changed = echoPublish(&events)
             echoTrace(changed: changed)  // PERF
             }
@@ -81,8 +90,8 @@ extension GhosttyCore {
         }
     }
 
-    func echoTyped(_ kind: EchoInputKind, seq: Int, at time: Double) {
-        echoOp(cost: .feedKey) { p, grid, _ in p.typed(kind, seq: seq, at: time, grid: grid) }
+    func echoTyped(_ kind: EchoInputKind, in place: EchoPlace = .prompt, seq: Int, at time: Double) {
+        echoOp(cost: .feedKey) { p, grid, _ in p.typed(kind, in: place, seq: seq, at: time, grid: grid) }
     }
 
     func echoAnswered(through seq: Int, at time: Double) {
@@ -94,7 +103,7 @@ extension GhosttyCore {
     }
 
     func echoCleared(_ reason: EchoClearReason, through seq: Int) {
-        echoOp { p, grid, _ in p.cleared(reason, through: seq, lastB: grid.marks.lastB) }
+        echoOp { p, grid, now in p.cleared(reason, through: seq, lastB: grid.marks.lastB, at: now) }
     }
 
     func echoInputMode(_ mode: EchoInputMode?, foreground: String?, generation: Int) {
@@ -125,7 +134,7 @@ extension GhosttyCore {
             // publish), with the cells it read from the terminal.
             let probe = cost != nil ? EchoProbe.active : nil
             let began = probe != nil ? EchoProbe.clock() : 0
-            let grid = GhosttyEchoGrid(t, marks: promptWatch.marks)
+            let grid = GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates)
             let made = probe != nil ? EchoProbe.clock() : 0
             body(p, grid, echo.now)
             let called = probe != nil ? EchoProbe.clock() : 0
@@ -152,14 +161,35 @@ extension GhosttyCore {
     /// while a predictor exists. Returns true when the overlay changed.
     func echoAfterSlice(_ t: GhosttyTerminal, batchEnd: Bool, events: inout [GhosttyEchoEvent]) -> Bool {
         // Nothing tracked and nothing drawn: output is not looked at (no grid is made).
-        guard let p = echo.predictor, !p.isIdle else { return false }
+        guard let p = echo.predictor, !p.isIdle || echo.owesPublish else { return false }
+        echo.owesPublish = false
         let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
-        let grid = GhosttyEchoGrid(t, marks: promptWatch.marks)
+        let looksAtFinished = p.inField && echo.updates.isFinished  // PERF
+        let grid = GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates)
         if batchEnd { p.batchEnd(grid: grid, now: echo.now) } else { p.slice(grid: grid, now: echo.now) }
         let changed = echoPublish(&events)
-        EchoProbe.active?.cost(.feedSlice, since: began)  // PERF
+        EchoProbe.active?.cost(looksAtFinished ? .feedFinished : .feedSlice, since: began)  // PERF
         echoTrace(changed: changed)  // PERF
         return changed
+    }
+
+    /// The program begins a synchronized update, inside a write: a line in an agent's field is judged
+    /// on the screen that is finished now, so that the frame kept meanwhile has the guesses of its own
+    /// rows. The slice may end with the next update still open.
+    func echoFinished(_ t: GhosttyTerminal) {
+        guard let p = echo.predictor, p.inField else { return }
+        let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
+        p.batchEnd(grid: GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates), now: echo.now)
+        echoPublished = p.overlay
+        echo.owesPublish = true
+        EchoProbe.active?.cost(.feedFinished, since: began)  // PERF
+    }
+
+    /// The kept frame has its guesses (`frameEcho`). Rows drawn while the update is open, for a scroll or
+    /// past the hold's limit, are half the program's next screen: they get none from a field.
+    func echoUpdateBegan() {
+        echo.updates.begin()
+        if let place = echoPublished?.place, place != .prompt { echoPublished = nil }
     }
 
     /// The grid changed under the guesses (a resize, a reset, a restore, a theme, dropped
@@ -168,6 +198,7 @@ extension GhosttyCore {
     func echoInvalidate(replaced: Bool = false) -> Bool {
         // A screen that was replaced was not watched being written: the prompt marks parsed
         // so far say nothing about it.
+        echo.updates.lose()
         echo.predictor?.reset(unproven: replaced, lastB: promptWatch.marks.lastB)
         echoPublished = nil
         return echo.unsettled.exchange(false, ordering: .relaxed)
@@ -216,7 +247,7 @@ extension GhosttyCore {
         if changed { probe.published(echoPublished, core: self) }
         guard let t = terminal, let p = echo.predictor else { return }
         probe.counted(p.counters) {
-            let grid = GhosttyEchoGrid(t, marks: promptWatch.marks)
+            let grid = GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates)
             var row = String.UnicodeScalarView()
             for x in 0..<min(grid.cols, 60) { row.append(Unicode.Scalar(max(grid.cell(x, grid.cursorY).scalar, 0x20)) ?? " ") }
             return "cursor=\(grid.cursorX),\(grid.cursorY) row='\(String(row))'"
@@ -226,10 +257,11 @@ extension GhosttyCore {
     private func echoTick(_ due: Double) {
         termLock.lock()
         if echo.tickAt == due { echo.tickAt = nil }
+        echo.ticks.add(1, ordering: .relaxed)
         var events: [GhosttyEchoEvent] = []
         var changed = false
         if let t = terminal, let p = echo.predictor {
-            p.tick(grid: GhosttyEchoGrid(t, marks: promptWatch.marks), now: echo.now)
+            p.tick(grid: GhosttyEchoGrid(t, marks: promptWatch.marks, updates: echo.updates), now: echo.now)
             changed = echoPublish(&events)
             echoTrace(changed: changed)  // PERF
         }

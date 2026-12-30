@@ -78,7 +78,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
-  reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
+  reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `SavedTabs` (when a tab shows its saved text, `LastTab.swift`, in place
+  of the live one, and its file for the next launch, `LastTabStore`; docs/architecture.md, Last tab), `Drafts/` (what waits
   in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, the messages sent before, `RecentMessages`,
   and `ShareIntake`, what other apps shared, into the drafts; docs/architecture.md, Drafts), `StartStagger` (which computer a
   launch starts first), `ComputerOrder` (moving a computer in the list), `SessionState` (a session's top agent
@@ -104,7 +105,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   Terminal (`PaneView` → UIKit `TerminalHost` → `GhosttyTerminalView`; `PaneBlockActions` lists what a pane
   that isn't a shell can do; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking) and `WindowPanes` what a window has over them; `Ghostty/` is the engine,
   `Selection/` the touch selection UI, `Predict/` predicted echo on a slow link (docs/terminal.md, Predicted echo), `Find/` find in history (docs/terminal.md, Find), `Perf/` the benchmark's replay and probe), KeyBar (the key bar's three capsules, the setup Settings arranges and Compose; docs/terminal.md, Input and Compose), Keyboard
-  (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline, Lock (the cover of Require
+  (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline (the offline screen, and a tab's saved text, `SavedTabView`; docs/architecture.md, Last tab), Lock (the cover of Require
   Face ID), Onboarding (the
   first-run guide and Setup Guide's checklist; docs/architecture.md, First run),
   Pairing ("Pair via QR Code": the scanner and the check before a server is added; its logic is

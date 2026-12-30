@@ -493,7 +493,6 @@ struct RootView: View {
                 WindowScreen(server: cur.server, sessionID: cur.view.sessionID, windowID: cur.window.id,
                              mode: mode, sidebarVisible: sidebarBinding, onOpen: open,
                              onBookFits: { if bookFits != $0 { bookFits = $0 } }, strip: stripRoutes)
-                    .overlay { TabOfflineOverlay(server: cur.server, sidebarVisible: sidebarBinding) }
                     .transition(.opacity)
             } else if appWindow.selected != nil {
                 TabElsewhere(strip: stripRoutes) {
@@ -506,8 +505,10 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
-        // Signal back: the offline screen dissolves into the tab.
-        .animation(.easeInOut(duration: 0.35), value: appWindow.current == nil)
+        // Signal back: the offline screen dissolves into the tab. Under the saved text the tab is there
+        // at once, whole for when that goes.
+        .animation(appWindow.saved == nil ? .easeInOut(duration: 0.35) : nil, value: appWindow.current == nil)
+        .overlay { SavedTabLayer(mode: mode, sidebarVisible: sidebarBinding) }
         .onChange(of: appWindow.current == nil) { _, none in if none { bookFits = nil } }
     }
 
@@ -548,7 +549,7 @@ struct RootView: View {
     /// screen, tab commands open the selected tab first.
     private func handle(_ r: CommandRequest) {
         if r.command.isWindowCommand {
-            guard appWindow.current == nil, appWindow.claim(r) else { return }
+            guard appWindow.current == nil, appWindow.takes(r) else { return }
             switch r.command {
             case .newTab:
                 newTabOffscreen()
@@ -565,7 +566,7 @@ struct RootView: View {
             }
             return
         }
-        guard appWindow.claim(r) else { return }
+        guard appWindow.takes(r) else { return }
         switch r.command {
         case .newSession: newSession()
         case .toggleSidebar, .toggleAgents:
@@ -624,14 +625,13 @@ struct RootView: View {
         case .renameSession:
             stripDialogs.rename(.init(server: server, sessionID: sid, label: label), current: label)
         case .closeSession:
-            commandDialogs.closing = .init(server: server, sessionID: sid, label: label)
+            commandDialogs.closeSession(.init(server: server, sessionID: sid, label: label))
         default:
             let others = server.orderedWindowIDs(sid).filter { $0 != cur.window.id }
             guard !others.isEmpty else { Haptic.bump(); return }
-            let agent = others.contains { id in cur.view.window(id).map { server.windowHasAgent($0) } ?? false }
-            commandDialogs.closingOthers = .init(target: .init(server: server, sessionID: sid, windowID: cur.window.id,
-                                                               label: cur.window.label),
-                                                 tabs: others, agent: agent)
+            let agent = cur.view.windows.contains { $0.id != cur.window.id && server.windowHasAgent($0) }
+            commandDialogs.closeOthers(.init(server: server, sessionID: sid, windowID: cur.window.id, label: cur.window.label),
+                                       tabs: others, agent: agent)
         }
     }
 
@@ -761,7 +761,10 @@ struct EmptyState: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let down = downServer {
+        if appWindow.saved != nil {
+            // The launch's saved tab lies over this place.
+            Color.clear
+        } else if let down = downServer {
             OfflineScreen(server: down, sidebarVisible: $sidebarVisible)
         } else {
             message
@@ -882,29 +885,6 @@ enum EmptyStateCopy: Equatable {
         case .loading: "Loading your sessions…"
         case .connecting: "Connecting to Rex…"
         }
-    }
-}
-
-/// The open tab's server is down: the last known tab stays under the offline screen, dimmed and
-/// read-only, until the server is back and its sessions have reloaded. Its own view, so only it
-/// re-renders when the server's phase changes.
-struct TabOfflineOverlay: View {
-    @Environment(Prefs.self) private var prefs
-    @Environment(\.verticalSizeClass) private var vSize
-    let server: ServerConnection
-    @Binding var sidebarVisible: Bool
-
-    var body: some View {
-        ZStack {
-            if server.showsOffline {
-                OfflineScreen(server: server, overTab: true, sidebarVisible: $sidebarVisible)
-                    .transition(.opacity)
-            }
-        }
-        // Tab mode: the offline screen starts below the strip, which stays in reach, so another
-        // machine's sessions are a tap away.
-        .padding(.top, prefs.navigation == .tabs ? (vSize == .compact ? 34 : 44) : 0)
-        .animation(.easeInOut(duration: 0.35), value: server.showsOffline)
     }
 }
 

@@ -18,13 +18,16 @@ enum ScenePhases {
         /// The app is in front: resync, and tell the helpers.
         case foreground
         case background
+        /// The app was in front and no longer is (the app switcher, Control Center). It may be
+        /// closed from there, and then the background leaves no time to save anything.
+        case leftFront
     }
 
     /// `initial`: the phase the scene starts in, with no change before it. Starting in the
-    /// background is no move to the background, so it asks for nothing.
-    static func steps(for phase: ScenePhase, initial: Bool = false) -> [Step] {
+    /// background is no move to the background, so it asks for nothing. `old`: the phase before.
+    static func steps(for phase: ScenePhase, from old: ScenePhase? = nil, initial: Bool = false) -> [Step] {
         switch phase {
-        case .inactive: [.sceneVisible]
+        case .inactive: old == .active ? [.sceneVisible, .leftFront] : [.sceneVisible]
         // Before the rest, in case a scene ever turns active without passing through inactive.
         case .active: [.sceneVisible, .foreground]
         case .background: initial ? [] : [.background]

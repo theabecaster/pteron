@@ -80,6 +80,28 @@ struct DrawsAsTerminalTests {
     }
 }
 
+/// Which calls can answer at length: a ping waits longer beside them.
+struct LongCallTests {
+    @Test(arguments: ["session.bootstrap", "session.attach", "session.list", "session.view", "block_creator.list", "client.keymap",
+                      "com.superlogical.terminal.format", "com.superlogical.terminal.blob_read", "com.superlogical.terminal.list_dir"])
+    func byName(_ method: String) { #expect(BlockCall.answersAtLength(method, nil)) }
+
+    @Test(arguments: ["com.superlogical.terminal.write", "com.superlogical.terminal.resize", "session.focus_window", "data.connect",
+                      "client.list", "format", "example.demo.format", "block.method", "client.perform"])
+    func notByName(_ method: String) { #expect(!BlockCall.answersAtLength(method, [:])) }
+
+    @Test func byWhatTheRequestCarries() {
+        for (method, isLong) in [("format", true), ("blob_read", true), ("list_dir", true), ("write", false)] {
+            let r = BlockCall.request(BlockCall.prefix + method, creator: "example.demo", session: "s", block: "b", args: [:])
+            #expect(r.method == "block.method")
+            #expect(BlockCall.answersAtLength(r.method, r.payload) == isLong, "\(method)")
+        }
+        for (action, isLong) in [("git_changes", true), ("git_diff", true), ("last_answer", true), ("client.url.open", false)] {
+            #expect(BlockCall.answersAtLength("client.perform", ["action": action]) == isLong, "\(action)")
+        }
+    }
+}
+
 /// A file viewer's stream: everything it asks of the pane goes through `block.method`.
 @MainActor
 final class ViewerStreamTests: XCTestCase {
@@ -88,7 +110,7 @@ final class ViewerStreamTests: XCTestCase {
         let (s, _) = makeStream(link: link, sink: StreamSnapshotHandoffTests.Sink(), creator: "com.superlogical.viewer")
         // The text fallback: the size and the screen are read, then the stream opens.
         link.replies["block.method"] = ["columns": 80, "rows": 24, "content": "hi"]
-        s.snapshotRestoreFailed()
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
         s.start()
         // Live is not enough: a key typed before the fence is down, at a pane that shows nothing
         // yet, is dropped, and `send` still returns true.

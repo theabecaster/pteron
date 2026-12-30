@@ -24,6 +24,12 @@ public protocol RexTransport: AnyObject {
     /// transport whose sockets share one connection, where a pong can wait behind other bytes; it
     /// stays 0 on one whose sockets don't.
     var heard: UInt64 { get }
+    /// Grows with each message and pong of the data and tunnel sockets, on a transport where each
+    /// socket has its own connection: a sign that the path lives while the control socket is
+    /// stuck. Stays 0 where `heard` counts everything.
+    var heardElsewhere: UInt64 { get }
+    /// Those of them that were pongs soon after their ping (`ReconnectPolicy.freshPong`).
+    var pongsElsewhere: UInt64 { get }
     /// Whether the way to the computer is the tailnet. Its silence then says something about the
     /// tunnel and its welcome too (`ReconnectGovernor`).
     var sharesTailnet: Bool { get }
@@ -36,7 +42,30 @@ extension RexTransport {
     public var standstill: (any Error)? { nil }
     public func personAsks() {}
     public var heard: UInt64 { 0 }
+    public var heardElsewhere: UInt64 { 0 }
+    public var pongsElsewhere: UInt64 { 0 }
     public var sharesTailnet: Bool { true }
+}
+
+/// Counts what arrives on sockets, from any thread.
+final class ArrivalCount: @unchecked Sendable {
+    // `@unchecked`: the counts are only touched under `lock`.
+    private let lock = NSLock()
+    private var all: UInt64 = 0
+    private var fresh: UInt64 = 0
+
+    var value: UInt64 { lock.withLock { all } }
+    var freshPongs: UInt64 { lock.withLock { fresh } }
+
+    func message() { lock.withLock { all &+= 1 } }
+
+    /// The pong of a ping that left `took` ago, time in which the app was suspended included.
+    func pong(after took: Duration) {
+        lock.withLock {
+            all &+= 1
+            if took <= .seconds(ReconnectPolicy.freshPong) { fresh &+= 1 }
+        }
+    }
 }
 
 /// WebSockets to the server's address, on one URLSession that the control socket and the data
@@ -45,6 +74,10 @@ extension RexTransport {
 final class URLSessionTransport: RexTransport {
     private let base: URL
     private let session: URLSession
+    private let arrivals = ArrivalCount()
+
+    var heardElsewhere: UInt64 { arrivals.value }
+    var pongsElsewhere: UInt64 { arrivals.freshPongs }
 
     /// Nil when `address` is no server address (`RexControl.webSocketBase`).
     init?(address: String) {
@@ -64,12 +97,12 @@ final class URLSessionTransport: RexTransport {
         let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [subprotocol])
         task.maximumMessageSize = 1 << 20
         task.resume()
-        return URLSessionStreamSocket(task)
+        return URLSessionStreamSocket(task, arrivals: arrivals)
     }
 
     func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
                        gate: @escaping @MainActor @Sendable () -> Bool) -> TunnelSession? {
-        TunnelSession(base: base, handshakeDeadline: handshakeDeadline, gate: gate)
+        TunnelSession(base: base, arrivals: arrivals, handshakeDeadline: handshakeDeadline, gate: gate)
     }
 
     /// The longest `finish` waits for the socket to finish closing before it drops it.

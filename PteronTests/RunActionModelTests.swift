@@ -679,7 +679,8 @@ import Testing
         let store = GlanceStore(directory: dir), world = AppLockTests.World()
         func suite() throws -> UserDefaults { try #require(UserDefaults(suiteName: "PteronTests.\(UUID().uuidString)")) }
         let model = AppModel(prefs: Prefs(defaults: try suite()), connect: true,
-                             files: LaunchFiles(defaults: try suite(), testHost: false, drafts: dir, results: dir.appendingPathComponent("results.json"), actions: { store }),
+                             files: LaunchFiles(defaults: try suite(), testHost: false, drafts: dir, results: dir.appendingPathComponent("results.json"),
+                                                lastTab: dir.appendingPathComponent("LastTab"), actions: { store }),
                              lock: AppLock(on: false, parts: world.parts))
         model.lock.changed = {}
         model.actionList.computers = { [.init(id: "A", name: "Studio", actions: [("deploy", "Ship It")]), .init(id: "B", name: "Attic", actions: [("wipe", "Wipe")])] }

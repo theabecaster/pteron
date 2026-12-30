@@ -32,7 +32,11 @@ final class StreamEchoTests: XCTestCase {
             events.append(.settled)
             settledAfter.append(answer)
         }
-        func cleared(_ reason: EchoClearReason, through seq: Int) { events.append(.cleared(reason)) }
+        var clearedThrough: [Int] = []
+        func cleared(_ reason: EchoClearReason, through seq: Int) {
+            events.append(.cleared(reason))
+            clearedThrough.append(seq)
+        }
 
         var inputs: [EchoInputKind] {
             events.compactMap { if case .input(let k, _) = $0 { return k } else { return nil } }
@@ -85,6 +89,19 @@ final class StreamEchoTests: XCTestCase {
         return (s, r, log)
     }
 
+    /// Several characters are typing only when the caller says that the keyboard made them. What is
+    /// sent is the same.
+    func testAnEditIsToldFromAPasteOfTheSameBytes() async {
+        for edit in [true, false] {
+            let link = FakeLink()
+            let (s, r, _) = stream(link)
+            s.send(Array("\u{7f}\u{7f}he".utf8), edit: edit)
+            XCTAssertEqual(r.inputs, [edit ? .edit(backspaces: 2, text: Array("he".utf8)) : .boundary(newLine: false)])
+            _ = await eventually { !link.written.isEmpty }
+            XCTAssertEqual(link.written, ["\u{7f}\u{7f}he"])
+        }
+    }
+
     func testFunnelClassifies() async {
         let link = FakeLink()
         let (s, r, _) = stream(link)
@@ -103,7 +120,7 @@ final class StreamEchoTests: XCTestCase {
         s.sendOnce(text: "y") { _ in }
         XCTAssertEqual(r.inputs, [
             .char(0x63), .backspace, .boundary(newLine: true), .boundary(newLine: false), .boundary(newLine: false),
-            .boundary(newLine: false), .boundary(newLine: false), .boundary(newLine: true),
+            .boundary(newLine: false), .boundary(newLine: false), .boundary(newLine: true, isReturn: true),
             .boundary(newLine: false), .boundary(newLine: true), .boundary(newLine: true),
             .boundary(newLine: true), .boundary(newLine: false),
         ])
@@ -111,6 +128,54 @@ final class StreamEchoTests: XCTestCase {
         XCTAssertEqual(seqs, Array(1...13), "every call has the next number")
         XCTAssertEqual(s.inputSeq, 13)
         await settle()
+    }
+
+    /// A focus report takes no number, and a stream that sent nothing else was not typed into: a predictor
+    /// that starts there knows that no letter is on its way.
+    func testAFocusReportIsNoInput() async {
+        let focus = Array("\u{1b}[I".utf8)
+        for typed in [false, true] {
+            let link = FakeLink()
+            link.held = [Self.write]
+            let (s, r, _) = stream(link, observed: false)
+            if typed { s.send(text: "a") }
+            s.send(report: focus)
+            s.send(report: focus, left: {})
+            _ = await eventually { link.waitingCount == 1 }
+            s.inputObserver = r
+            s.writeObserver = r
+            let ack = s.echoAck
+            XCTAssertEqual(ack.lastSeq, typed ? 1 : 0)
+            XCTAssertEqual(ack.answeredThrough, 0)
+            XCTAssertEqual(s.wasTypedInto, typed)
+            s.send(text: "b")
+            s.send(report: focus)
+            let first = typed ? 2 : 1
+            XCTAssertEqual(r.events.filter { if case .input = $0 { true } else { false } }, [.input(.char(0x62), first), .input(.focus, first)])
+            link.held = []
+            link.release()
+            _ = await eventually { !s.hasPendingInput }
+            XCTAssertEqual(s.echoAck.answeredThrough, first)
+        }
+    }
+
+    /// The one that waits behind the fence goes as it comes down. What was typed there still goes, so it is
+    /// not told as dropped.
+    func testAFocusReportThatGoesWithTheFenceDropsNoInput() async {
+        let link = FakeLink()
+        link.held = [Self.write]
+        let (s, r, _) = stream(link)
+        s.send(text: "a")
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(text: "b")
+        s.send(report: Array("\u{1b}[O".utf8))
+        s.fence.onChange?(false)
+        XCTAssertEqual(r.clears, [])
+        link.held = []
+        link.release()
+        _ = await eventually { r.answers.last == 2 }
+        XCTAssertEqual(link.written, ["a", "b"])
+        XCTAssertEqual(r.answers, [1, 2])
     }
 
     func testWritesIdenticalWithObserver() async {
@@ -344,6 +409,27 @@ final class StreamEchoTests: XCTestCase {
         _ = await eventually { !r.settledAfter.isEmpty }
         await settle()
         XCTAssertEqual(r.settledAfter, [r.answerTimes[1]])
+    }
+
+    /// An action is refused with a key typed before the observer behind it: the one number stands for
+    /// both, and the key is still on its way.
+    func testARefusalEndsNoUnseenInputBehindIt() async {
+        let link = FakeLink()
+        link.held = ["client.action", Self.write]
+        let (s, r, _) = stream(link, observed: false)
+        s.perform(action: "x", args: nil) { _ in }
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(text: "a")
+        s.inputObserver = r
+        s.writeObserver = r
+        XCTAssertEqual(s.echoAck.lastSeq, 1)
+        link.fail(RexError(code: "invalid", message: "no such action", status: 400))
+        _ = await eventually { link.waitingCount == 1 && !r.clears.isEmpty }
+        XCTAssertEqual(r.clears, [.refused])
+        XCTAssertEqual(r.clearedThrough, [0], "the key has no answer yet")
+        link.release()
+        _ = await eventually { !r.answers.isEmpty }
+        XCTAssertEqual(r.answers, [1])
     }
 
     /// The answer that turns the gate on sets the pane's observer in the middle of its own

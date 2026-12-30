@@ -160,6 +160,8 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     private(set) var rightCaps: [KeyCap] = []
     /// Every key of the bar, left to right. Internal for tests.
     var allCaps: [KeyCap] { leftCaps + caps + pinnedCaps + rightCaps }
+    /// Ends whatever a finger holds down on the bar (`KeyCap.letGo`).
+    func letGo() { for cap in allCaps { cap.letGo() } }
     private weak var composeCap: KeyCap?
     private weak var hideCap: KeyCap?
     /// A hairline between the scrolling keys and Return: keys scroll under it.
@@ -798,9 +800,10 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         UIDevice.current.playInputClick()
     }
 
-    /// Under the agent board (`GhosttyTerminalView.covered`) the pane takes no key, from the bar
-    /// either. The bar is put away with the keyboard then; this catches a key already under a finger.
-    private var blocked: Bool { terminal?.covered ?? false }
+    /// Under the agent board, the lock or while a message is saved (`GhosttyTerminalView.takesNothing`)
+    /// the pane takes no key, from the bar either. Under a cover the bar is put away with the keyboard;
+    /// this catches a key already under a finger.
+    private var blocked: Bool { terminal?.takesNothing ?? false }
 
     /// A key's tap. Internal for tests.
     func fire(_ key: String) {
@@ -949,9 +952,14 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     }
 
     /// A key typed into compose's field while ctrl, option or cmd is on: it goes to the pane, as
-    /// the same key typed into the terminal would, and not into the message. True when it did.
+    /// the same key typed into the terminal would, and not into the message, also where the pane
+    /// takes no key now. False without such a modifier.
     func typedInCompose(_ text: String) -> Bool {
-        guard !blocked, ctrl != .off || alt != .off || cmd != .off else { return false }
+        guard ctrl != .off || alt != .off || cmd != .off else { return false }
+        guard !blocked else {
+            usedModifiers()
+            return true
+        }
         if cmd != .off {
             typedWithCommand(text)
         } else {
@@ -1500,6 +1508,13 @@ final class KeyCap: UIControl {
     private func stopRepeat() {
         repeatTimer?.invalidate()
         repeatTimer = nil
+    }
+
+    /// The finger on the key counts no more: no repeat, no hold, and nothing when it lifts.
+    func letGo() {
+        stopRepeat()
+        held = true
+        isHighlighted = false
     }
 
     override func accessibilityActivate() -> Bool {

@@ -10,6 +10,9 @@ protocol TerminalEngineDelegate: AnyObject {
     func engineCellSizeChanged()
     /// Bytes for the program that the user typed: keys and pastes.
     func engineSend(_ bytes: [UInt8])
+    /// The same for what the system keyboard typed or corrected, one write per change: never a
+    /// paste, whose bytes can look the same (`TerminalStream.send(_:edit:)`).
+    func engineSendEdit(_ bytes: [UInt8])
     /// Bytes for the program that describe a place or a state of the screen: mouse and wheel
     /// reports, a focus report, the keys of a tap or a drag. They are right only for the screen
     /// they were made on (`TerminalStream.send(report:)`).
@@ -28,6 +31,8 @@ protocol TerminalEngineDelegate: AnyObject {
 
 extension TerminalEngineDelegate {
     func engineCellSizeChanged() {}
+
+    func engineSendEdit(_ bytes: [UInt8]) { engineSend(bytes) }
 
     @discardableResult func engineSendReport(_ bytes: [UInt8]) -> Bool {
         engineSend(bytes)

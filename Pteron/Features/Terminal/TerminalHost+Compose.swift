@@ -210,7 +210,8 @@ extension TerminalHost {
     /// Send: the whole message as the program takes a paste (bracketed when it asked for it),
     /// then Return as a write of its own, through the one input queue and behind the catch-up
     /// fence. A multi-line message to a program that takes no bracketed paste would run each
-    /// line, so it is asked about first, as such a paste is (`PasteConfirmation`). Once it went,
+    /// line, so it is asked about first, as such a paste is (`PasteConfirmation`). It is on disk
+    /// before it goes (`ComposeSlot.secure`), and the pane takes no key meanwhile. Once it went,
     /// compose closes as ✎ closes it: the terminal takes the keyboard, which stays up.
     func sendCompose() {
         let field = keyBar.compose.field
@@ -218,11 +219,12 @@ extension TerminalHost {
         if field.markedTextRange != nil { field.unmarkText() }
         composeSlot.text = field.text
         let draft = composeSlot.draft
-        guard !draft.isEmpty, !covered else { return }
+        guard !draft.isEmpty, !covered, !term.saving else { return }
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
-        // What the person sees in front as they tap.
-        let seen = files?.programShown
+        // What the person sees as they tap.
+        let stamp = stampNow(), seen = stamp.program
+        guard stamp.input.connected, early.view == nil else { return Self.refused(draft, Messages.stillReconnecting) }
         let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision
@@ -239,48 +241,77 @@ extension TerminalHost {
             return decision != nil && files.insertDecision != decision ? Messages.otherProgram : nil
         }
         if let why = refusal() { return Self.refused(draft, why) }
+        // Whether the person is asked about its lines, each of which a shell would run.
+        let asks = term.pasteNeedsConfirmation(text)
         let deliver: @MainActor () -> Void = { [weak self] in
             // What was added while the question was up was not part of the answer.
             guard let self, self.composeSlot.draft == draft else { return }
-            // Nor was another program.
-            if let why = refusal() { return Self.refused(draft, why) }
+            // Nor was another program or screen.
+            if let why = refusal() ?? self.changed(since: stamp) { return Self.refused(draft, why) }
             guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return self.showDraft() }
-            let bytes = self.term.messageBytes(text)
-            guard !bytes.isEmpty else { return }
-            self.keyBar.consumedModifiers()
-            // Cleared as it goes: a message still waiting for its confirmation stays. Before the
-            // write, which may say at once that it dropped it.
-            let slot = self.composeSlot
-            let message = slot.startSend()
-            self.closeCompose()
-            // It may wait behind other input, a connection or the fence: asked again as it leaves.
-            let turned = TurnedDown()
-            self.composeWrite(bytes, [0x0d], { [weak self] in
-                turned.why = refusal()
-                guard turned.why == nil else { return false }
-                note.leaves(bracketedPaste: self?.term.core.input.modes.bracketedPaste == true)
-                return true
-            }, { slot.sendLeaves(message) }, { [weak self] delivery in
-                note.ended(delivery)
-                // The slot outlives the pane's view, and so does what has to be said.
-                if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }
-                switch delivery {
-                case .unknown: Notice.shared.show(Messages.sentUnknown)
-                case .partial: Notice.shared.show(Messages.sentPartly)
-                case .unsent: if let why = turned.why { Self.refused(draft, why) }
-                case .delivered, .refused: break
+            // The slot outlives the pane's view, and so does what has to be said.
+            let slot = self.composeSlot, message = slot.startSend(), shown = self.window != nil
+            /// Nothing of it leaves: it is a draft again.
+            let stays: @MainActor (String?) -> Void = { [weak self] why in
+                if slot.sendEnded(message, .unsent) { self?.composeCameBack(in: slot) }
+                if let why { Self.refused(draft, why) }
+            }
+            let write: @MainActor (Bool) -> Void = { [weak self] saved in
+                guard saved else { return stays(Messages.messageNotSaved) }
+                guard let self, self.composeSlot === slot, self.window != nil || !shown else {
+                    return stays(Messages.paneChanged)
                 }
-            })
-            slot.takeUnsent()
-            self.used()
+                if let why = refusal() ?? self.changed(since: stamp) {
+                    // An earlier message arrived in part meanwhile: its warning stays on screen.
+                    return stays(self.inputStamp().lostInput(since: stamp.input) ? nil : why)
+                }
+                guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return stays(nil) }
+                let bracketed = self.term.bracketedPaste
+                guard asks || !GhosttyInputMirror.pasteNeedsConfirmation(text, bracketed: bracketed) else { return stays(Messages.paneChanged) }
+                let bytes = self.term.messageBytes(text, bracketed: bracketed)
+                guard !bytes.isEmpty else { return stays(nil) }
+                self.keyBar.consumedModifiers()
+                // Before the write, which may say at once that it dropped it. Not over what was typed
+                // since the tap.
+                if slot.draft.isEmpty { self.closeCompose() }
+                // It may wait behind other input or the fence: asked again as it leaves.
+                let turned = TurnedDown()
+                self.composeWrite(bytes, [0x0d], { [weak self] in
+                    turned.why = refusal() ?? self?.overtaken(stamp)
+                    guard turned.why == nil else { return false }
+                    note.leaves(bracketedPaste: self?.term.bracketedPaste == true)
+                    return true
+                }, { [weak self] delivery in
+                    note.ended(delivery)
+                    if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }
+                    switch delivery {
+                    case .unknown: Notice.shared.show(slot.dropped ? Messages.sentUnknown : Messages.messageUnknown)
+                    case .partial: Notice.shared.show(slot.dropped ? Messages.sentPartly : Messages.messagePartly)
+                    case .unsent: if let why = turned.why { Self.refused(draft, why) }
+                    case .delivered, .refused: break
+                    }
+                })
+                slot.takeUnsent()
+                self.used()
+            }
+            guard slot.kept else { return write(true) }
+            // What else would type here (a reply from a notification) waits behind it, or doesn't go.
+            let expected = self.stream.control.inputActivity.expect(in: self.stream.blockID)
+            self.term.saving = true
+            Task { [weak self] in
+                let saved = await slot.secure()
+                self?.term.saving = false
+                write(saved)
+                expected.end()
+            }
         }
         let answer: @MainActor (Bool) -> Void = { yes in if yes { deliver() } }
-        if !draft.files.isEmpty, case .ask(let program)? = decision, !term.pasteNeedsConfirmation(text) {
+        if !draft.files.isEmpty, case .ask(let program)? = decision, !asks {
             // Paths into a program that didn't ask for text, as Insert Path asks.
             return TerminalPrompt.ask(over: self, title: PathInsert.question(program: program), message: text,
                                       confirm: "Insert", answer: answer)
         }
-        guard term.pasteNeedsConfirmation(text) else { return deliver() }
+        guard asks else { return deliver() }
         if let confirmPaste {
             confirmPaste(text, answer)
         } else {

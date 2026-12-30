@@ -125,16 +125,22 @@ public enum ServerPreview {
     }
 
     /// The same over a connection made for it, which is over afterwards. Throws why the server
-    /// couldn't be reached.
+    /// couldn't be reached. Over a connection whose bytes are counted (`RexTransport.heard`: SSH)
+    /// `timeout` is for the replies and starts at the welcome, if the computer answered at all
+    /// by then: a slow sign-in ends by the attempt's own deadline.
     public static func read(_ control: RexControl, timeout: TimeInterval) async throws -> ServerIdentity? {
         var late = false
         // Ends the connection, which fails whatever is still waiting on it, on timeout or cancel.
-        let deadline = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            late = true
-            control.disconnect()
+        func limit() -> Task<Void, Never> {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                if control.state == .connecting, control.transport?.heard ?? 0 > 0 { return }
+                late = true
+                control.disconnect()
+            }
         }
+        var deadline = limit()
         defer {
             deadline.cancel()
             control.invalidate()
@@ -142,6 +148,10 @@ public enum ServerPreview {
         return try await withTaskCancellationHandler {
             do {
                 try await control.connect()
+                if control.transport?.heard ?? 0 > 0 {
+                    deadline.cancel()
+                    deadline = limit()
+                }
                 async let status = reply(control, "server.status")
                 async let version = reply(control, "server.version")
                 async let whoami = reply(control, "server.whoami")

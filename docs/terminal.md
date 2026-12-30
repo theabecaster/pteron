@@ -41,6 +41,36 @@ in the theme's text color. It fades in over 180 ms only after 400 ms, and out ov
 fast pane shows nothing. "Connecting…" under it waits 2.5 s. Core Animation runs it: no
 main-thread work per frame. A pane that has a screen never shows it.
 
+### The early picture
+
+A snapshot begins with the screen, up to its READY record; the history behind it can take many
+seconds on a slow connection. When the end has not come 1 s after READY, the pane shows that screen
+as one still image (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn:
+[ghostty-engine.md](ghostty-engine.md), Restoring the snapshot). On a good link this costs one
+timer.
+
+- **None is made** when more than 256 KB came in that second (the rest will be here soon), for a
+  READY part over 1 MB, off screen, under the agent board or the app's lock, with VoiceOver on (it can't
+  read a picture), or while the user reads an old screen: scrolled up, selecting, finding, a finger
+  down on it. The same is asked again before it shows. There is one try per snapshot.
+- **Under the tab's saved text** one is made too, and the text goes for it (docs/architecture.md, Last
+  tab), unless a finger is on the text: then as it lifts. Nothing can be typed at either.
+- **Place.** An opaque view over the whole pane, above the loader and below the status chip. The
+  screen lies in it at its own grid, made narrower to fit the pane and never larger: at the top, or
+  with its last row above the keyboard or a sheet, as far as the cursor's row stays in view. The
+  keyboard only moves it.
+- **It is only a picture.** Nothing typed or pasted while it shows is held or sent (The catch-up
+  fence, Under a picture), and a paste or Compose's Send is refused before it asks anything. A
+  key held down, on a keyboard or the key bar, counts no more once it comes or goes, and no gesture reaches the pane under it. A touch makes the pane the active one. Over an old screen a
+  touch also uncovers that screen, and so do find, Copy, Select All and the scroll keys, which then
+  do their work there; on a pane that had no screen those do nothing.
+- **It goes** in the turn the fence comes down, before anything the fence kept is let go. The live
+  screen is drawn under it by then: the engine's hold ends after 1 s, and the frame kept for an app
+  that was away ends as the picture comes. It also goes with whatever makes it wrong or unseen: a
+  new snapshot, one that fails or is refused, a lost connection, parking, warming, stopping, the
+  agent board, the background, another theme, font, text size or width.
+- **"Loading history…"** shows at the top 2.5 s after the picture, unless another chip is up.
+
 ### The early socket
 
 A fresh start opens its data socket in the same turn it asks for the ticket, and sends the HELLO
@@ -71,7 +101,7 @@ with a new ticket up to 6 times, 50 ms apart.
 ### If the snapshot can't be restored
 
 The host returns false for a part, the snapshot ends incomplete, or the restore fails afterwards
-(`TerminalStream.snapshotRestoreFailed()`). The data stream stays open. Once the snapshot's bytes
+(`TerminalStream.snapshotRestoreFailed(of:)`). The data stream stays open. Once the snapshot's bytes
 have gone by, the stream reads `terminal.size` and `terminal.format` (`vt`, then `blob_read` until
 `eof`: the screen and the newest 1 MB of scrollback as escape sequences) and the host resets and
 feeds that. Output during the read is dropped. From then on that stream reads the screen this way
@@ -81,7 +111,12 @@ sample computer, which sends no snapshot. A size the stream itself has said stan
 read: the claim's own resize can come between the two calls, and the size from before it, reported
 last, would read as another client's (the chip, Fit and mirror). A text read for another size than
 that is read again, three reads at most (`TerminalStream.screenReads`), then drawn as it is. A
-read a park or a drop cut into runs again after the RESUME, and the fence waits for it.
+read is owed across a drop or a park: one that was cut runs again after the RESUME, and one runs
+for a restore that failed meanwhile. The fence waits for it. A failure names its snapshot
+(`snapshotSerial`), so one from before a restart is ignored. Until a cold pane's snapshot is
+decoded, or its text parsed, the stream counts the pane as having no screen. A pane that parks and
+returns while either is still being worked on treats it as something that arrived: keys go only if
+the screen comes back the same.
 
 ## Output
 
@@ -131,9 +166,10 @@ socket to a host whose control connection has no welcome; it waits on
   that won't open) is retried after 3, 6, 12, 24 and 30 s, then every 30 s, one ticket each. The
   next WELCOME resets that.
 - **A handshake does not wait for ever.** A HELLO or RESUME has one deadline, the connect deadline
-  of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeDeadline`,
-  `HandshakeClock`). One scheduled wait, ended by the first answer, inert for a stream that has
-  moved on.
+  of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeWait`,
+  `HandshakeClock`). Over SSH it starts again while the connection's bytes come, up to
+  60 s in all (`ProgressWait`). One scheduled wait, ended by the first answer, inert for a stream
+  that has moved on.
   - A RESUME with no answer is dropped without a status 1000 close, so the server keeps the
     stream and the token stays good; the fence is already up. The stream asks the control
     connection whether the host is there (`RexControl.checkLiveness`, a ping with the pong
@@ -168,9 +204,29 @@ socket to a host whose control connection has no welcome; it waits on
   the data socket is dropped with it; if it does, the data socket has 0.5 s more. Transient chips
   ("Reconnecting…") wait out the wake's grace (`ForegroundWake.grace`). The fence is up from the
   wake until the socket has answered and the stream is quiet.
+  - **Its own bytes keep it.** The pong comes behind all output already on the way, which on a slow
+    link takes far longer than those waits. A socket that delivered since the last look has 2.5 s
+    more, 60 s in all (`TerminalStream.judge`); then it is dropped, and the RESUME goes on.
+  - **A snapshot is silent between its messages.** Rex cuts it every 65,536 bytes, and URLSession
+    shows a message only when it is whole: 8 s each at 8 KB/s. While one is under way each of those
+    waits is the connect deadline, 10 s (15 s on cellular) (`TerminalStream.silence`).
+  - While reading is paused no pong can come: the wait starts over when reading goes on.
+  - Each return has a check of its own: an older one's pong or wait says nothing about it, and a
+    pong that comes while the app is away again lowers no fence.
+  - A control connection that is replaced before its verdict settles the check too: the 0.5 s start.
+  - If the server started a new client, the old one's data socket is dropped at the welcome, behind
+    the fence, even one that has answered: its stream is over.
+  - The pong is asked for behind the messages (`StreamSocket.pingBehindMessages`): it counts once
+    everything before it was read and used.
+- When a ping of the control connection is late and waits on only because other sockets deliver,
+  each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
+  Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one that is
+  being checked already.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
-  host is dropped at once, without a status 1000 close: the token stays good, the fence goes up,
-  and the welcome brings each stream back with only the bytes it missed.
+  host is dropped at once, without a status 1000 close: the fence goes up and
+  the token is kept. If the server still has the client at the welcome (over SSH, or after a lost
+  connection), each stream comes back with only the bytes it missed. Over HTTPS the app's cancel
+  of the control socket ends the client when it arrives, and the panes start fresh.
 - URLSession can call a pong handler twice (the second time with an error, when the socket drops
   while the ping waits), so the ping and the socket's receive resume through `ResumeOnce`
   (`URLSessionStreamSocket.ping`): only the first call counts. A second resume of a checked
@@ -185,9 +241,11 @@ from a program state the user has not seen.
 - **Up**: from `start()` until the first screen, and on every data socket drop, wake, return from
   the park and fresh restart. Raising it while up keeps the same fence.
 - **Down**, only when all hold:
-  1. the stream has arrived: a RESUME's WELCOME, the end of a fresh snapshot (or the screen read
-     that stands in for it), or a wake's pong. A snapshot still coming in has not arrived,
-     whatever else answers;
+  1. the stream has arrived: a RESUME's WELCOME with no snapshot and no screen read outstanding,
+     the end of a fresh snapshot (or the screen read that stands in for it), or a wake's pong,
+     whichever of those still out comes last (`TerminalStream.arriveIfCurrent`). A snapshot
+     still coming in has not arrived, whatever else answers: after a drop in the middle of one,
+     the RESUME brings the rest, and its end is the arrival;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
@@ -218,13 +276,17 @@ from a program state the user has not seen.
   in the queue: sent if the screen was exact, dropped with the notice otherwise. With keys held as
   well, both are judged as one: sent in the order typed, or both dropped, so a Return never
   arrives without its line under "Nothing was sent". A request that had left is never sent again.
+- **Under a picture** (`screenCovered`; Start, The early picture) the keys held so far are dropped,
+  with the notice, and nothing more is held or sent until the fence is down, also when the picture
+  goes first and even if the screen comes back the same.
 - **Dropped while up, never held**: mouse and wheel reports, focus reports and the keys a tap or
   drag makes (`engineSendReport`, `TerminalStream.send(report:)`), silently; key-bound server
   actions, forwarded keys, palette runs and Insert Path, with the notice; `sendOnce` (the watch)
   is told it never left.
 - **Said again when it comes down**: the focus report. A program that asked for focus reports
   (mode 1004) is told where its pane is, ahead of any held keys (`GhosttyTerminalView.sayFocus`):
-  a report made before may never have arrived.
+  a report made before may never have arrived. One still queued goes as the fence comes down, before
+  that: another program may be in front by now.
 - **A program's focus is the front pane's** (`PaneFront`, `ProgramFocus`), not the keyboard's:
   the tab's active pane, on screen, in the app in front, with no agent board, sheet, full-screen
   cover, alert, menu or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
@@ -304,6 +366,11 @@ return has caught up (`AwayFrame`, `GhosttyTerminalView.holdWhileAway`).
   leaves is given up at once.
 - Back after the grace, the one claim and its resize go out, and the fence waits for the redraw
   (Our resize's redraw, above).
+- **Input after it.** The stream ran on under the kept frame, and may have lowered its fence, so a
+  quiet return proves nothing about what the user sees. The host says when it keeps a frame
+  (`TerminalStream.leftFront`), and at the return keys held, and input still queued, go only if the
+  screen is still that frame (`CatchUpFence.mustCompare`, `GhosttyCore.showsHeldScreen`). It is
+  asked only when input waits.
 - A pane that parks, warms, stops or leaves the screen drops it.
 
 ## A tab that moves
@@ -371,7 +438,7 @@ is not a cold start.
   is current the moment one is back: no RESUME, no round trip. They count toward the 4 and the
   96 MB.
   - Foreground only. The background, Low Power Mode and a thermal state of serious or worse park
-    every warm pane at once; on an expensive network (`NWPath.isExpensive`) one stays warm, not
+    every warm pane at once; on an expensive network (`NetworkSnapshot.expensive`) one stays warm, not
     two.
   - A warm pane writing over 64 KB/s on average over 2 s parks (`WarmRate`, checked as bytes
     arrive, no timer): a build log is not followed unseen.
@@ -386,6 +453,49 @@ is not a cold start.
   as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
   being kept. A pane let go
   stops: status 1000, claim released.
+
+## Saved text
+
+What a pane showed can be read while its computer doesn't answer. It is drawn from text, never from
+the live terminal, which goes on as it is underneath.
+
+- **The text** (`GhosttyCore.savedText`): the last 500 rows with the screen among them, as VT text.
+  Soft-wrapped rows are one line, so Copy gives a command as it was typed and another width reflows
+  it. Blank rows at the bottom and the cursor's place are kept, so a replay puts every row where it
+  was. Over 256 KB it takes half the rows, then the screen alone, then nothing. Text and grid come
+  from one `termLock` section, off the main thread.
+- **The view** (`SavedPaneView`): a `GhosttyTerminalView` with no delegate and `locked` set. It
+  scrolls, selects and copies as a pane does; its menu is Copy and Select All. Nothing in it can
+  reach a program. It draws the same pixels as the live pane does at the same grid.
+- **How old it is** (`TerminalHost.lastCurrent`): the moment the pane's fence went up, it parked, or
+  the app left with it. Nil while the pane is current. Coming back from a park changes nothing.
+- **When the pane is live again** (`TerminalHost.hasLiveScreen`): a live stream, no fence, a screen,
+  and the pane not closed. `GhosttyTerminalView.afterNextFrame` says when a frame begun after the
+  question is on its way to the screen. It waits for one with every glyph in place, but no longer than
+  0.5 s of frames that lack some (`GhosttyRenderer.wholeFrameWait`): output that brings new
+  clusters all the time has no whole frame.
+
+### Under the saved text
+
+While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane is locked
+(`TerminalHost.setUnderSaved`), and besides:
+
+- The program hears nothing of its focus. When the text goes, it is told once where it is, by the
+  modes it has then.
+- No mouse, wheel or tap report leaves (`engineSendReport`). A drag or flick that was scrolling the
+  program ends as the text comes, and doesn't go on when it goes.
+- A paste, Insert Path and files are refused with a notice; files keep Try Again. So is what an action's
+  late answer would type. A send of
+  files is asked as its upload starts, after every wait and question, and once more before the computer
+  is told that the last file is whole (`FileSender.isBehind`): only that makes it type. The same is
+  asked of an early picture, but not of the catch-up fence: a large upload can raise that itself on a slow
+  link. Try Again is a new send, which waits for the pane as the first did, for a folder too: up to 10 s,
+  then, or when the pane parks, it is said not to be sent, with Try Again. A new send into a parked
+  pane is refused the same way. A folder
+  that lands meanwhile, or behind the fence, is said to be sent, with Copy Path: nothing is typed or asked.
+- A keyboard that was up goes and comes back. Meanwhile the pane and the ones beside it keep the
+  grid they asked for, as under find's hold, so a program on the alternate screen isn't resized twice
+  for nothing. The hold ends with a new width or font, or 0.4 s after the text went.
 
 ## Fit and mirror
 
@@ -497,9 +607,9 @@ is not a cold start.
     content; a key or paste returns to the pin. A shell's cursor is on its last row: its pin is
     the content's.
     - Only a cursor at rest counts: shown, on the same row two frames in a row
-      (`GhosttyScrollState.noteCursor`). Claude Code doesn't use synchronized output: each redraw
-      hides the cursor, passes through the rows below the prompt, and shows it on the prompt at
-      the end, so a mid-redraw frame finds it hidden or passing, and neither moves the view. A
+      (`GhosttyScrollState.noteCursor`). A program that redraws without synchronized output hides
+      the cursor, passes through the rows below its prompt, and shows it on the prompt at the end,
+      so a mid-redraw frame finds it hidden or passing, and neither moves the view. A
       hidden cursor keeps its resting row for half a second (`hiddenCursorHold`); a program that
       hides it for good, or a shown cursor that keeps moving, gets the content's pin. The row
       counts only if rows with content were below it when the cursor last showed there, so a
@@ -646,16 +756,18 @@ call's response before you send the second").
   (`perform(action:)` → `client.action`, `forward(key:)` → `client.key`) share one queue. Text
   typed while a request is out goes together as the next write. An action waits for the text
   typed before it, and text after it waits for the action, at most 1.5 s (a Lua action can run
-  for seconds). An action that waits for something else first (`first`, a held question let go)
+  for seconds). `sendOnce` and a report of its own are writes: what is typed behind one waits for
+  its answer, however long that takes, as Rex doesn't order writes. An action that waits for something else first (`first`, a held question let go)
   looks again right before its request: if the pane was left, the connection changed or the fence
   went up meanwhile, it is dropped, from a key too.
-- **A key typed at an idle queue leaves in its own turn.** With no request out, its write is
-  handed to the control socket before `send` returns (`StreamLink.start`, `RexControl.start`): no
-  task first, no wait for the rest of the main thread's turn. The item is marked in flight before
-  the hand-off; its answer comes later through the same `finished` as every request. Everything
-  else starts in a task: what waited behind a request, keys the fence held and what a reconnect
-  releases, a retry, a key-bound server call, `sendOnce`, and text on a link that can't take it
-  now (no connection, a simulated delay, a missing method; `call` then says why it never left).
+- **Text leaves in the turn it is its turn.** Its write is handed to the control socket at once
+  (`StreamLink.start`, `RexControl.start`), before `send` returns when no request is out: no task
+  first, and nothing can change between its turn and its request. The item is marked in flight
+  before the hand-off; its answer comes later through the same `finished` as every request. A
+  key-bound server call and `sendOnce` start in a task, and so does text on a link that can't take
+  it now (no connection, a simulated delay, a missing method; `call` then says why it never left).
+  That write names the session it was typed in, and a piece of a message goes only if the
+  stream's `inputStamp` is still the same.
 - **Long text goes as several writes.** A request over the server's `limits.max_message_bytes`
   would close the control connection with 1009 (docs/rex-protocol.md, Message size). Text at the
   queue's front that one write can't carry (a paste) gives up its first piece and the rest stays
@@ -678,11 +790,18 @@ call's response before you send the second").
   - was sent and the connection broke before the answer: nobody knows whether it ran. Sending
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with
     everything queued behind it (typed assuming it arrived), with a notice ("The connection
-    dropped while sending. Check the pane before typing that again.").
+    dropped while sending. Check the pane before typing that again."). Keys the fence holds go
+    with it, so a Return never goes without its line.
   A message of Compose is never joined with other text, and what fails for one of its writes
-  ends all of it (Compose, One fate).
+  ends all of it, also when that write never left (Compose, One fate). When a part of it had
+  arrived, what was queued behind it is dropped too: a Return there would run the half line. So it
+  is when nothing of the message arrived: the Return would run what stood there before it. The loss
+  is counted (`InputStamp.losses`, `InputActivity.typed`), so a message being saved and an answer
+  from the watch or a notification see it. `dropQueue` does both for every way the queue is
+  emptied, before anyone is told; a focus report alone is no input. A message that had begun to leave says
+  so last, so its warning stays on screen.
 - **`stop()` and `park()` drop the queue**: a closed or left pane must not get old keys when
-  opened again. `restart()` leaves it to the fence, whose new snapshot drops it.
+  opened again. So does a tab's move, with the fence's notice, as the pane stays on screen. `restart()` leaves it to the fence, whose new snapshot drops it.
 - **UTF-8 only.** `data` is a JSON string, so invalid UTF-8 can't be typed. `send` drops such a
   call whole and returns false rather than type U+FFFD. In practice that is a legacy X10 mouse
   report beyond column 95 (the column is one raw byte ≥ 128). The mouse encoder uses the format
@@ -796,8 +915,9 @@ prose (`TypingAids`). Nothing to set.
   is the keyboard's call: the bar offers the correction first, and tapping the typed word keeps
   it. The key bar's printable keys (`/`, `-`, `~`, `|`) are shadow text, not a reset, so the
   keyboard sees `src/` before the next word.
-- **The other gates apply.** A correction is a multi-character write, so predicted echo takes it
-  as a boundary, and the fence holds or drops it whole.
+- **The other gates apply.** A correction is a multi-character write: predicted echo takes it as a
+  boundary at a shell's prompt and guesses it in an agent's field, and the fence holds or drops it
+  whole.
 - **Hardware keyboards** type through the same text system. iOS corrects their keys only under its
   own Hardware Keyboard setting, through `replace(_:withText:)` and the same rules.
 
@@ -975,12 +1095,16 @@ and paths stay as typed. Only a tap on ✎ opens it.
   bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern shells
   do), so it arrives whole and the following Return is a Return; plain text otherwise. Return (CR)
   goes as its own write after the message's write was answered
-  (`TerminalStream.send(_:thenAlone:leaving:ended:)`), so a program reading a quick burst as a paste
+  (`TerminalStream.send(_:thenAlone:still:ended:)`), so a program reading a quick burst as a paste
   can't swallow it. Single-line text to a shell without bracketed paste is the text and CR. A
   message with a line end to a program without bracketed paste would run each line, so it is asked
   about first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
   first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
+- **On disk first.** The message is written with the drafts before it goes (docs/architecture.md,
+  Drafts), which takes some milliseconds. The pane takes no key meanwhile (`GhosttyTerminalView.saving`),
+  as it would overtake the message; what is typed in the field is the next draft, and Compose stays
+  open for it. The sample computer's messages are never written and go at once.
 - **The catch-up fence** applies as to any key: the message and its Return are held together and
   go as one write only over an exact screen.
 - **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
@@ -989,11 +1113,27 @@ and paths stay as typed. Only a tap on ✎ opens it.
     write refused): it is the pane's draft again and compose reopens with it, never sent by
     itself. Where something newer is in the field by then, the message waits behind it
     (`ComposeSlot.unsent`) and comes back once the field is empty;
-  - the connection broke before an answer: nobody knows whether it ran. It doesn't come back, and
-    the notice says to check the pane;
+  - the connection broke before an answer: nobody knows whether it ran. It is the draft
+    again, or waits behind one, and Compose says over it that it may be in the pane already
+    (`ComposeDraft.maybeTyped`), until it is sent or emptied. Compose doesn't open for it: the notice
+    says to check the pane;
   - a piece arrived and a later one was refused or dropped: nothing further of it goes, above all
-    not the Return, which would answer whatever is on screen. It doesn't come back, and the notice
+    not the Return, which would answer whatever is on screen. It comes back in the same way, and the notice
     says that only a part was sent (the fence's "Nothing was sent" is left out).
+- **One moment.** `TerminalHost.stampNow` notes at the tap what the message is meant for: how many
+  fences went up, the connection, whether the stream stopped or parked, and how often input was lost or
+  arrived in part (`InputStamp`), with the program in front. The stamp is compared after a question, after the disk, and in the turn each write
+  would leave, the Return too. When it changed nothing more leaves, and the message is a draft
+  again. So a Send without a connection is refused at once: the text stays in the field. A paste
+  that was asked about (Paste, Insert Path) is a message without a Return, under the same stamp,
+  and a path goes only while the program still takes it in the form it was made in. It is kept nowhere,
+  so a notice always says that it didn't go. While a message is being saved nothing else is typed in
+  its pane: `InputActivity.expects` is the one question, asked by the watch and notifications, an
+  action's late answer and the palette (`TerminalHost.perform`), a paste, a click or a wheel turn, a port's
+  Restart, a folder's paths, and an upload before the computer is told that its last file is whole. A message that is saved while an earlier one arrives in part doesn't go either, and
+  the notice about the earlier one stays. A program that
+  shows another prompt while its question is up isn't noticed: the alert takes the keyboard, which
+  changes the pane's size, so the screens can't be compared.
 - **One program.** A message goes to the program the person saw in front at the tap (its process
   and name, `FrontProgram`) and to no other. It is looked at again, by the newest word of it, in the
   turn each write of the message would leave (`TerminalStream.send(_:thenAlone:still:…)`), however
@@ -1077,8 +1217,12 @@ and paths stay as typed. Only a tap on ✎ opens it.
     `Upload 31 MB on Cellular` above 25 MB; and `Insert shot.png` where the computer has no fs
     block for it (Windows, another host's pane, an older Rex): that sends the file as + does, which
     types its path into the pane. Not with ssh, tmux or a container in front: a notice says so. The
-    program is looked at again after every wait and until the last byte leaves. The file leaves the
-    draft as it goes, and comes back only when it is certain that nothing was typed.
+    file is a message of its own: on disk before its upload starts (On disk first), which it does
+    only in a connected pane that is as it was at the tap (One moment), and tried once. The program is looked
+    at again until the turn that would tell the computer that the file is whole (`FileUploader`,
+    `mayFinish`): only that makes it type. The upload may take minutes, so by then the program alone counts,
+    not the stamp. The file is back in the draft when nothing was typed, and a draft of its own that
+    says so when that isn't known.
   - **Send** writes the text, an empty line, then one path a line, escaped for a shell and as it is
     elsewhere (`PathInsert`), with no space at the end. With ssh, tmux or a container in front, or
     on Windows, nothing is sent: a notice offers Copy Path and the draft stays. A program that
@@ -1152,7 +1296,8 @@ look never changes mid-word (`EchoPaneLevel`). 80 and 50 ms are mosh's marks; 60
 (mosh starts at 30) because the off path must cover a nearby computer on Wi-Fi, where an echo
 lands within a few frames anyway.
 
-**Where a key may be a guess.** Only at a shell's prompt, and every gate must agree:
+**Where a key may be a guess.** At a shell's prompt, and in the main message field of Claude Code
+and Codex (the next section). At a prompt every gate must agree:
 
 - The stream classifies every input call (`EchoInputClassifier`): one printable ASCII byte or one
   Backspace can be a guess; everything else (Enter, control keys, escape sequences, a paste, a
@@ -1172,8 +1317,53 @@ lands within a few frames anyway.
   is asked when the program in front could prove nothing. Over `ssh` the reading describes the
   local client, so an `ssh` pane predicts only with OSC 133 marks from the remote shell.
 
-So a password prompt (`sudo`, `read -s`), an editor, a pager, an agent's input box and anything
-on the alternate screen draw no guess, typed ahead or not.
+So a password prompt (`sudo`, `read -s`), an editor, a pager, any other agent's input box and any
+other program on the alternate screen draw no guess, typed ahead or not.
+
+**In an agent's field.** `EchoHostGate` gives a key a place (`EchoPlace`): `.prompt`, or
+`.field(agent)` when Claude Code or Codex is in front. In a field the rules differ:
+
+- **Only finished screens count.** These programs put all their output in synchronized updates. A
+  screen is finished when an update has ended and no other has begun (`EchoUpdates`). A program that
+  uses none gets no guesses, and neither does a screen the app showed because an update took over 1 s.
+- **Two proofs.** `AgentPrompt.mainField` finds the program's main field with the cursor at the end
+  of its text, by the same rules that allow a reply to clear it: a question, a list, a side
+  conversation or another agent's field is none. An empty field too needs a footer that is known: a
+  dialog has another, and Codex names vim's mode there, which gets no guesses. Claude Code names only
+  INSERT, so a first key that turned it on proves nothing. Then the line's first key must show with the cursor
+  behind it, also when the line has ended meanwhile. It is never drawn as a guess. While an empty
+  field's hint still stands, the screen is from before the key and says nothing. The tty is not
+  read. A line that starts with `/`, `!`, `#` or `?` is a command and gets no guesses, and an emptied
+  field needs a new proof.
+- **Only its own echo proves a line.** A key that is no guess may show long after its answer
+  (`EchoPredictor.owed`). So a line starts only right behind the letter typed last, and never with a
+  letter that was typed unguessed and is unanswered, or was answered or dropped in the last 10 s,
+  whatever was shown since. What is no letter (Backspace, an arrow, history, a completion, a paste)
+  counts as every letter, and so does what was typed before predictions came on: 10 s without a new
+  line. Only a Return typed alone ends this sooner, when the field had text, nothing else on its way
+  could take that away, and the field is seen empty after the Return's answer. A focus report is no
+  key: it ends the line, as with any input the predictor doesn't know, but stands in no later line's
+  way, and a pane that was told nothing else was not typed into. The first proof is the opening text whole, as it
+  was typed: a part of a swiped word, or what later keys made of it, proves nothing, and neither does
+  a screen that looks as it did before the line.
+- **The cursor** (`EchoFieldProgram`). Codex shows the terminal's cursor. Claude Code hides it and
+  paints an inverse cell: that cell is covered and one like it is drawn after the last guess, so one
+  cursor is on screen at any time. If the cursor is neither, or stands on text or would, nothing is
+  drawn.
+- **Words count too.** What the system keyboard types in one write (a swiped word, a correction: up
+  to 64 bytes, Backspaces and then ASCII) is guessed and proven as a whole. `TerminalStream.send` is
+  told so (`edit`); a paste stays a boundary whatever it holds.
+- **Screens and answers come on two connections**, and either may be some 100 ms behind the other. A
+  screen ahead of the answers confirms the keys answered so far.
+- **The field moves.** On each finished screen the line is found again by its text, its field's mark
+  and the cursor; a line that ended may be up to 4 rows higher. If two rows match, or none, it goes.
+- **Being wrong.** Contrary text hides the guesses at once. It counts as wrong only when everything
+  typed on the line is answered, as it may be the work of a key still on its way, and 100 ms after both
+  the last answer and the first such screen: Codex takes a fast word off the screen for up to 60 ms,
+  and a screen may come long after its answer. A word the program moves to
+  the next row takes its guesses along, and nothing is locked. The row's last 2 cells stay free.
+
+A tap in a field moves no cursor by arrow keys.
 
 **Confirming.** mosh's rules. A line being guessed is an epoch. It starts only once every earlier
 input is answered and 50 ms have passed, so guesses never build on output still on its way. A key
@@ -1184,7 +1374,8 @@ epoch's overlay goes in the frame that first draws the proof, with no notice. Af
 again. A late echo removes nothing, nor does Enter: while the prompt is not open no new key is
 drawn, but what is on screen stays until confirmed. Guesses go at once when the program leaves
 their screen (the alternate screen, a hidden cursor). A program's synchronized-output hold keeps
-the guesses of its start with its rows; the catch-up hold of a returning pane draws none. A guess
+the guesses of its start with its rows, and rows drawn before it ends have none in an agent's field;
+the catch-up hold of a returning pane draws none. A guess
 unconfirmed 1.5 s after its write's answer is cleared silently (counted as `vanished` if drawn).
 A resize, a reset, a restored snapshot, a theme, dropped output, a lost write, the fence, a park,
 a stop and a reconnect clear every guess.
@@ -1228,13 +1419,17 @@ predictor retires and the host stops listening.
 
 **Limits.** ASCII and Backspace only: no IME text, emoji, cursor keys or completion. No guess in
 a row's last cells, on a wrapped line's next row, or beside a right-hand prompt the line reaches.
-An agent still running after its status record is gone is kept out only by the other gates.
+An agent still running after its status record is gone is kept out only by the other gates. In an
+agent's field a sentence typed without a pause shows at once up to its row's end; after that
+nothing is guessed until everything typed is answered. A hardware keyboard gains little in Codex,
+which asks for key releases: each is an escape sequence, and so a boundary.
 
 **Measuring and testing.** `-predict never|always` (Debug only) forces the gate; `-echoTest`
 reports `predictedMs` and the counters; the benchmark's `predict` scenario plays a recorded
 typing session on a scripted link (docs/debug-args.md, docs/ghostty-engine.md, Measurements).
-Recorded real-shell sessions (`PteronTests/Fixtures/echo`, from `scripts/record-echo-fixtures.py`)
-run through the real core in `EchoScriptTests`.
+`predict-agent` plays a message typed to Claude Code. Recorded sessions of real shells and of both
+agents (`PteronTests/Fixtures/echo`, from `scripts/record-echo-fixtures.py` and
+`scripts/record-agent-fixtures.py`) run through the real core in `EchoScriptTests`.
 
 ## Find
 
@@ -1333,6 +1528,8 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Cancel** cuts off the file on its way; the server deletes the batch's earlier files and types
   nothing. Between files, when the server may hold finished files and nothing is on its way, the
   next file is reserved and cut off at once to the same effect (`FileUploader.abort`).
+- **Try Again** owns the files its notice would send (`SendHold`): a tap hands them to the new send, and
+  a notice that goes untapped removes the copies and ends the picker's access.
 - **Folders and several items** (`SendRoute`, `FileSender.sendTree`). Where the pane's computer
   has an fs block (Rex at revision 24, the pane on the computer's own host, not Windows), a
   folder, two or more items, or a file over 100 MiB go as one archive in one stream; a single
@@ -1347,7 +1544,8 @@ and the file browser lists the folders of the pane's computer. Wire rules:
   - **The paths.** The server types nothing for an fs upload: once it confirms, the app writes the
     items' absolute paths into the pane as Insert Path does (`PathInsert`: escaped for a shell,
     as is for an agent, "Insert anyway?" for another program), with a space and never Enter.
-    Where Insert isn't offered (ssh and the like in front) nothing is written, and the notice
+    Where Insert isn't offered (ssh and the like in front), or while a message from Compose is being
+    saved, nothing is written, and the notice
     offers Copy Path.
   - **Before it goes.** The walk counting `roots`, `entries` and `size` runs off the main thread,
     with "Preparing …" and Cancel; a file-provider item is read through a file coordinator first,

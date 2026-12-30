@@ -1,4 +1,5 @@
 import XCTest
+@testable import RexKit
 @testable import RexSSH
 
 /// Traffic that shares one connection: a pane's flood beside a pane that is typed into, and new
@@ -99,5 +100,48 @@ final class SSHFlowTests: XCTestCase {
         // Not by the connections: other programs on a Mac look at ports that open.
         XCTAssertEqual(rig.server.offers.count, 1, "one connection, the whole time")
         link.close()
+    }
+
+    /// A window full of a pane's output takes 4 s here, four times what a pong and a new channel
+    /// may take in silence. The connection lives on beside it and opens another pane, and ends
+    /// when nothing comes any more.
+    @MainActor
+    func testASlowConnectionLivesBesideAFloodAndASilentOneEnds() async throws {
+        let rig = try await Rig(), rex = try FakeRexServer(), data = try FakeDataServer(), slow = SlowLink()
+        defer { rig.server.stop(); rex.stop(); data.stop(); slow.stop() }
+        let address = try await rex.start()
+        rig.server.answer(with: .port(try XCTUnwrap(URL(string: address)?.port)))
+        let port = try await slow.start(to: rig.port, bytesPerSecond: 64 << 10)
+        rig.memory.trust(rig.server.shownKey, port: port)
+        var policy = ReconnectPolicy()
+        policy.pongDeadline = 1
+        policy.pongDeadlineExpensive = 1
+        let transport = rig.transport(port: port)
+        transport.limit.step = .seconds(1)
+        let control = RexControl(address: "ssh://someone@127.0.0.1", client: ClientInfo(name: "test", version: "0", label: "test"),
+                                 transport: transport, governor: ReconnectGovernor(policy: policy))
+        try await control.connect()
+        rig.server.answer(with: .port(await data.start()))
+
+        let pane = try control.openDataSocket(subprotocol: "rex.data.terminal.v1")
+        try await pane.send(FakeDataServer.flood(64 << 20))
+        let reading = Task { while try await pane.receive() != nil {} }
+        try await Task.sleep(for: .seconds(1))
+        let start = ContinuousClock.now
+        control.checkLiveness()
+        let other = try XCTUnwrap(control.openDataSocket(subprotocol: "rex.data.terminal.v1") as? SSHDataSocket)
+        try await within(30) { try await control.ping() }
+        let pong = ContinuousClock.now - start
+        try await within(30) { try await other.ping() }
+        // The channel was asked for after the ping, so its answer is behind the pong.
+        XCTAssertGreaterThan(pong, .seconds(1), "or this proves nothing")
+        XCTAssertEqual(control.state, .connected)
+        XCTAssertEqual(rig.server.accepted, 1)
+
+        slow.hold()
+        control.checkLiveness()
+        await until(10) { control.state != .connected }
+        control.invalidate()
+        _ = await reading.result
     }
 }

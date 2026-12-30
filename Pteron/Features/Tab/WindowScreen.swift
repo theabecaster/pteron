@@ -15,18 +15,11 @@ struct WindowScreen: View {
         case wide(tabletop: Arrangement.Tabletop? = nil)
     }
 
-    /// A close that needs a second tap because an agent would stop, or that closes several panes.
-    enum Confirm: Identifiable {
-        case pane(String), tab(CloseTabAsk)
-        /// Close Other Panes: exactly these blocks, as the tab held them at the tap.
-        case others([String], agent: Bool)
-        var id: String {
-            switch self {
-            case .pane(let b): b
-            case .tab: "tab"
-            case .others: "others"
-            }
-        }
+    /// A close that needs a second tap because an agent would stop, or that closes several panes:
+    /// the question, with the computer it was asked about.
+    struct Confirm {
+        var server: ServerConnection
+        var question: CloseQuestion
     }
 
     /// A tab Move Pane to Tab… can move the pane to, named as the tab was at the key press.
@@ -219,6 +212,7 @@ struct WindowScreen: View {
                                         blocks: window.map { visiblePanes($0, p) } ?? [],
                                         covered: window.map { coveredPanes($0, p) } ?? []),
                   initial: true) { _, panes in appWindow.shownPanes = panes }
+        .onChange(of: paneArea, initial: true) { _, area in appWindow.paneArea = area }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
         // The server's view put the raised float in front: its order holds from here.
@@ -286,6 +280,7 @@ struct WindowScreen: View {
             .padding(.bottom, bottom.trim)
             // The keyboard's region too: as it goes, SwiftUI keeps it for a layout or two.
             .ignoresSafeArea([.container, .keyboard], edges: bottom.reachesEdge ? .bottom : [])
+            .accessibilityHidden(appWindow.saved != nil)
             // The terminal's color runs on to the window's bottom: no band of chrome under the
             // panes, and the key bar's glass floats on the terminal with the keyboard up.
             .background(theme.bg.ignoresSafeArea(.all, edges: .bottom))
@@ -309,31 +304,46 @@ struct WindowScreen: View {
 
     /// Puts up a confirmation: from the pane menu while the tab strip holds it, where a tap
     /// opened it, else from the tab.
-    private func ask(_ c: Confirm) {
+    private func ask(_ target: CloseQuestion.Target, _ words: CloseQuestion.Words) {
         confirmInStrip = stripMenuShown
-        confirm = c
+        confirm = Confirm(server: server, question: server.closeQuestion(sessionID, target, says: words))
+    }
+
+    /// The question's answer: closes what it was asked about, also when another tab is on screen
+    /// by now, and nothing once the question is no longer true.
+    private func answer(_ c: Confirm) {
+        let server = c.server, sid = c.question.session
+        Task {
+            guard await server.mayClose(c.question) else { return }
+            switch c.question.target {
+            case .pane(let b): await server.closeBlock(sid, b)
+            case .tab(let id): await closeTab(server, sid, id)
+            case .panes(let ids, _, let tab): await closeOthers(ids, server, sid, tab)
+            // Asked elsewhere (`SidebarActions`).
+            case .session, .tabs: break
+            }
+        }
     }
 
     @ViewBuilder
     private func confirmButtons(_ c: Confirm) -> some View {
-        switch c {
-        case .pane(let b):
-            Button("Close Pane", role: .destructive) { Task { await server.closeBlock(sessionID, b) } }
-        case .tab:
-            Button("Close Tab", role: .destructive) { closeTab() }
-        case .others(let ids, _):
-            Button(ids.count == 1 ? "Close Other Pane" : "Close Other Panes", role: .destructive) { closeOthers(ids) }
+        let title = switch c.question.target {
+        case .tab: "Close Tab"
+        case .panes(let ids, _, _): ids.count == 1 ? "Close Other Pane" : "Close Other Panes"
+        default: "Close Pane"
         }
+        Button(title, role: .destructive) { answer(c) }
         Button("Cancel", role: .cancel) {}
     }
 
     @ViewBuilder
     private func confirmMessage(_ c: Confirm) -> some View {
-        switch c {
-        case .others(_, agent: false): EmptyView()
-        case .others: Text("The agents running there stop on \(server.config.name) too.")
-        case .tab(let ask): Text(ask.message(computer: server.config.name))
-        default: Text("The agent running there stops on \(server.config.name) too.")
+        let name = c.server.config.name
+        switch (c.question.target, c.question.facts.words) {
+        case (.panes, .several(_, agent: false)): EmptyView()
+        case (.panes, _): Text("The agents running there stop on \(name) too.")
+        case (_, .tab(let ask)): Text(ask.message(computer: name))
+        default: Text("The agent running there stops on \(name) too.")
         }
     }
 
@@ -348,9 +358,9 @@ struct WindowScreen: View {
     private var headerHeight: CGFloat { prefs.navigation == .tabs ? barHeight : titleBarHeight }
 
     private var confirmTitle: String {
-        switch confirm {
+        switch confirm?.question.target {
         case .tab: return CloseTabAsk.title
-        case .others(let ids, _): return ids.count == 1 ? "Close 1 other pane?" : "Close \(ids.count) other panes?"
+        case .panes(let ids, _, _): return ids.count == 1 ? "Close 1 other pane?" : "Close \(ids.count) other panes?"
         default: return "Close this pane?"
         }
     }
@@ -360,9 +370,7 @@ struct WindowScreen: View {
     /// Splits as the Mac lays them out would show, zoom aside. Wide (unfolded), always; folded, only
     /// while every pane keeps a legible grid.
     private func splitsFit(_ w: WindowInfo) -> Bool {
-        guard let layout = w.layout, w.pageBlockIDs.count > 1 else { return false }
-        guard !w.isZoomed else { return false }
-        return SplitGeometry.legible(layout.leaves.map(\.rect), canvas: legibleCanvas, fontSize: prefs.fontSize)
+        w.splitsFit(legibleCanvas, fontSize: prefs.fontSize)
     }
 
     /// The keyboard-down canvas inside the bottom safe area, as main measured it: what the
@@ -432,6 +440,11 @@ struct WindowScreen: View {
         return p.covered(in: w, canvas: legibleCanvas,
                          sheet: .init(detent: PhoneState.shared.sheets[windowID]?.detent ?? .large, keyboardUp: keyboardUp,
                                       mediumAllowed: vSize != .compact && !w.tiledPageIDs.isEmpty))
+    }
+
+    /// What a saved text of the tab needs to know of where its panes stand.
+    private var paneArea: PaneArea {
+        PaneArea(canvas: canvasSize, reach: restReach, minX: canvasMaxX.map { $0 - canvasSize.width - rootOrigin.x }, crease: bookCrease)
     }
 
     private func activeBlock(_ w: WindowInfo) -> String? { ActivePane.of(w, phone: model.focusedPane[w.id]) }
@@ -525,28 +538,27 @@ struct WindowScreen: View {
 
     /// Closing stops whatever runs there; ask first when that's an agent.
     private func requestClose(_ b: String) {
-        if server.meta[b]?.hasAgent == true { ask(.pane(b)); return }
+        if server.holdsAgent(b) { ask(.pane(b), .several(1, agent: true)); return }
         Task { await server.closeBlock(sessionID, b) }
     }
 
     private func requestCloseTab() {
         if let w = window, let ask = CloseTabAsk.decide(panes: w.allBlocks.count, agent: server.windowHasAgent(w)) {
-            self.ask(.tab(ask))
+            self.ask(.tab(windowID), .tab(ask))
             return
         }
-        closeTab()
+        Task { await closeTab(server, sessionID, windowID) }
     }
 
-    /// Closes this tab. The model then shows the tab viewed before it, else its neighbour, as it
-    /// does whenever the tab on screen closes (`CloseNext`).
-    private func closeTab() {
-        let server = server, sid = sessionID, wid = windowID, appWindow = appWindow
+    /// Closes a tab: this one, or the one a question was asked about. The model then shows the tab
+    /// viewed before it, else its neighbour, as it does whenever the tab on screen closes
+    /// (`CloseNext`).
+    private func closeTab(_ server: ServerConnection, _ sid: String, _ wid: String) async {
+        let appWindow = appWindow
         // The window doesn't keep the app.
         let app = appWindow.app
-        Task {
-            guard await server.closeWindow(sid, wid) else { return }
-            withExtendedLifetime(app) { appWindow.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid)) }
-        }
+        guard await server.closeWindow(sid, wid) else { return }
+        withExtendedLifetime(app) { appWindow.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid)) }
     }
 
     /// A sideways swipe on tiled pane `b` of a tab without a float on screen: the next or previous
@@ -637,7 +649,8 @@ struct WindowScreen: View {
             balance: { balance() },
             closeOthers: {
                 guard let t = arrangeTarget(.closeOthers) else { return }
-                closeOthers(PaneScope.arrangeable(window: t.window).filter { $0 != t.block })
+                let ids = PaneScope.arrangeable(window: t.window).filter { $0 != t.block }
+                Task { await closeOthers(ids, server, sessionID, windowID) }
             },
             moveTab: { moveTab(by: $0) },
             dragTab: { gap in
@@ -758,15 +771,15 @@ struct WindowScreen: View {
         guard let t = arrangeTarget(.closeOthers) else { Haptic.bump(); return }
         let ids = PaneScope.arrangeable(window: t.window).filter { $0 != t.block }
         guard !ids.isEmpty else { Haptic.bump(); return }
-        ask(.others(ids, agent: ids.contains { server.meta[$0]?.hasAgent == true }))
+        ask(.panes(ids, keeping: t.block, tab: t.window.id),
+            .several(ids.count, agent: ids.contains(where: server.holdsAgent)))
     }
 
-    private func closeOthers(_ ids: [String]) {
+    private func closeOthers(_ ids: [String], _ server: ServerConnection, _ sid: String, _ tab: String) async {
         guard server.capabilities.paneSupport.has(.closeOthers) else { Haptic.bump(); return }
-        let server = server, sid = sessionID
         // One pane is left: phone zoom means nothing there.
-        PhoneState.shared.zoomed.remove(windowID)
-        Task { await server.closeBlocks(sid, ids) }
+        PhoneState.shared.zoomed.remove(tab)
+        await server.closeBlocks(sid, ids)
     }
 
     /// A tab a pane left keeps the phone's zoom only while it still has several panes.
@@ -986,7 +999,7 @@ struct WindowScreen: View {
 
     /// Runs the tab-scoped `RexCommand`s; RootView runs the app-wide ones.
     private func handle(_ r: CommandRequest) {
-        guard r.command.isWindowCommand, appWindow.claim(r) else { return }
+        guard r.command.isWindowCommand, appWindow.takes(r) else { return }
         guard let w = window else { return }
         switch r.command {
         case .newTab: newTab()
@@ -1026,7 +1039,7 @@ struct WindowScreen: View {
 
     /// Opens the palette on this tab's active pane: its commands and actions run there.
     private func openGoTo(_ scope: GoToScope, _ w: WindowInfo) {
-        appWindow.palette.open(scope, target: GoToTarget(serverID: server.id, sessionID: sessionID, windowID: windowID,
+        appWindow.palette.open(scope, target: appWindow.saved != nil ? nil : GoToTarget(serverID: server.id, sessionID: sessionID, windowID: windowID,
                                                      blockID: activeBlock(w), canZoom: canZoom(w),
                                                      canSwitchPane: activeBlock(w).map { paneGroup(w, from: $0).count > 1 }))
     }
@@ -1046,7 +1059,7 @@ struct WindowScreen: View {
     /// Keyboard where the bar fits three.
     @ToolbarContentBuilder
     private func barItems(_ theme: TermTheme, _ p: TabPresentation?) -> some ToolbarContent {
-        if barEdge != nil, let w = window, let b = activeBlock(w) {
+        if barEdge != nil, appWindow.saved == nil, let w = window, let b = activeBlock(w) {
             let room = TabActions.keyBarRoom(column: barColumn, compactHeight: vSize == .compact)
             // The same test the root's Hide Keyboard uses, so the bar counts what it shows.
             let items = TabActions.tabItems(prefs.navigation, zoomed: zoomedHere, hidesKeyboard: windowPanes?.hideKeyboard.pane != nil,
@@ -1078,7 +1091,7 @@ struct WindowScreen: View {
     @ViewBuilder
     private func bar(_ w: WindowInfo?, _ theme: TermTheme, _ p: TabPresentation?) -> some View {
         switch prefs.navigation {
-        case .sidebar: titleHeader(w, theme, p)
+        case .sidebar: titleHeader(w, theme, p).accessibilityHidden(appWindow.saved != nil)
         case .tabs: tabStrip(w, theme, p)
         }
     }
@@ -1093,10 +1106,12 @@ struct WindowScreen: View {
 
     /// Tab mode's bar (`TabStrip`): the session's tabs as chips, with what the title bar holds.
     private func tabStrip(_ w: WindowInfo?, _ theme: TermTheme, _ p: TabPresentation?) -> some View {
-        let block = w.flatMap { activeBlock($0) }
+        // Under the tab's saved text the strip holds nothing that acts on it: no pane, no new tab.
+        let live = appWindow.saved == nil
+        let shown = w.flatMap { activeBlock($0) }, block = live ? shown : nil
         // The panes on screen and the panes the dots page through, as the title bar has them.
         var visible: Set<String> = [], dots: [String] = []
-        if let w, block != nil {
+        if let w, shown != nil {
             let single = p == nil && !useSplits(w)
             visible = visiblePanes(w, p)
             dots = (p.map(\.pageIDs) ?? (single ? w.pageBlockIDs : nil)) ?? []
@@ -1116,9 +1131,9 @@ struct WindowScreen: View {
             jump: jump,
             sessions: { strip?.run($0) })
         return TabStrip(target: StripTarget(server: server, sessionID: sessionID, windowID: w?.id, block: block),
-                        dots: dots, dotsCurrent: p?.pageCurrent, visible: visible, zoomed: zoomedHere, bar: barEdge != nil,
+                        dots: dots, dotsCurrent: p?.pageCurrent, visible: visible, zoomed: live && zoomedHere, newTab: live, bar: barEdge != nil,
                         height: barHeight, theme: theme, actions: actions,
-                        floats: w.flatMap { floatsControl($0, p, style: .titleBar, height: barHeight) }, routes: strip) {
+                        floats: !live ? nil : w.flatMap { floatsControl($0, p, style: .titleBar, height: barHeight) }, routes: strip) {
             if let w, let block {
                 paneMenu(w, block: block, p)
                     .confirmationDialog(confirmTitle, isPresented: confirmShown(confirmInStrip), titleVisibility: .visible,
@@ -1684,6 +1699,7 @@ struct TabOverview: View {
             }
         }
         .foregroundStyle(theme.fg)
+        .noticeHost(theme: theme)
     }
 
     /// Across a vertical crease, an even number of columns, so the crease falls between two cards.
@@ -1738,6 +1754,8 @@ struct TabCard: View {
     @State private var preview: String?
     /// The question Close Tab asks first, while it is up.
     @State private var ask: CloseTabAsk?
+    /// What it was asked about.
+    @State private var question: CloseQuestion?
 
     private var block: String? { window.focusedBlockID ?? window.orderedBlockIDs.first }
 
@@ -1792,7 +1810,9 @@ struct TabCard: View {
         }
         .confirmationDialog(CloseTabAsk.title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
                             titleVisibility: .visible, presenting: ask) { _ in
-            Button("Close Tab", role: .destructive, action: close)
+            Button("Close Tab", role: .destructive) {
+                if let question { Task { if await server.mayClose(question) { await close() } } }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
             Text(ask.message(computer: server.config.name))
@@ -1806,11 +1826,15 @@ struct TabCard: View {
     /// Asks first where every other Close Tab does.
     private func requestClose() {
         ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window))
-        if ask == nil { close() }
+        if let ask {
+            question = server.closeQuestion(sessionID, .tab(window.id), says: .tab(ask))
+        } else {
+            Task { await close() }
+        }
     }
 
-    private func close() {
-        Task { await server.closeWindow(sessionID, window.id) }
+    private func close() async {
+        await server.closeWindow(sessionID, window.id)
     }
 
     /// What VoiceOver reads for a card: "build, Waiting for you, 2 panes". Not the preview, which

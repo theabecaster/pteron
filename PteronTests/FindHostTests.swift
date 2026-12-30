@@ -300,6 +300,77 @@ final class FindHostTests: XCTestCase {
         XCTAssertNil(host.findHold)
     }
 
+    /// The tab's saved text takes the keyboard from a pane on the alternate screen and gives it back: the
+    /// program is not resized for it. A new width is a new grid all the same.
+    func testTheSavedTextOverAPaneKeepsItsGridUntilTheKeyboardIsBack() async throws {
+        hardware = false
+        defer { hardware = true }
+        let transport = Transport()
+        let host = makeHost(sizing: .fit, claim: FitClaim(transport: transport, settle: {}), small: false)
+        host.isActive = true
+        host.term.feed(text: "\u{1b}[?1049h")
+        host.term.core.sync()
+        host.layoutIfNeeded()
+        host.focusKeyboard()
+        try await settle(10)
+        try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
+        let resizes = transport.resizes.count, height = host.frame.height
+        host.setUnderSaved(true)
+        XCTAssertFalse(host.term.isFirstResponder)
+        // The keyboard's room is the pane's, and then the keyboard's again.
+        host.frame.size.height = height + 200
+        forceLayout(host)
+        try await settle(10)
+        host.setUnderSaved(false)
+        host.frame.size.height = height
+        forceLayout(host)
+        try await Task.sleep(for: .seconds(TerminalHost.uncoverSettle + 0.1))
+        try await settle(10)
+        XCTAssertEqual(transport.resizes.count, resizes, "\(transport.calls)")
+
+        host.setUnderSaved(true)
+        host.frame.size = CGSize(width: 300, height: height + 200)
+        forceLayout(host)
+        try await settle(10)
+        XCTAssertEqual(transport.resizes.count, resizes + 1, "\(transport.calls)")
+        host.setUnderSaved(false)
+        host.stop()
+    }
+
+    /// The keyboard's room is every pane's of a split, not only the one's that has it.
+    func testTheSavedTextOverASplitKeepsTheGridOfThePaneBesideTheKeyboard() async throws {
+        hardware = false
+        defer { hardware = true }
+        let typed = makeHost(sizing: .fit, claim: FitClaim(transport: Transport(), settle: {}), small: false)
+        let transport = Transport()
+        let beside = makeHost(sizing: .fit, claim: FitClaim(transport: transport, settle: {}), small: false)
+        let split = WindowPanes(), server = UUID()
+        for (host, block) in [(typed, "a"), (beside, "b")] {
+            split.take(host, key: .init(server: server, session: "s", block: block))
+        }
+        beside.term.feed(text: "\u{1b}[?1049h")
+        beside.term.core.sync()
+        beside.layoutIfNeeded()
+        typed.isActive = true
+        typed.focusKeyboard()
+        try await settle(10)
+        try XCTSkipUnless(typed.term.isFirstResponder, "the test host gave no first responder")
+        let resizes = transport.resizes.count, height = beside.frame.height
+        XCTAssertGreaterThan(resizes, 0)
+        split.setUnderSaved(true)
+        beside.frame.size.height = height + 200
+        forceLayout(beside)
+        try await settle(10)
+        split.setUnderSaved(false)
+        beside.frame.size.height = height
+        forceLayout(beside)
+        try await Task.sleep(for: .seconds(TerminalHost.uncoverSettle + 0.1))
+        try await settle(10)
+        XCTAssertEqual(transport.resizes.count, resizes, "\(transport.calls)")
+        typed.stop()
+        beside.stop()
+    }
+
     /// The hold is taken for a hand-over, but the field never edits (find closes before the bar
     /// shows, or the terminal loses the keyboard first): the hold goes with it.
     func testAHoldWhoseFieldNeverEditsIsReleased() async throws {

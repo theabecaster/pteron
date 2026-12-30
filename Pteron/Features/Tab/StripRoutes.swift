@@ -6,8 +6,8 @@ import RexKit
 /// sidebar's actions with no sidebar to hold them: the same server calls, and the same rename
 /// alert and close confirmations (`SidebarActions`). The root shows the alert; the strip shows
 /// each confirmation from the control that was tapped (`StripDialogs`). Each question holds
-/// the ids it was asked about, so its answer closes those whatever moved meanwhile, and one
-/// question is up at a time.
+/// the ids it was asked about, so its answer closes those whatever moved meanwhile, or nothing
+/// once what it said is no longer true (`CloseQuestion`). One question is up at a time.
 @MainActor
 struct StripRoutes {
     /// The window the strip is in.
@@ -43,7 +43,7 @@ struct StripRoutes {
             dialogs.rename(.init(server: server, sessionID: sid, label: label), current: label)
         case .closeSession(let id, let sid, _):
             guard !dialogs.asking, let server = appWindow.app.server(id) else { return }
-            dialogs.closing = .init(server: server, sessionID: sid, label: server.sessions.first { $0.id == sid }?.label ?? "")
+            dialogs.closeSession(.init(server: server, sessionID: sid, label: server.sessions.first { $0.id == sid }?.label ?? ""))
         case .goTo:
             appWindow.perform(.goTo(.anything))
         case .agents:
@@ -74,6 +74,8 @@ struct StripRoutes {
     func run(_ action: TabChip.Action, tab: String, session: String, server: ServerConnection) {
         let ids = server.orderedWindowIDs(session)
         guard let window = server.views[session]?.window(tab) else { return }
+        // Its saved text shows: nothing changes a tab nobody sees.
+        guard appWindow.saved?.tab.selection != Selection(serverID: server.id, sessionID: session, windowID: tab) else { return Haptic.bump() }
         let target = SidebarActions.Target(server: server, sessionID: session, windowID: tab, label: window.label)
         switch action {
         case .rename, .close, .closeOthers:
@@ -86,16 +88,15 @@ struct StripRoutes {
             dialogs.rename(target, current: window.label)
         case .close:
             if let ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window)) {
-                dialogs.closingTabAsk = ask
-                dialogs.closingTab = target
+                dialogs.askCloseTab(target, ask)
             } else {
-                close(target)
+                Task { [app = appWindow.app] in await close(target, in: app) }
             }
         case .closeOthers:
             let others = ids.filter { $0 != tab }
             guard !others.isEmpty else { return }
-            let agent = others.contains { id in server.views[session]?.window(id).map { server.windowHasAgent($0) } ?? false }
-            dialogs.closingOthers = .init(target: target, tabs: others, agent: agent)
+            let agent = server.views[session]?.windows.contains { $0.id != tab && server.windowHasAgent($0) } ?? false
+            dialogs.closeOthers(target, tabs: others, agent: agent)
         case .moveLeft, .moveRight:
             guard server.capabilities.paneSupport.has(.moveTab),
                   let move = TabOrder.step(ids, moving: tab, by: action == .moveLeft ? -1 : 1) else {
@@ -112,26 +113,28 @@ struct StripRoutes {
     }
 
     /// Close Tab, answered: closes the tab the question was asked about, by its id, and clears
-    /// the question. Returns that tab; nil with no question up.
+    /// the question at once. Gives that tab; nil with no question up, or when the question is no
+    /// longer true and nothing closes.
     @discardableResult
-    func confirmCloseTab() -> SidebarActions.Target? {
-        guard let t = dialogs.closingTab else { return nil }
+    func confirmCloseTab() -> Task<SidebarActions.Target?, Never> {
+        let asked = dialogs.closingTab
         dialogs.closingTab = nil
-        close(t)
-        return t
+        return Task { [app = appWindow.app] in
+            guard let t = asked, await t.mayClose() else { return nil }
+            await close(t, in: app)
+            return t
+        }
     }
 
     /// Closes the tab. When it is the tab on screen, the next one shows as soon as the server
     /// has closed it, as the title bar's Close Tab does (`WindowModel.closedTab`).
-    private func close(_ t: SidebarActions.Target) {
+    /// `app` comes from the caller's turn: the window doesn't keep it.
+    private func close(_ t: SidebarActions.Target, in app: AppModel) async {
         guard let w = t.windowID else { return }
-        // The app too: the window doesn't keep it.
-        let appWindow = appWindow, app = appWindow.app
+        let appWindow = appWindow
         let sel = Selection(serverID: t.server.id, sessionID: t.sessionID, windowID: w)
-        Task {
-            guard await t.server.closeWindow(t.sessionID, w) else { return }
-            withExtendedLifetime(app) { appWindow.closedTab(sel) }
-        }
+        guard await t.server.closeWindow(t.sessionID, w) else { return }
+        withExtendedLifetime(app) { appWindow.closedTab(sel) }
     }
 }
 

@@ -28,13 +28,15 @@ struct GhosttyEchoGrid: EchoGrid {
     let scrollbackRows: Int
     let marks: EchoPromptMarks
     let cursorAtPrompt: Bool
+    let updates: EchoUpdates
 
     /// A value no typed byte can equal: a wide character, a cluster, or a cell that couldn't
     /// be read.
     static let foreign: UInt32 = 0xFFFF_FFFF
 
-    init(_ t: GhosttyTerminal, marks: EchoPromptMarks) {
+    init(_ t: GhosttyTerminal, marks: EchoPromptMarks, updates: EchoUpdates = EchoUpdates()) {
         self.t = t
+        self.updates = updates
         self.marks = marks
         var c: UInt16 = 0, r: UInt16 = 0, x: UInt16 = 0, y: UInt16 = 0
         ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &c)
@@ -68,11 +70,36 @@ struct GhosttyEchoGrid: EchoGrid {
         var kitty: UInt8 = 0
         ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &kitty)
         guard kitty == 0 else { return false }
+        return typesPlainly(t)
+    }
+
+    /// Insert mode off, wraparound on.
+    private static func typesPlainly(_ t: GhosttyTerminal) -> Bool {
         func mode(_ n: UInt16, ansi: Bool) -> Bool {
             var m = GhosttyTerminalModeConfig(mode: ghostty_mode_new(n, ansi), value: false)
             return ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &m) == GHOSTTY_SUCCESS && m.value
         }
         return !mode(4, ansi: true) && mode(7, ansi: false)
+    }
+
+    // Read when asked, which is only in an agent's field.
+    var cursorVisible: Bool {
+        var visible = false
+        ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE, &visible)
+        return visible
+    }
+
+    var fieldAllows: Bool {
+        var kitty: UInt8 = 0
+        ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &kitty)
+        return kitty & 8 == 0 && Self.typesPlainly(t)
+    }
+
+    func field(_ agent: AgentKind) -> EchoField? {
+        let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
+        defer { EchoProbe.active?.cost(.feedField, since: began) }  // PERF
+        guard let mark = AgentPrompt.topMark(of: agent) else { return nil }
+        return GhosttyInputRows.read(t, downFrom: mark).flatMap { AgentPrompt.mainField($0, of: agent) }
     }
 
     func cell(_ x: Int, _ y: Int) -> EchoCell {
@@ -125,13 +152,14 @@ struct GhosttyEchoGrid: EchoGrid {
                 out.fg = Self.color(style.fg_color)
                 if case .default = out.bg { out.bg = Self.color(style.bg_color) }
                 out.bold = style.flags & Self.bold != 0
+                out.inverse = style.flags & Self.inverse != 0
             }
         }
         return out
     }
 
-    /// `GHOSTTY_STYLE_FLAG_BOLD`, a cast macro Swift doesn't import.
-    private static let bold: UInt16 = 1 << 0
+    /// `GHOSTTY_STYLE_FLAG_BOLD` and `_INVERSE`, cast macros Swift doesn't import.
+    private static let bold: UInt16 = 1 << 0, inverse: UInt16 = 1 << 4
 
     private static func color(_ c: GhosttyStyleColor) -> EchoColor {
         switch UInt32(c.tag) {

@@ -220,6 +220,10 @@ final class GoToCenter {
     /// The same for the palette's target, for what the person picked: a notice says why nothing happens.
     private func host(of target: GoToTarget?) -> TerminalHost? {
         guard let t = target, let b = t.blockID, let host = pool.host(for: .init(server: t.serverID, session: t.sessionID, block: b)) else { return nil }
+        guard !host.underSaved else {
+            Notice.shared.show(Messages.stillReconnecting, style: .neutral, in: appWindow)
+            return nil
+        }
         return PanePlace(b, in: appWindow).takes() ? host : nil
     }
 
@@ -241,7 +245,7 @@ final class GoToCenter {
 
     /// The tab on screen as a target, for a question that opens the palette by itself.
     func currentTarget() -> GoToTarget? {
-        guard let cur = appWindow?.current else { return nil }
+        guard let appWindow, appWindow.saved == nil, let cur = appWindow.current else { return nil }
         return GoToTarget(serverID: cur.server.id, sessionID: cur.view.sessionID, windowID: cur.window.id,
                           blockID: Self.activeBlock(cur.window, focused: model.focusedPane))
     }

@@ -192,6 +192,107 @@ struct AgentPromptTests {
         #expect(keys(Self.codexDraft(status: "  gpt-5.6 default · ~/work · hi · Main\n  [default]"), .codex) == 2)
     }
 
+    // MARK: Where what is typed may be guessed
+
+    @Test func theMainFieldIsFoundWithItsFirstCharacter() {
+        func field(_ screen: String, _ agent: AgentKind) -> EchoField? { AgentPrompt.mainField(ScreenRows(drawn: screen), of: agent) }
+        #expect(field(Self.claude("❯\u{A0}▮"), .claude) == EchoField(markRow: 7))
+        #expect(field(Self.claude("❯\u{A0}▯try \"fix the tests\""), .claude) == EchoField(markRow: 7, hinted: true))
+        #expect(field(Self.claude("❯\u{A0}/help▮"), .claude) == EchoField(markRow: 7, first: 0x2f))
+        #expect(field(Self.claude("❯\u{A0}one\n  two▮"), .claude) == EchoField(markRow: 7, first: 0x6f))
+        #expect(field(Self.codexDraft(), .codex) == EchoField(markRow: 7, first: 0x64))
+        #expect(field(Self.codex("› ▯Ask Codex to do anything"), .codex)?.hinted == true)
+        // Text behind the cursor, another conversation's field, another agent.
+        #expect(field(Self.claude("❯\u{A0}hello ther▮e"), .claude) == nil)
+        #expect(field(Self.claude("❯\u{A0}note▮", footer: "  ⏵⏵ bypass permissions on\n\n  ◯ main\n  ⏺ general-purpose"), .claude) == nil)
+        #expect(field(Self.codexDraft(hints: "  Side from main thread · ⌃/ to switch · ⌃c to archive"), .codex) == nil)
+        #expect(field(Self.claude("❯\u{A0}▮"), .pi) == nil)
+    }
+
+    /// As captured from Claude Code 2.1.358 and Codex 0.177.4 with vim's keys on, 30 to 100 columns wide.
+    /// Claude Code says INSERT and nothing in NORMAL, where the first key may be a command: the predictor
+    /// sees the change. Codex says both, and gets no guess in either.
+    @Test func anEmptyFieldIsAskedForItsFooterToo() {
+        func field(_ screen: String, _ agent: AgentKind) -> EchoField? { AgentPrompt.mainField(ScreenRows(drawn: screen), of: agent) }
+        func claude(_ footer: String, field: String = "❯\u{A0}▮") -> String { Self.claude(field, footer: footer) }
+        for (footer, inserts) in [
+            ("  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents      Not logged in · run /login\n    ◐ medium · /effort", true),
+            ("  -- INSERT -- ⏵⏵ auto mode on · ← for agents\n                    Not logged in · run /login", true),
+            ("  ⏵⏵ auto mode on (shift+tab to cycle) · ← fo…\n                    Not logged in · run /login", false),
+            ("  ⏵⏵ auto mode on · ← for a…\n  Not logged in · run /login", false),
+            ("  ⏸ manual mode on · ? for shortcuts · ← for agents", false),
+            (" -- INSERT -- ⏵⏵ auto mode on", true),
+        ] {
+            #expect(field(claude(footer), .claude) == EchoField(markRow: 7, inserts: inserts), "\(footer)")
+            #expect(field(claude(footer, field: "❯\u{A0}hello▮"), .claude)?.inserts == inserts, "\(footer)")
+        }
+        // Its other fields, with nothing typed in them and no hint.
+        for footer in ["", "  -- INSERT -- ⏵⏵ auto mode\n  Not logged in · run /login", "  ⏵⏵ auto mode · enter to create · esc twice to clear · ctrl+f to find",
+                       "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to stop\n\n  ◯ main\n  ⏺ general-purpose"] {
+            #expect(field(claude(footer), .claude) == nil, "\(footer)")
+        }
+        #expect(field("\(Self.rule) wait a bit ─\n❯\u{A0}▮\n\(Self.rule)\n  ⏵⏵ auto mode on (shift+tab to cycle)", .claude) == nil)
+
+        let empty = "› ▯Ask Codex to do anything"
+        for hints in ["  ← for agents · ? for shortcuts                                           ⚠ 1 warning · f2 to view",
+                      "  ← for agents         ⚠ 1 warning · f2 to view", "  ← for agents   ⚠ 1 · f2", "  ? for shortcuts", "",
+                      "  ← for agents · esc to interrupt                                         ⚠ 2 warnings · f2 to view"] {
+            #expect(field(Self.codexDraft(empty, hints: hints), .codex) == EchoField(markRow: 7, hinted: true), "\(hints)")
+        }
+        // Text typed while it works, which a reply doesn't clear.
+        for hints in ["  tab to queue message", "  tab to queue message · esc to interrupt"] {
+            #expect(field(Self.codexDraft(hints: hints), .codex) == EchoField(markRow: 7, first: 0x64), "\(hints)")
+            #expect(keys(Self.codexDraft(hints: hints), .codex) == nil, "\(hints)")
+        }
+        for mode in ["NORMAL", "INSERT"] {
+            for hints in ["  ← for agents · ? for shortcuts                                  \(mode) · ⚠ 1 warning · f2 to view",
+                          "  ← for agents                \(mode) · ⚠ 1 · f2", "  ← for agents   \(mode) · ⚠ 1", "   \(mode)"] {
+                #expect(field(Self.codexDraft(empty, hints: hints), .codex) == nil, "\(hints)")
+            }
+        }
+        #expect(field(Self.codexDraft(empty, hints: "  Side from main thread · ⌃/ to switch · ⌃c to archive"), .codex) == nil)
+        #expect(field(Self.codexDraft(empty, status: "  gpt-5.6 default · ~/work · Agent"), .codex) == nil)
+        #expect(field("\(empty)\n\n  enter submit · esc back\n", .codex) == nil)
+    }
+
+    /// Which rows below the field say that it is the main one, against the rule written as regular expressions,
+    /// which cost too much for a key.
+    @Test func aRowBelowTheFieldIsReadToTheLetter() {
+        let nb = "\u{A0}"
+        func expect(_ row: String, _ accepted: Bool, _ rule: Bool, _ found: [Bool], _ note: String) {
+            #expect(rule == accepted, "the rule: \(note) \(row.debugDescription)")
+            for f in found { #expect(f == accepted, "\(note) \(row.debugDescription)") }
+        }
+        func claude(_ row: String, _ accepted: Bool) {
+            let rule = row.trimmingCharacters(in: .whitespaces).prefixMatch(of: /(-- INSERT -- )?(⏵⏵|⏸) [a-z ]+ on( |$)/) != nil
+            expect(row, accepted, rule, ["▮", "draft▮"].map { AgentPrompt.mainField(ScreenRows(drawn: Self.claude("❯\u{A0}\($0)", footer: row)), of: .claude) != nil }
+                   + [keys(Self.claude("❯\u{A0}draft▮", footer: row), .claude) != nil], "claude")
+        }
+        for row in ["  ⏵⏵ auto mode on", "  ⏸ plan mode on (shift+tab to cycle)", "  -- INSERT -- ⏵⏵ auto mode on", "  -- INSERT -- ⏸ manual mode on · x",
+                    "  ⏵⏵ bypass  permissions on", "  ⏵⏵  auto mode on", "  ⏵⏵   on", "  ⏵⏵ on on", "  ⏵⏵ on on x", "  ⏵⏵ a on off", "  ⏵⏵ a on (on"] { claude(row, true) }
+        for row in ["  --  INSERT -- ⏵⏵ auto mode on", "  -- INSERT --  ⏵⏵ auto mode on", "  -- INSERT  -- ⏵⏵ auto mode on", "  -- INSERT --⏵⏵ auto mode on",
+                    "  --\(nb)INSERT -- ⏵⏵ auto mode on", "  -- INSERT --\(nb)⏵⏵ auto mode on", "  -- INSERT -- -- INSERT -- ⏵⏵ auto mode on", "  -- NORMAL -- ⏵⏵ auto mode on",
+                    "  INSERT ⏵⏵ auto mode on", "  ⏵⏵\(nb)auto mode on", "  ⏵⏵ auto\(nb)mode on", "  ⏵⏵ auto mode\(nb)on", "  ⏵⏵ auto mode on\(nb)x", "  ⏵⏵ on", "  ⏵⏵  on", "  ⏵⏵ on x",
+                    "  ⏵⏵auto mode on", "  ⏵ auto mode on", "  ⏵⏵⏵ auto mode on", "  ⏵⏵ Auto mode on", "  ⏵⏵ auto-mode on", "  ⏵⏵ autó mode on", "  ⏵⏵ auto mode 2 on", "  ⏵⏵ auto mode on·",
+                    "  ⏵⏵ auto mode only", "  ⏵⏵ auto mode (on on", "  ⏵⏵ auto mode", "  x ⏵⏵ auto mode on"] { claude(row, false) }
+
+        func codex(_ hints: String, reply: Bool, guess: Bool) {
+            var row = hints.trimmingCharacters(in: .whitespaces)
+            let quiet = /(\S+ for side)?\s*(⚠ \d+( warnings?)?( · \S+( to view)?)?)?/
+            expect(hints, reply, row.wholeMatch(of: quiet) != nil, [keys(Self.codexDraft(hints: hints), .codex) != nil], "codex, a reply")
+            row.trimPrefix(/(← for agents|tab to queue message)?( · )?(\? for shortcuts|esc to interrupt)?/)
+            expect(hints, guess, row.wholeMatch(of: quiet) != nil,
+                   ["› draft▮", "› ▯Ask Codex to do anything"].map { AgentPrompt.mainField(ScreenRows(drawn: Self.codexDraft($0, hints: hints)), of: .codex) != nil }, "codex, a guess")
+        }
+        for hints in ["", "  ⌃/ for side", "  ctrl+s for side   ⚠ 2 warnings · /status to view", "  ⌃/ for side⚠ 1", "  ⌃/ for side\(nb)⚠ 1", "  ⚠ 1", "  ⚠ 12 warning", "  ⚠ 1 · f2",
+                      "  ⚠ 1 warnings · f2", "  ⚠ 1 warning · f2 to view", "  ⚠ ٣ warnings", "  ⚠ ½", "  ⚠ 3\u{20E3}", "  ⚠ for side"] { codex(hints, reply: true, guess: true) }
+        for hints in ["  ? for shortcuts", "  ← for agents · ? for shortcuts   ⚠ 1", "  tab to queue message · esc to interrupt", "  ← for agents⌃/ for side", "  · ? for shortcuts",
+                      "  ← for agents\(nb)⚠ 1"] { codex(hints, reply: false, guess: hints != "  · ? for shortcuts") }
+        for hints in ["  NORMAL\(nb)⌃/ for side", "  NORMAL ⌃/ for side", "  ⌃/\(nb)for side", "  ⌃/  for side", "  ⌃/ for  side", "  ⌃/ for sides", "  ⌃/ for side x", "  for side", "  ⌃/ for side ⌃/ for side",
+                      "  ⚠", "  ⚠1", "  ⚠  1", "  ⚠\(nb)1", "  ⚠ x", "  ⚠ 1x", "  ⚠ 1  warning", "  ⚠ 1 warningss", "  ⚠ 1 warning ·", "  ⚠ 1 ·  f2", "  ⚠ 1\(nb)· f2", "  ⚠ 1 · f2\(nb)x",
+                      "  ⚠ 1 · f2 to  view", "  ⚠ 1 · f2 to view x", "  ⚠ 1 · a b", "  ⚠ 1 warning · NORMAL\(nb)f2 to view", "  NORMAL · ⚠ 1"] { codex(hints, reply: false, guess: false) }
+    }
+
     /// After the keys the field may hold less than before, and never more or something else.
     @Test func whatIsLeftOfTheTextIsToldFromNewText() {
         func half(_ field: String) -> AgentPrompt.HalfTyped? { AgentPrompt.halfTyped(ScreenRows(drawn: Self.claude("❯\u{A0}" + field)), of: .claude) }

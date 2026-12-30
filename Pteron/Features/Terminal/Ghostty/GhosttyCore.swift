@@ -678,11 +678,15 @@ final class GhosttyCore: @unchecked Sendable {
     /// successful restore the bytes behind it are passed to `trailing`, and what it returns is
     /// parsed at once, before anything fed or queued after this call.
     ///
+    /// `ready`: `snapshot` ends at its READY record, or is decoded only that far: the screen and
+    /// a page of history or so. For a terminal that is only drawn (`SnapshotPicture`): no output
+    /// follows that would end a hold the program had begun, so none is seeded.
+    ///
     /// `completion` runs on the feed queue after that, with the number of bytes the snapshot
     /// used, or nil if decoding failed. On failure the old terminal stays and nothing of
     /// `snapshot` is parsed. Bytes fed from inside `completion` are queued like any other feed:
     /// behind work that was queued before it ran.
-    func restore(snapshot: [UInt8], trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])? = nil,
+    func restore(snapshot: [UInt8], ready: Bool = false, trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])? = nil,
                  completion: @escaping @Sendable (Int?) -> Void) {
         enqueue { [self] in
             var restored: GhosttyTerminal?
@@ -696,7 +700,8 @@ final class GhosttyCore: @unchecked Sendable {
                 ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY, &compress)
                 var noImages: UInt64 = 0
                 ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT, &noImages)
-                if ghostty_snapshot_decoder_decode(decoder, &restored) == GHOSTTY_SUCCESS, restored != nil {
+                let decoded = ready ? ghostty_snapshot_decoder_ready(decoder, &restored) : ghostty_snapshot_decoder_decode(decoder, &restored)
+                if decoded == GHOSTTY_SUCCESS, restored != nil {
                     ok = ghostty_snapshot_decoder_get(decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, &consumed) == GHOSTTY_SUCCESS
                 }
                 ghostty_snapshot_decoder_free(decoder)
@@ -717,6 +722,7 @@ final class GhosttyCore: @unchecked Sendable {
             stateLock.lock()
             let old = terminal
             terminal = restored
+            echo.updates.lose()
             configure(restored)
             var c: UInt16 = 0, r: UInt16 = 0
             ghostty_terminal_get(restored, GHOSTTY_TERMINAL_DATA_COLS, &c)
@@ -741,7 +747,7 @@ final class GhosttyCore: @unchecked Sendable {
             // has no option for the pixel size alone.
             ghostty_terminal_resize(restored, c, r, cellWidthPx, cellHeightPx)
             scroll.gridChanged()
-            if wasHeld {
+            if wasHeld, !ready {
                 // Put the mode back, so the program's own reset ends the hold, and begin the hold
                 // ourselves: a mode set by hand calls no callback. The frame held is the
                 // snapshot's, which is all there is. The time limit runs from now.
@@ -791,6 +797,8 @@ final class GhosttyCore: @unchecked Sendable {
     /// It doesn't mark the core dirty: the renderer can't read anything before `termLock` is
     /// released, and whoever holds it (a write, a reset, a resize, a restore) does that then.
     private func renderHoldChanged(_ nowHeld: Bool) {
+        // Predicted echo counts the updates while a predictor exists.
+        if echo.predictor != nil, let t = terminal { if nowHeld { echoFinished(t) } else { echo.updates.end() } }
         stateLock.lock()
         if nowHeld, let rs = renderState, let t = terminal {
             // Upstream: capture the frame the program wants left on screen, at the moment the
@@ -804,6 +812,7 @@ final class GhosttyCore: @unchecked Sendable {
             ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, &atBottom)
             frameEcho = atBottom ? echoPublished : nil
         }
+        if nowHeld, echo.predictor != nil { echoUpdateBegan() }
         held = nowHeld
         // The terminal has no clock. Wake the renderer after the limit so it can end a hold the
         // program never released. One timer at a time: a redraw loop begins a hold per frame.
@@ -870,8 +879,9 @@ final class GhosttyCore: @unchecked Sendable {
                 catchUpGrid = (cols, rows)
                 catchUpGridChanged = false
                 // The screen the user sees from now on until the hold ends: keys typed meanwhile
-                // were typed at it.
-                catchUpPrint = terminal.flatMap { GhosttyScreenPrint.of($0) }
+                // were typed at it. Inside the program's own hold the frame on show is an older one
+                // than what is parsed, and no print of it can be had: no key goes by comparison.
+                catchUpPrint = held ? nil : terminal.flatMap { GhosttyScreenPrint.of($0) }
             }
             catchUpHeld = true
             catchUpLimited = limited
@@ -966,6 +976,8 @@ final class GhosttyCore: @unchecked Sendable {
             return nil
         }
         if held, now - holdStarted >= Self.renderHoldTimeout {
+            // The program did not finish this screen.
+            if echo.predictor != nil { echo.updates.lose() }
             // Changing the mode ourselves doesn't call the hold callback.
             var cfg = GhosttyTerminalModeConfig(mode: ghostty_mode_new(2026, false), value: false)
             ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_MODE, &cfg)
