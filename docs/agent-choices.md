@@ -176,7 +176,8 @@ notification says "Not sent. Open Pteron to see the request.", when
 - the text size is larger than the standard one (Large), or isn't known;
 - the screen isn't one that is known to have the room. Known are iPhones from 390 × 844 points on, up to 500 wide, iPhone SE
   (375 × 667) and both screens of iPhone Duo. That refuses iPhone 13 mini, a zoomed display that is smaller, an iPad, and
-  whatever can't be read. `UIScreen.main` was the Duo's folded screen in every posture on the simulator, so the app can't
+  whatever can't be read. `UIScreen.main` was the Duo's folded screen in every posture on the simulator, and on a real
+  Duo that was open: 461 × 678 there, 466 × 678 on the simulator, so both are known. The app can't
   tell which of the two the notification was on, and the limit is what both show;
 - the title, the subtitle or the body is over the limit. An older Beacon sent up to 100 columns and 6 lines, and the
   title and the subtitle came through the push gateway unchecked.
@@ -204,7 +205,11 @@ the screen, and the 17e is the bound for the iPhones that weren't measured. iPho
 least 7 lines, folded and open; its lines are 271 points wide, the narrowest of all. Upright there was room for more than
 6 lines on each of them.
 
-Not measured: a real phone, its locked Lock Screen, an iPad, Notification Center on the open Duo, Display Zoom, and Bold
+A real iPhone Duo, open, with the keyboard up, Display Zoom at Larger Text by its owner's word, and the text size at M,
+showed 13 lines of 32 digits. Folded it wasn't measured: its screen is 5 points narrower than the simulator's, less than
+the line that is to spare there.
+
+Not measured: another real phone, its locked Lock Screen, an iPad, Notification Center on the open Duo, Display Zoom on other phones, and Bold
 Text at these limits, whose letters were measured in the system font alone.
 
 **On a paired Apple Watch** iOS shows the notification with the same buttons, and tells the app nothing about where one

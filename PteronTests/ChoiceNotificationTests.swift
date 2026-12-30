@@ -66,7 +66,7 @@ struct ChoiceNotificationTests {
     /// than the notification was on, so both give the same answer.
     @Test(arguments: [
         ("iPhone 17", 402.0, 874.0, true), ("iPhone 17e", 390, 844, true), ("iPhone 16", 393, 852, true), ("iPhone 17 Pro Max", 440, 956, true),
-        ("iPhone SE", 375, 667, true), ("Duo folded", 466, 678, true), ("Duo open", 669, 951, true), ("Duo open, on its side", 951, 669, true),
+        ("iPhone SE", 375, 667, true), ("Duo folded", 461, 678, true), ("simulated Duo folded", 466, 678, true), ("Duo open", 669, 951, true), ("Duo open, on its side", 951, 669, true),
         ("iPhone 13 mini", 375, 812, false), ("zoomed", 320, 693, false), ("zoomed SE", 320, 568, false), ("a smaller screen", 400, 582, false),
         ("another smaller screen", 574, 816, false), ("iPad mini", 744, 1133, false), ("nothing readable", 0, 0, false),
     ])

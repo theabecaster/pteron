@@ -9,9 +9,9 @@ struct NotificationRoom: Equatable {
     /// The screen upright, in points: less with Display Zoom.
     var screen: CGSize
 
-    /// Smaller screens that were measured to have the room: iPhone SE's, and iPhone Duo's, folded and open. On the
-    /// simulator `UIScreen.main` was the folded one in every posture.
-    static let known = [CGSize(width: 375, height: 667), CGSize(width: 466, height: 678), CGSize(width: 669, height: 951)]
+    /// Smaller screens that were measured to have the room: iPhone SE's, and iPhone Duo's, folded (a real one said 461 points,
+    /// the simulator 466) and open. `UIScreen.main` was the folded one also while the Duo was open.
+    static let known = [CGSize(width: 375, height: 667), CGSize(width: 461, height: 678), CGSize(width: 466, height: 678), CGSize(width: 669, height: 951)]
 
     /// Whether this screen is known to have `rooms`, at this text size. Every other is refused: iPhone 13 mini shows a line
     /// less on its side, Display Zoom makes a screen smaller, and an iPad shows a notification in another form. From
