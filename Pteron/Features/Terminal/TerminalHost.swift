@@ -255,7 +255,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var keyboardWaitsForApp = false
     /// When the engine view last stopped being first responder. UIKit resigns a view before it
     /// tells it that it leaves the window, so `isFirstResponder` is already false by then.
-    private var lostKeyboardAt: CFTimeInterval = -1
+    private let lostKeyboard = LostKeyboard()
     /// The key bar's hide key put the keyboard away; a tap brings it back.
     private(set) var userHidKeyboard = false
     /// The terminal's input views are the quiet ones: as first responder it takes hardware keys
@@ -1564,6 +1564,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Later: the view may still be on its way into the window, or the app into the foreground.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            // The field that lost the keyboard to the move says so itself (`keyboardMayBeFree`), and that turn comes
+            // before the move's own: the keyboard is the field's in it too.
+            let afterMove = afterMove || self.findWaitsForMove
             // The palette showed this pane with the keyboard up: it takes it, as it was.
             if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.locked, !self.underGuide, !self.drawerTookKeyboard,
                !self.otherWindowInUse, !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
@@ -1629,10 +1632,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             movesWithKeyboard = false
             resignedUnderCover = false
             keyboardWaitsForApp = false
+            finder?.movedWithField = false
             // Compose is open: its field takes the keyboard, once the bar is shown.
             if !composeYielding { refocusComposeSoon() }
         } else {
-            lostKeyboardAt = CACurrentMediaTime()
+            lostKeyboard.lost()
             keyRepeat.stop()
             findHandOverAbandoned()
         }
@@ -1926,8 +1930,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// in this same turn of the run loop counts.
     func noteKeyboardBeforeMove() {
         let now = CACurrentMediaTime()
-        let field = noteFindFieldBeforeMove(now: now)
-        guard term.isFirstResponder || now - lostKeyboardAt < 0.05 || field else { return }
+        let field = noteFindFieldBeforeMove()
+        guard term.isFirstResponder || lostKeyboard.justNow || field else { return }
         movedWithKeyboardAt = now
         guard !movesWithKeyboard else { return }
         movesWithKeyboard = true

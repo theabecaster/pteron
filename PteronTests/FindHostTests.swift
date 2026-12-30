@@ -236,6 +236,34 @@ final class FindHostTests: XCTestCase {
         host.removeFromSuperview()
     }
 
+    /// The same when the main thread is slow between the steps of the move: the field still had the keyboard.
+    func testASlowMoveGivesItsFieldTheKeyboardToo() async throws {
+        let host = makeHost()
+        host.isActive = true
+        try await settle()
+        host.hideKeyboard()
+        host.performFind(.open)
+        try await settle()
+        try XCTSkipUnless(host.findFieldHoldingKeyboard == .overlay, "the test host gave no first responder")
+        let view = try XCTUnwrap(host.superview)
+        // UIKit takes the keyboard from the field as the first thing of the move: what hears of it is slow.
+        let field = host.finder!.overlay.content.field
+        var stalls = 0
+        let slow = NotificationCenter.default.addObserver(forName: UITextField.textDidEndEditingNotification, object: field, queue: nil) { _ in
+            Thread.sleep(forTimeInterval: 0.2)
+            MainActor.assumeIsolated { stalls += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(slow) }
+        host.removeFromSuperview()
+        view.addSubview(host)
+        XCTAssertEqual(stalls, 1)
+        _ = try await eventually(after: trace.giveBack) { host.findFieldHoldingKeyboard == .overlay }
+        XCTAssertEqual(host.findFieldHoldingKeyboard, .overlay, "terminal: \(host.term.isFirstResponder), \(trace.lines)")
+        host.closeFind(giveBack: false)
+        host.stop()
+        host.removeFromSuperview()
+    }
+
     /// A request still settling is superseded by the claimed size when a layout finds that size
     /// again, under find's hold as without one (a layout on the way, as a fold passes through): it
     /// never lands later.

@@ -28,7 +28,7 @@ final class PaneFind {
     var pendingFocus = false
     var pendingFocusRecord = KeyboardRecord.none
     /// When the overlay field last lost the keyboard (a fold resigns it before the move).
-    var fieldLostKeyboardAt: CFTimeInterval = -1
+    let fieldLostKeyboard = LostKeyboard()
     /// The overlay field had the keyboard when the pane's view moved.
     var movedWithField = false
     /// The overlay field may take the keyboard now (paths C and D); a tap on it otherwise hands
@@ -424,6 +424,9 @@ extension TerminalHost: FindBarOwner {
         f.record = record
     }
 
+    /// The overlay field had the keyboard when the pane moved, and nobody has it since.
+    var findWaitsForMove: Bool { finder.map { $0.open && $0.movedWithField } ?? false }
+
     /// After a move (fold, unfold), an overlay field that had the keyboard takes it back.
     func findRetakesAfterMove() -> Bool {
         guard let f = finder, f.open, f.movedWithField else { return false }
@@ -445,9 +448,9 @@ extension TerminalHost: FindBarOwner {
     }
 
     /// Before the pane's view moves: an overlay field resigned in this turn counts as holding.
-    func noteFindFieldBeforeMove(now: CFTimeInterval) -> Bool {
+    func noteFindFieldBeforeMove() -> Bool {
         guard let f = finder else { return false }
-        let held = f.overlay.content.field.isFirstResponder || now - f.fieldLostKeyboardAt < 0.05
+        let held = f.overlay.content.field.isFirstResponder || f.fieldLostKeyboard.justNow
         f.movedWithField = held
         return held
     }
@@ -652,7 +655,7 @@ extension TerminalHost: FindBarOwner {
         guard let f = finder else { return }
         // The accessory field's accessory is its own bar: let go of it, or the two keep each other.
         if bar === f.accessory.content { bar.field.inputAccessoryView = nil }
-        if bar === f.overlay.content { f.fieldLostKeyboardAt = CACurrentMediaTime() }
+        if bar === f.overlay.content { f.fieldLostKeyboard.lost() }
         // Whatever took the field's keyboard (the terminal, Escape, Done, another pane, a cover,
         // the board, a fold): the hold ends now, with no wait on a keyboard notification.
         if findFieldHoldingKeyboard == nil { releaseFitHold(deferrable: true) }

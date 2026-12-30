@@ -140,3 +140,20 @@ enum KeyboardFocusPolicy {
         return !presented.isBeingDismissed
     }
 }
+
+/// Whether a view has only just lost the keyboard. A fold resigns it before it moves the pane, both in one turn
+/// of the main run loop, and that turn can take longer than any fixed time.
+@MainActor
+final class LostKeyboard {
+    private var at: CFTimeInterval = -1
+    private var turns = 0
+
+    func lost() {
+        at = CACurrentMediaTime()
+        turns += 1
+        DispatchQueue.main.async { [weak self] in self?.turns -= 1 }
+    }
+
+    /// In this turn, or a moment ago.
+    var justNow: Bool { turns > 0 || CACurrentMediaTime() - at < 0.05 }
+}
