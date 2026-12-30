@@ -67,8 +67,8 @@ struct ChoiceNotificationTests {
     @Test(arguments: [
         ("iPhone 17", 402.0, 874.0, true), ("iPhone 17e", 390, 844, true), ("iPhone 16", 393, 852, true), ("iPhone 17 Pro Max", 440, 956, true),
         ("iPhone SE", 375, 667, true), ("Duo folded", 466, 678, true), ("Duo open", 669, 951, true), ("Duo open, on its side", 951, 669, true),
-        ("iPhone 13 mini", 375, 812, false), ("zoomed", 320, 693, false), ("zoomed SE", 320, 568, false), ("zoomed Duo", 400, 582, false),
-        ("zoomed open Duo", 574, 816, false), ("iPad mini", 744, 1133, false), ("nothing readable", 0, 0, false),
+        ("iPhone 13 mini", 375, 812, false), ("zoomed", 320, 693, false), ("zoomed SE", 320, 568, false), ("a smaller screen", 400, 582, false),
+        ("another smaller screen", 574, 816, false), ("iPad mini", 744, 1133, false), ("nothing readable", 0, 0, false),
     ])
     func onlyAScreenKnownToHaveTheRoomCounts(_ name: String, width: Double, height: Double, whole: Bool) {
         for text in [UIContentSizeCategory.extraSmall, .medium, .large] { #expect(Self.room(text, width, height).showsWhole == whole, "\(text.rawValue)") }
