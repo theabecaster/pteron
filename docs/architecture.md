@@ -616,7 +616,12 @@ writer.
     forward at most once per 10 min, its next turn staying where it would have been. Other path
     reports ask for nothing. The return to the foreground pings what is up, moves a backing-off
     host forward subject to the floor, and leaves a dormant host alone unless it is selected.
-    With no path nothing is tried and a failure counts toward nothing.
+    With no path a failure counts toward nothing, and nothing is tried but a launch's one try and
+    a tap's. When the phone itself refuses an episode's first try (`noInternet`) with no path from
+    its start to its end, as at a launch in Airplane Mode, nothing was sent: the episode begins
+    with the next one, made when the path that came back has settled (2 s) or by 3 s after its
+    return, and goes on as after any launch. A try that may have left the phone counts, also one
+    that began before the first path report, and so does every later one.
   - *An attempt under way:* no request cancels it or opens a second socket beside it, and the
     state is checked where the socket is opened (`openSocket`), so an attempt let through a turn
     earlier can't replace a socket that has since got its welcome or open one after a stop. A

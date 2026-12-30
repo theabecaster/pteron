@@ -197,6 +197,16 @@ public final class RexControl {
     /// The phone has a network path, and whether it is cellular or a hotspot (`pathChanged`).
     private var pathSatisfied = true
     private var pathExpensive = false
+    /// The attempt under way began with no network path and has seen none since: when the attempt
+    /// before it started. Nil for any other attempt. `handleDrop` gives such an attempt back.
+    private var beganWithoutPath: BeforeAttempt?
+    /// Such an attempt was given back. The next one leaves the path that comes back time to
+    /// settle (`RouteWatch`), so that the change of route usually finds no attempt to move. The
+    /// time runs on through a path that comes and goes, so the attempt always comes.
+    private var waitsForSettledPath = false
+    private struct BeforeAttempt {
+        var lastAttempt: Date?
+    }
     /// The path the phone is on is cellular or a hotspot, as last told (`pathChanged`): the
     /// longer deadlines apply.
     public var onExpensivePath: Bool { pathExpensive }
@@ -360,6 +370,8 @@ public final class RexControl {
         starting = false
         moved = false
         dormantLeft = nil
+        beganWithoutPath = pathSatisfied ? nil : BeforeAttempt(lastAttempt: lastAttempt)
+        waitsForSettledPath = false
         lastAttempt = clock.now
         if trigger == .user { lastUserAttempt = clock.now }
         if trigger == .network {
@@ -663,6 +675,18 @@ public final class RexControl {
         // toward nothing, and nothing is tried until a path is back.
         let kind = policy.kind(of: failure, tlsInARow: tlsRun, tunnelWorks: governor.tunnelWorks(besides: governorID))
         tlsRun = policy.isTLS(failure) ? tlsRun + 1 : 0
+        // The first attempt of an episode, refused by the phone itself with no network from its
+        // start to its end (a launch in Airplane Mode), sent nothing to anyone: the episode begins
+        // with the next one, as at a launch with a network. An attempt that may have left the phone
+        // counts, and so does every later one: a host that is backing off or dormant keeps its
+        // schedule. This can't repeat by itself: with no path only `connect()` and a tap try.
+        if let before = beganWithoutPath, attempts == 1, !pathSatisfied,
+           ConnectionEvent.Cause.of(failure).cause == .noInternet {
+            attempts = 0
+            lastAttempt = before.lastAttempt
+            waitsForSettledPath = true
+        }
+        beganWithoutPath = nil
         // No answer at all: whatever else is open to this host is as dead as this socket.
         if kind == .silent { hostDied() }
         let silent = pathSatisfied && kind == .silent
@@ -726,6 +750,9 @@ public final class RexControl {
             delay = max(delay, due.addingTimeInterval(policy.dormantInterval).timeIntervalSince(clock.now))
         }
         forwardedTurn = nil
+        // The settled change of route asks first (`kick(.network)`); this is for a path that came
+        // back as it was, which is no change.
+        if waitsForSettledPath { delay += policy.routeSettle }
         guard mayRetry else {
             cancelRetry()
             if isHeld {
@@ -1014,6 +1041,7 @@ public final class RexControl {
         let moved = interfaceChanged || expensive != pathExpensive
         pathSatisfied = satisfied
         pathExpensive = expensive
+        if satisfied { beganWithoutPath = nil }
         if moved { notifyRoute() }
         // Off cellular: panes start together again, and none is left waiting a turn.
         if !expensive { snapshotTurns.openUp() }

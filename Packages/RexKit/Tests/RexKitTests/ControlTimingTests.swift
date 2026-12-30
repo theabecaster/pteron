@@ -75,8 +75,8 @@ final class ControlTimingTests: XCTestCase {
     }
 
     /// The attempt under way fails with no answer.
-    private func fail() async {
-        sockets.last.failReceive()
+    private func fail(_ code: URLError.Code? = nil) async {
+        if let code { sockets.last.failReceive(URLError(code)) } else { sockets.last.failReceive() }
         await pump()
     }
 
@@ -794,6 +794,138 @@ final class ControlTimingTests: XCTestCase {
         await pump()
         await clock.advance(by: 0.5)
         XCTAssertEqual(sockets.count, 2)
+    }
+
+    /// The app opened with no network: the try the phone refused by itself is no attempt, so the
+    /// network's return connects as soon as it has settled, not after the second attempt's 10 s.
+    func testALaunchWithNoNetworkConnectsOnceTheReturnedPathSettled() async {
+        await launchWithNoNetwork()
+        await clock.advance(by: 25)
+        XCTAssertEqual(sockets.count, 1, "nothing is tried without a network")
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        await pump()
+        await clock.advance(by: 2)
+        XCTAssertEqual(sockets.count, 1)
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+        await pump()
+        XCTAssertEqual(sockets.count, 2)
+        XCTAssertEqual(triggers.last, .network)
+        await clock.advance(by: 5)
+        XCTAssertEqual(sockets.count, 2, "one socket for one return")
+        sockets.last.welcome()
+        await pump()
+        XCTAssertEqual(control.state, .connected)
+    }
+
+    /// A path that came back as it was is no change of route: the wait of its own tries.
+    func testALaunchWithNoNetworkConnectsWithoutAChangeOfRouteToo() async {
+        await launchWithNoNetwork()
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        await pump()
+        XCTAssertEqual(retries, [2.5])
+        await clock.advance(by: 2.4)
+        XCTAssertEqual(sockets.count, 1)
+        await clock.advance(by: 0.1)
+        XCTAssertEqual(sockets.count, 2)
+    }
+
+    /// A path that comes and goes and never settles doesn't put the attempt off for good, and
+    /// gets one attempt for all its returns.
+    func testALaunchWithNoNetworkConnectsOverAPathThatNeverSettles() async {
+        await launchWithNoNetwork()
+        for _ in 0..<4 {
+            control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+            await pump()
+            await clock.advance(by: 1.9)
+            control.pathChanged(satisfied: false, expensive: false, interfaceChanged: false)
+            await pump()
+            await clock.advance(by: 0.1)
+        }
+        XCTAssertEqual(sockets.count, 2)
+    }
+
+    /// The same launch, and the computer is off: from the network's return it is asked as often
+    /// as after any launch, and no more.
+    func testAfterALaunchWithNoNetworkAComputerThatIsOffIsAskedOnTheSchedule() async {
+        await launchWithNoNetwork()
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        await clock.advance(by: 2)
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+        await pump()
+        XCTAssertEqual(sockets.count, 2)
+        retries = []
+        await fail()
+        XCTAssertEqual(retries, [10])
+        await clock.advance(by: 10)
+        XCTAssertEqual(sockets.count, 3)
+        await fail()
+        XCTAssertEqual(retries, [10, 120])
+        for _ in 0..<11 {
+            await clock.advance(by: 10)
+            control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+            await pump()
+        }
+        XCTAssertEqual(sockets.count, 3, "a network that keeps changing brings none nearer")
+        await clock.advance(by: 10)
+        XCTAssertEqual(sockets.count, 4)
+    }
+
+    /// A computer that is backing off keeps its schedule through taps with no network: only the
+    /// first attempt of an episode is ever given back.
+    func testATapWithNoNetworkChangesNoLaterSchedule() async {
+        await beginConnect()
+        await fail()
+        await clock.advance(by: 10)
+        await fail()
+        XCTAssertEqual(sockets.count, 2)
+        for n in 1...7 {
+            control.pathChanged(satisfied: false, expensive: false, interfaceChanged: false)
+            control.kick()
+            await pump()
+            XCTAssertEqual(sockets.count, 2 + n, "the tap's own try, which the phone refuses")
+            await fail(.notConnectedToInternet)
+            await clock.advance(by: 1)
+            control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+            await pump()
+            await clock.advance(by: 14)
+            XCTAssertEqual(sockets.count, 2 + n, "nothing is sent")
+        }
+        XCTAssertFalse(control.dormant)
+    }
+
+    /// Whatever may have left the phone counts: an attempt that began on a network, one that saw a
+    /// network on its way, and one that failed in another way than the phone refusing it.
+    func testAnAttemptThatMayHaveLeftThePhoneCounts() async {
+        await beginConnect()
+        control.pathChanged(satisfied: false, expensive: false, interfaceChanged: false)
+        await fail(.notConnectedToInternet)
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        XCTAssertEqual(retries, [10], "began on a network")
+
+        control.disconnect()
+        retries = []
+        control.pathChanged(satisfied: false, expensive: false, interfaceChanged: false)
+        await beginConnect()
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        control.pathChanged(satisfied: false, expensive: false, interfaceChanged: false)
+        await fail(.notConnectedToInternet)
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        XCTAssertEqual(retries, [10], "saw a network")
+
+        control.disconnect()
+        retries = []
+        control.pathChanged(satisfied: false, expensive: false, interfaceChanged: false)
+        await beginConnect()
+        await fail(.timedOut)
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        XCTAssertEqual(retries, [10], "a timeout is not the phone's refusal")
+    }
+
+    private func launchWithNoNetwork() async {
+        control.pathChanged(satisfied: false, expensive: false, interfaceChanged: false)
+        await beginConnect()
+        await fail(.notConnectedToInternet)
+        XCTAssertEqual(retries, [], "no path: no wait is set")
     }
 
     // MARK: Background
