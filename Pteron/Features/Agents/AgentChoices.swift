@@ -31,7 +31,7 @@ final class AgentChoices {
         coming?.cancel()
         coming = Task { [weak self, weak server] in
             let end = ContinuousClock.now + .seconds(Self.comes)
-            while let self, self.appWindow?.waits(tab) == true || self.isLeaving {
+            while let self, self.appWindow?.waits(tab) == true || self.appWindow?.sheetLeaving == true {
                 guard ContinuousClock.now < end else { return }
                 try? await Task.sleep(for: .milliseconds(30))
                 if Task.isCancelled { return }
@@ -40,9 +40,6 @@ final class AgentChoices {
             self.open(server, .ask(ask), session: session, block: block, over: tab)
         }
     }
-
-    /// A sheet is on its way off the screen: nothing can be presented yet.
-    private var isLeaving: Bool { appWindow?.uiWindow?.rootViewController?.presentedViewController?.isBeingDismissed == true }
 
     private func open(_ server: ServerConnection, _ query: ChoiceQuery, session: String, block: String, host: TerminalHost? = nil,
                       over tab: OpenRequest? = nil) {

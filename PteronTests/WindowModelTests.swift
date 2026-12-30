@@ -152,11 +152,13 @@ import UIKit
 
     /// The root puts away every sheet when it shows the tab a notification asked for. The sheet of the
     /// notification's own request comes after that, and stays.
-    @Test func aNotificationsRequestStaysOverItsTab() async throws {
+    /// Slow sheets are still on their way up when the next request comes.
+    @Test(arguments: [1, 0.25]) func aNotificationsRequestStaysOverItsTab(speed: Double) async throws {
         let (app, s) = appWithTabs()
         s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": [], "w2": ["b2"]])
         let window = Hosted.window(root(app))
         defer { remove(window) }
+        window.layer.speed = Float(speed)
         #expect(await eventually { app.front.uiWindow === window })
         var route = try #require(PushRoute(userInfo: ["server": s.config.url, "session_id": "work", "window_id": "w2", "block_id": "b2",
                                                       "ask": AgentChoiceTests.id]))
@@ -171,8 +173,12 @@ import UIKit
             }
             app.front.select(s, session: "work", window: "w1", byUser: false)
             route.ask = ask
+            // The one that is up goes first, and on a slow machine it takes its time.
+            let before = sheet()
             #expect(await app.open(route, timeout: 1))
-            #expect(await eventually { app.front.choices.shown?.query == .ask(ask) && sheet() is ChoiceSheetController }, "over \(over)")
+            #expect(await eventually {
+                app.front.choices.shown?.query == .ask(ask) && sheet() is ChoiceSheetController && sheet() !== before
+            }, "over \(over)")
             // Longer than any sheet takes to go.
             try? await Task.sleep(for: .milliseconds(1200))
             #expect(sheet() is ChoiceSheetController && sheet()?.isBeingDismissed == false, "over \(over)")

@@ -83,6 +83,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // In a split only the active pane's program has the focus.
             refreshProgramFocus()
             if isActive {
+                finder?.fieldLostKeyboard.forget()
                 reclaimKeyboard()
             } else {
                 runCopy.drop()

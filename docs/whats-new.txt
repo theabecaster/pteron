@@ -3,6 +3,7 @@
 - Answer Agents: read what Codex or Claude Code asks and allow it, deny it or choose an answer, from its notification or the pane's menu. Qwen Code's commands can be answered from their notification (Beacon 0.13.0).
 - Allow Once works from a notification also when the connection had dropped. It shows only when the whole request fits; open a longer one to answer it (Beacon 0.14.2).
 - When an answer or a key from a notification isn't sent, a banner says so.
+- A request opened from its notification shows also when another sheet was just opening.
 - Approve Root Commands: agents on a Linux computer can ask to install packages or restart services, and you allow each with Face ID. Needs a new Beacon and a one-time setup on the computer.
 - Changes: see what an agent changed in a pane's folder and add your comments to its draft (Beacon 0.11.0).
 - New Task: start an agent in a folder with your first message.

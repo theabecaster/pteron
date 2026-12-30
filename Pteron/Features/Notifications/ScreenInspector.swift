@@ -20,8 +20,21 @@ enum ScreenInspector {
     }
 
     /// Closes whatever is presented over the main screen, so a pane opened from a push shows.
-    static func dismissModals(over window: UIWindow?) {
-        guard modalPresented(over: window) else { return }
-        window?.rootViewController?.dismiss(animated: true)
+    /// Returns what is on its way off the screen now. One that is still coming up goes once it is up,
+    /// and one the person swipes down but lets go of again goes then.
+    @discardableResult
+    static func dismissModals(over window: UIWindow?) -> UIViewController? {
+        guard let presented = window?.rootViewController?.presentedViewController else { return nil }
+        let go: @MainActor @Sendable () -> Void = { [weak window, weak presented] in
+            guard let root = window?.rootViewController, let presented, root.presentedViewController === presented,
+                  !presented.isBeingDismissed else { return }
+            root.dismiss(animated: true)
+        }
+        if presented.isBeingPresented || presented.isBeingDismissed, let moving = presented.transitionCoordinator {
+            moving.animate(alongsideTransition: nil) { _ in DispatchQueue.main.async(execute: go) }
+        } else {
+            go()
+        }
+        return presented
     }
 }

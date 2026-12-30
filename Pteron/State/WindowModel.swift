@@ -582,7 +582,16 @@ final class WindowModel {
         showPairing = false
         closeNewTask()
         if let card = runAction, !card.aside { card.close() }
-        ScreenInspector.dismissModals(over: uiWindow)
+        putAway = ScreenInspector.dismissModals(over: uiWindow)
+    }
+
+    /// What `closeSheets` sent away last. It may still be on its way up, and goes after that.
+    @ObservationIgnored private weak var putAway: UIViewController?
+
+    /// A sheet is on its way off the screen, or will be: nothing may be presented yet, or it goes with it.
+    var sheetLeaving: Bool {
+        guard let up = uiWindow?.rootViewController?.presentedViewController else { return false }
+        return up.isBeingDismissed || up === putAway
     }
 
     /// The agent board covers the tab (`TentBoard`). Toasts stay away meanwhile.
