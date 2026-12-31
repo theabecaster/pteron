@@ -13,6 +13,9 @@ export function appMoments(r) {
   if (r.error) return {};
   const begin = appStart(r), o = {};
   for (const m of r.app) if (m.t >= begin && m.m !== 'process') { const n = ['saved', 'mount'].includes(m.m) ? `${m.m} ${m.d.split(' ')[0]}` : m.m; o[n] ??= m.t - begin; }
+  // What the user can read that is not from before: the early picture, or the live screen under none.
+  // The tab's saved text (`saved on`) is older than the scenario, so it doesn't count.
+  const now = [o.picture, o.restored].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);
   const keys = (r.echo?.keys ?? []).filter((k) => Number.isFinite(k.firstVisibleMs));
   for (const [n, some] of [['key to screen, fence up', keys.filter((k) => k.fenced)], ['key to screen', keys.filter((k) => !k.fenced)]]) if (some.length) o[n] = median(some.map((k) => k.firstVisibleMs));
   return o;
