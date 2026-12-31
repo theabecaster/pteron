@@ -362,7 +362,9 @@ Back and Forward keep the phone's own history (docs/goto.md). Why, from probes:
 
 ## Methods used
 
-- Sessions: `session.bootstrap` (`event_scope: "all"`), `attach`, `view`, `list`, `create`,
+- Sessions: `session.bootstrap` (`event_scope: "all"`, `attach_session_ids`: the sessions the app knew;
+  the views come from `attached_sessions`; [architecture.md](architecture.md), What a launch and a
+  sync ask of the tunnel), `attach`, `view`, `list`, `create`,
   `destroy`, `set_label`, `new_window`, `close_window`, `set_window_label`, `focus_window`,
   `new_split`, `focus_block`, `zoom_block`, `resize_pane` (ratio 0.05–0.95), `own_block`
   (`mode: "take"`), `disown_block`, `transfer_window`, and for Arrange and the sidebar's reorder

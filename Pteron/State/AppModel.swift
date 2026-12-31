@@ -868,6 +868,7 @@ final class AppModel {
             guard let self, let sel = self.front.selection ?? self.prefs.lastSelection, sel.serverID == s?.id else { return nil }
             return sel.sessionID
         }
+        s.savedSessions = { [weak self, weak s] in s.flatMap { self?.lastTab.sessions(of: $0).map(\.id) } ?? [] }
         s.keymap.actionsRead = { [weak self] in self?.actionList.changed() }
         questions.attach(s)
         s.prompts.onPerform = { [weak self, weak s] request in

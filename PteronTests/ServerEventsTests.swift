@@ -48,6 +48,12 @@ final class ServerEventsTests: XCTestCase {
                 get { lock.withLock { failing } }
                 set { lock.withLock { failing = newValue } }
             }
+            private var named = false
+            /// Whether the bootstrap attaches the sessions it is given, as a real server does.
+            var attachesNamed: Bool {
+                get { lock.withLock { named } }
+                set { lock.withLock { named = newValue } }
+            }
             private var moreTabs: [String] = []
             /// Tabs of one pane beside session 1's first, by number; a close takes them away.
             var tabs: [String] {
@@ -104,7 +110,16 @@ final class ServerEventsTests: XCTestCase {
                     listed.closeTab(r.payload.str("window_id") ?? "")
                     return nil
                 case "session.bootstrap":
-                    return .result(ServerEventsTests.bootstrap(listed.value, instance: listed.instance, configHash: listed.configHash))
+                    var answer = ServerEventsTests.bootstrap(listed.value, instance: listed.instance, configHash: listed.configHash)
+                    if listed.attachesNamed {
+                        let known = listed.value
+                        let named = (r.payload["attach_session_ids"] as? [String] ?? []).filter { known.contains($0) }
+                        answer["attached_sessions"] = named.map { id -> JSONObject in
+                            ["session": ["session_id": id, "label": "label \(id)"] as JSONObject,
+                             "view": ServerEventsTests.view(id, extra: id == "session:1" ? listed.extra : [])]
+                        }
+                    }
+                    return .result(answer)
                 case "session.list":
                     return .result(["sessions": listed.value.map { ["session_id": $0, "label": "label \($0)"] }])
                 case "\(ServerEventsTests.terminal).program_status":
@@ -127,6 +142,8 @@ final class ServerEventsTests: XCTestCase {
         }
 
         func setSessions(_ ids: [String]) { listed.value = ids }
+        /// The bootstrap attaches the sessions it is given and answers with their views.
+        func attachNamed() { listed.attachesNamed = true }
         /// Makes these blocks' status reads fail.
         func failStatus(_ blocks: Set<String>) { listed.failStatus = blocks }
         /// Gives a block these status records; nil gives it the usual one again.

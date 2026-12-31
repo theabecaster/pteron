@@ -39,8 +39,8 @@ and `PteronShare/Views` to draw them), and
    one `RexControl`, a `KeymapStore` and its `ServerCapabilities` (what that server can do;
    [rex-protocol.md](rex-protocol.md), API revisions). None connects until a scene shows
    (Launch, below).
-3. On connect, `ServerConnection.bootstrap` calls `session.bootstrap`, attaches every session,
-   loads block metadata (program status, title, process), hosts and the keymap. The first sync
+3. On connect, `ServerConnection.bootstrap` calls `session.bootstrap`, which attaches the sessions it
+   names, attaches the rest, loads block metadata (program status, title, process), hosts and the keymap. The first sync
    with a server process also reads the creator list.
 4. Server events update `ServerConnection` (`ServerConnection+Events.swift`). For an event the
    server had to drop, only what it would have changed is read again. An event that comes while its
@@ -886,10 +886,25 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   connection when there is one and its own short one otherwise; the link to whoever waits, the palette and
   a pull to refresh start every computer.
 - **The session on screen is read first**, on every path (`ServerConnection.shownFirst`).
+- **A sync names the sessions the computer had when last seen** (`ServerConnection.sessionsToName`):
+  `session.bootstrap` attaches them and answers with their views, so the tabs show one round trip
+  earlier. On a reconnect they are the live ones; at a launch those `LastTabFile` kept with the tabs'
+  titles. Those on screen go first, in every window; a session the app hides is not named, nor
+  anything that is no session id, which would fail the whole call; 32 at most.
+  - Only what the answer lists counts as attached. Every other session of the computer is attached
+    at once with a call of its own: new ones, those past the bound, and all of them with a server that
+    answers with none.
+  - A server that refuses such a call may have carried out part of it, so the connection is dropped
+    and made again after the usual wait (`RexControl.reconnect(after:)`), and that computer's syncs
+    name nothing for as long as the app runs. A refusal with nothing named ends the sync and
+    keeps the connection.
+- **What is heard during a sync is newer than its answer** (`SyncNews`): a session that went stays
+  gone, one that was made stays, and of two views of a session the one with the higher revision
+  shows. When the order changed meanwhile the list is read once more.
 - **On a slow link a sync's other reads wait for the first screen of the pane on screen**
   (`FrontHold`). Slow is one word, `RexControl.linkIsSlow`: an expensive path, or a server that took
   100 ms or longer to answer the hello, until a call is answered faster; a sync asks it once, when
-  its answer is in. The sync then makes the calls the tabs need (`session.attach` for every session)
+  its answer is in. The sync then makes the calls the tabs need (`session.attach` for the sessions its answer lacks)
   and shows them (`synced`). The creators' list, the panes' metadata and ports, the hosts, the
   version, whoami and the keymap wait, so none of them stands in front of the pane's ticket and its
   snapshot.
@@ -914,7 +929,7 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   read, asked by the same client at the same revision. The client counts because the server keeps
   the actions the app declares with this call by client. A server without a file is always asked.
 - **On cellular a sync's reads go four at a time** (`CallGate`, `ServerConnection.syncCalls`,
-  `ReconnectPolicy.syncCalls`): one `session.attach` for each session, then `program_status`,
+  `ReconnectPolicy.syncCalls`): one `session.attach` for each session the sync's answer lacks, then `program_status`,
   `title` and `process` for each pane on screen, `program_status` for every other pane, their
   `title` and `process`, the creators' list, and each pane's `ports`. A pane's statuses are applied
   when they are in, its title and process when all three are. Whether a batch of reads is gated is asked once where
@@ -932,9 +947,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   drops, when the host dies and in the background; leaving cellular ends every turn; and a turn
   ends by itself after the cellular connect deadline (15 s), with the stream left to go on beside
   the next (`StreamSnapshotTurnTests`).
-- **What cellular pays for the gate:** a sync of S sessions and P panes takes about
-  (S + 3 P) / 4 round trips for its reads instead of two, and the tabs show when every session
-  is read (`synced`), so about S / 4 round trips later. Showing the tab on screen once its own
+- **What cellular pays for the gate:** a sync of P panes, and S sessions its answer lacks,
+  takes about (S + 3 P) / 4 round trips for its reads instead of two, and the tabs show when every
+  session is read (`synced`), so about S / 4 round trips later, and at once when S is 0. Showing the tab on screen once its own
   session is read is not built: it needs a second state beside `synced` checked by every reader,
   and a sync replaces the views whole, so a tab shown early could be taken away by the same sync.
 
