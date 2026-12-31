@@ -22,6 +22,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { startProxy, clock } from './proxy.mjs';
+import { first } from './server.mjs';
 const o = {}; for (let i = 2; i < process.argv.length; i += 2) o[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
 if (!o.sim || !o.app || !o.rex || !o.out) { console.error('usage: app.mjs --sim id --app Pteron.app --rex dir --out dir [--socket path] [--profiles 3g] [--runs 5] [--only a,b]'); process.exit(2); }
 const BUNDLE = 'dev.abrahamgonzalez.rexduo', PORT = 47831, ID = '00000000-0000-4000-8000-0000000000BE';
@@ -74,14 +75,14 @@ function launch(...args) { const t = clock(); sim('launch', o.sim, BUNDLE, '-lin
 const away = () => sim('launch', o.sim, 'com.apple.Preferences');
 async function open(p) { const t = clock(); sim('openurl', o.sim, link(p)); await mark('mount', t, p.block); await mark('current', t, p.block); return t; }
 /// A launch on the first tab, with everything read.
-async function settled() { const t = launch(); await mark('current', t); await mark('metadata', t); await sleep(1000); }
+async function settled() { const t = launch(); await mark('current', t, pane('shell').block); await mark('metadata', t); await sleep(1000); }
 
 const SCENARIOS = {
-  async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t); await mark('metadata', t); return t; },
+  async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t, pane('shell').block); await mark('metadata', t); return t; },
   async saved(kind) {
     fresh(true); await settled(); if (kind !== 'shell') await open(pane(kind)); await sleep(2000);
     away(); await sleep(4000); quietly('terminate', o.sim, BUNDLE); await sleep(1500);
-    const t = launch(); await mark('current', t); await mark('metadata', t); return t;
+    const t = launch(); await mark('current', t, pane(kind).block); await mark('metadata', t); return t;
   },
   async switch(kind) { fresh(true); await settled(); return open(pane(kind, kind === 'shell' ? 1 : 0)); },
   async back(kind) {
@@ -112,6 +113,7 @@ for (const [path, dir] of run % 2 ? APPS : [...APPS].reverse()) {
   app = path;
   const [scenario, arg = ''] = one.split(':'); out = `${dir}/${profile}__app-${scenario}${arg && `-${arg}`}__${run}.json`;
   if (fs.existsSync(out)) continue;
+  first(o.rex);
   const proxy = await startProxy({ to: socket, listen: PORT, profile, tls: 'charge', deflate: o.deflate !== 'no' });
   const r = { profile, scenario: `app-${scenario}`, pane: arg, run };
   try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; if (v.echo) r.echo = v.echo; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
