@@ -39,10 +39,10 @@ final class FirstMessageTests: XCTestCase {
         XCTAssertNotEqual(control.negotiatedRevision, 90)
         XCTAssertTrue(sockets.last.cancelled)
         XCTAssertEqual(sockets.count, 1)
-        // The next attempt waits its turn like after any other failure.
-        await clock.advance(by: 0.5)
+        // The next attempt waits as after any other failed one: 10 s before the second.
+        await clock.advance(by: 9)
         XCTAssertEqual(sockets.count, 1)
-        await clock.advance(by: 2)
+        await clock.advance(by: 1.5)
         XCTAssertEqual(sockets.count, 2)
         sockets.last.welcome()
         await pump()
