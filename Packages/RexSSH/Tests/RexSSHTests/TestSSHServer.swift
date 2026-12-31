@@ -13,6 +13,9 @@ final class TestSSHServer: @unchecked Sendable {
     enum Socket: Sendable {
         /// A server on 127.0.0.1, as Rex's socket would be.
         case port(Int)
+        /// A server on a Unix socket of this Mac. `hidesOffer`: the request for the upgrade gets
+        /// there without its offer to take compressed messages.
+        case unix(String, hidesOffer: Bool = false)
         /// Called with everything received so far, until it returns something, which is sent.
         /// Then comes `then`.
         case script(@Sendable (Data) -> Data?, then: Then = .nothing)
@@ -195,13 +198,24 @@ final class TestSSHServer: @unchecked Sendable {
             return go.futureResult.flatMap { child.setOption(.autoRead, value: false) }.flatMapThrowing {
                 try child.pipeline.syncOperations.addHandlers([SSHBytes(), Script(script, then: then)])
             }
-        case .port(let port):
-            return ClientBootstrap(group: child.eventLoop)
-                .channelOption(.autoRead, value: false)
-                .connect(host: "127.0.0.1", port: port)
+        case .port, .unix:
+            let bootstrap = ClientBootstrap(group: child.eventLoop).channelOption(.autoRead, value: false)
+            let connected: EventLoopFuture<any Channel>, hidesOffer: Bool
+            switch socket {
+            case .unix(let path, let hides): (connected, hidesOffer) = (bootstrap.connect(unixDomainSocketPath: path), hides)
+            case .port(let port): (connected, hidesOffer) = (bootstrap.connect(host: "127.0.0.1", port: port), false)
+            case .script: return child.eventLoop.makeFailedFuture(NoSuchSocket())
+            }
+            return connected
                 .flatMap { target in
                     child.setOption(.autoRead, value: false).flatMapThrowing {
                         let (a, b) = Glue.pair()
+                        if hidesOffer {
+                            // A header nobody knows, in the first bytes and as long as it was.
+                            a.changesFirst = { b in
+                                ByteBuffer(string: String(buffer: b).replacingOccurrences(of: "Sec-WebSocket-Extensions:", with: "X-Hidden-From-The-Server:"))
+                            }
+                        }
                         b.passed = { n in self.passed(n, child.parent!) }
                         try child.pipeline.syncOperations.addHandlers([SSHBytes(), a])
                         try target.pipeline.syncOperations.addHandler(b)
@@ -213,6 +227,7 @@ final class TestSSHServer: @unchecked Sendable {
 
     /// Bytes for the client went out on `connection`: new keys when it is time.
     private func passed(_ n: Int, _ connection: any Channel) {
+        lock.withLock { _sentToClient += n }
         guard rekeyEvery > 0 else { return }
         let due = lock.withLock {
             sent += n
@@ -225,6 +240,9 @@ final class TestSSHServer: @unchecked Sendable {
         lock.withLock { sent = 0; _rekeys += 1 }
     }
     private var sent = 0
+    private var _sentToClient = 0
+    /// The bytes that servers sent through the channels to the client.
+    var sentToClient: Int { lock.withLock { _sentToClient } }
 
     private struct Judge: NIOSSHServerUserAuthenticationDelegate {
         let server: TestSSHServer
@@ -360,6 +378,7 @@ final class Glue: ChannelDuplexHandler {
     private var context: ChannelHandlerContext?
     private var wantsRead = false
     var passed: ((Int) -> Void)?
+    var changesFirst: ((ByteBuffer) -> ByteBuffer)?
 
     static func pair() -> (Glue, Glue) {
         let a = Glue(), b = Glue()
@@ -386,7 +405,8 @@ final class Glue: ChannelDuplexHandler {
     func channelActive(context: ChannelHandlerContext) { context.read(); context.fireChannelActive() }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        let bytes = unwrapInboundIn(data)
+        var bytes = unwrapInboundIn(data)
+        if let change = changesFirst { (bytes, changesFirst) = (change(bytes), nil) }
         guard let other = partner?.context else { return }
         other.write(wrapOutboundOut(bytes), promise: nil)
         passed?(bytes.readableBytes)
