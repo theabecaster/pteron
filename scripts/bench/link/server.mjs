@@ -1,0 +1,83 @@
+// An isolated Rex server with invented content for the link benchmark.
+//   node server.mjs start <folder> [<content folder>]   starts it, fills it and prints its socket
+//   node server.mjs content <folder>                    makes the content only, for another Mac
+//   node server.mjs stop  <folder>   stops it and deletes the folder
+// It listens on a Unix socket in <folder> only, with its own state, an empty configuration and an
+// environment without REX_*: no Beacon, Rex app or default server knows of it, and every command
+// here names its address. Its programs are `cat` and `zsh -f`, which read none of the user's files.
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const REX = [process.env.REX_BIN, `${os.homedir()}/.local/bin/rex`,
+  `${os.homedir()}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`].find((p) => p && fs.existsSync(p));
+/// Three sessions, eight tabs, ten panes. The kinds: `shell` is empty, the others end in a shell too, but `alternate`.
+export const LAYOUT = [
+  ['zz-link-a', [['shell'], ['plain'], ['colour']]],
+  ['zz-link-b', [['alternate'], ['shell', 'shell'], ['shell']]],
+  ['zz-link-c', [['shell', 'plain'], ['shell']]],
+];
+const clean = (folder) => ({ HOME: `${folder}/home`, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', USER: os.userInfo().username, LOGNAME: os.userInfo().username, SHELL: '/bin/zsh', LANG: 'en_US.UTF-8', TMPDIR: `${folder}/tmp` });
+export const rex = (folder, ...args) => {
+  const socket = `${folder}/rex.sock`;
+  return execFileSync(REX, ['-S', `unix://${socket}`, '--autostart=false', ...args], { env: clean(folder), encoding: 'utf8' });
+};
+
+const KINDS = [['plain', 10000], ['colour', 10000], ['alternate', 3000]];
+export function content(folder) {
+  for (const [kind, rows] of KINDS) fs.writeFileSync(`${folder}/${kind}.txt`, execFileSync(process.execPath, [`${here}/content.mjs`, kind, String(rows)], { maxBuffer: 1 << 26 }));
+}
+
+export async function start(folder, made) {
+  folder = path.resolve(folder);
+  const socket = `${folder}/rex.sock`;
+  if (Buffer.byteLength(socket) > 100) throw new Error('the folder\'s path is too long for a socket');
+  fs.mkdirSync(folder); for (const d of ['home', 'tmp', 'state']) fs.mkdirSync(`${folder}/${d}`, { mode: 0o700 });
+  fs.writeFileSync(`${folder}/init.lua`, '');
+  const out = fs.openSync(`${folder}/server.log`, 'a');
+  const child = spawn(REX, ['server', 'run', '--listen', `unix://${socket}`, '--state-dir', `${folder}/state`, '--config', `${folder}/init.lua`, '--restore=false'],
+    { env: clean(folder), cwd: folder, detached: true, stdio: ['ignore', out, out] });
+  fs.writeFileSync(`${folder}/pid`, String(child.pid)); child.unref();
+  for (let i = 0; !fs.existsSync(socket); i++) { if (i > 100) throw new Error('the server did not start: ' + fs.readFileSync(`${folder}/server.log`)); await new Promise((r) => setTimeout(r, 100)); }
+  if (made) for (const [kind] of KINDS) fs.copyFileSync(`${made}/${kind}.txt`, `${folder}/${kind}.txt`); else content(folder);
+  const program = (kind) => ['--shell=none', '--', '/bin/sh', '-c', {
+    shell: `PS1='%% ' exec /bin/zsh -f`,
+    alternate: `cat ${folder}/alternate.txt; exec sleep 1000000`,
+  }[kind] ?? `cat ${folder}/${kind}.txt; PS1='%% ' exec /bin/zsh -f`];
+  for (const [label, tabs] of LAYOUT) {
+    let session = null;
+    for (const [i, panes] of tabs.entries()) {
+      const name = `${panes.join('-')}-${i}`;
+      if (!session) session = JSON.parse(rex(folder, 'new', label, '--window', name, '--cwd', folder, '--json', ...program(panes[0]))).session_id;
+      else rex(folder, 'window', 'new', '-s', session, name, '--cwd', folder, ...program(panes[0]));
+      for (const kind of panes.slice(1)) rex(folder, 'run', '-s', session, '--split=right', '--cwd', folder, ...program(kind));
+    }
+    // The first tab is the one the session shows.
+    rex(folder, 'window', 'focus', '-s', session, '1');
+  }
+  await new Promise((r) => setTimeout(r, 2000));
+  return socket;
+}
+
+export async function stop(folder) {
+  folder = path.resolve(folder);
+  const pid = Number(fs.readFileSync(`${folder}/pid`, 'utf8'));
+  const command = (() => { try { return execFileSync('/bin/ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }); } catch { return ''; } })();
+  // Only the server this folder started, by its own address.
+  if (command.includes(`unix://${folder}/rex.sock`)) {
+    process.kill(pid, 'SIGTERM');
+    for (let i = 0; i < 100; i++) { try { process.kill(pid, 0); } catch { break; } await new Promise((r) => setTimeout(r, 100)); }
+  }
+  fs.rmSync(folder, { recursive: true, force: true });
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const [what, folder, made] = process.argv.slice(2);
+  if (what === 'start' && folder) console.log(await start(folder, made));
+  else if (what === 'content' && folder) { fs.mkdirSync(folder, { recursive: true }); content(folder); }
+  else if (what === 'stop' && folder) await stop(folder);
+  else { console.error('usage: server.mjs start|stop|content <folder>'); process.exit(2); }
+}
