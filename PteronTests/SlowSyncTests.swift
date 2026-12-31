@@ -24,11 +24,16 @@ final class SlowSyncTests: XCTestCase {
 
         func pass(_ steps: Int = 1) async {
             for _ in 0..<steps {
-                let waiting = await eventually { self.waits }
-                XCTAssertTrue(waiting, "after \(taken) steps")
+                await reached()
                 taken += 1
                 end()
             }
+        }
+
+        /// The sync waits in its next step: what changes now is seen after that one.
+        func reached() async {
+            let waiting = await eventually { self.waits }
+            XCTAssertTrue(waiting, "after \(taken) steps")
         }
 
         func end() {
@@ -105,6 +110,7 @@ final class SlowSyncTests: XCTestCase {
         XCTAssertTrue(rig.server.synced, "the tabs show")
         XCTAssertEqual(rig.fake.count("session.attach"), 2)
         await l.steps.pass(20)
+        await l.steps.reached()
         XCTAssertEqual(others(rig), [])
 
         l.pane.stop()
@@ -267,6 +273,7 @@ final class SlowSyncTests: XCTestCase {
         await l.held()
         l.rig.server.resume()
         await l.steps.pass(2)
+        await l.steps.reached()
         l.rig.server.readNow()
         await l.steps.pass()
         await assertWhole(l.rig, "the first alone")
@@ -353,6 +360,7 @@ final class SlowSyncTests: XCTestCase {
         let shows = await eventually { rig.server.views["session:3"] != nil }
         XCTAssertTrue(shows)
         await l.steps.pass(2)
+        await l.steps.reached()
         XCTAssertEqual(others(rig), [])
         rig.server.readNow()
         await l.steps.pass()
