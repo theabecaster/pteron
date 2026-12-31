@@ -98,6 +98,9 @@ final class PaneFiles {
     /// sent to it. The catch-up fence alone doesn't count: a large upload makes a slow link's pong
     /// late, which raises it, and the upload would end for that. A new send waits for it (`whenCurrent`).
     var isBehind: () -> Bool = { false } { didSet { sender.isBehind = isBehind } }
+    /// True, and the person is told, while they see something else than the pane's live screen: nothing
+    /// is picked, pasted or dropped for it now (`TerminalHost.refusesUnseen`).
+    var refusesUnseen: () -> Bool = { false }
     /// The pane is parked: it has no fence to wait for, and nobody sees what a send would type.
     var isParked: () -> Bool = { false }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
@@ -322,7 +325,7 @@ final class PaneFiles {
         rows.append(Row(title: FilesCommand.insertPhoto.title, symbol: "photo") { [weak self] in self?.pickPhotos() })
         if AttachPicker.cameraAvailable {
             rows.append(Row(title: "Camera", symbol: "camera") { [weak self] in
-                guard let self, let view = self.view else { return }
+                guard let self, let view = self.view, !self.refusesUnseen() else { return }
                 self.picker.takePhoto(over: view)
             })
         }
@@ -340,13 +343,13 @@ final class PaneFiles {
 
     /// The Photos picker. Its pick is sent to the pane, prepared (`ImagePrep`).
     func pickPhotos() {
-        guard support.upload == true, let view else { return }
+        guard support.upload == true, let view, !refusesUnseen() else { return }
         picker.pickPhotos(over: view)
     }
 
     /// The Files picker. Its pick is sent to the pane as it is.
     func pickFiles() {
-        guard support.upload == true, let view else { return }
+        guard support.upload == true, let view, !refusesUnseen() else { return }
         picker.pickFiles(over: view, folders: takesFolders)
     }
 
@@ -387,6 +390,7 @@ final class PaneFiles {
 
     /// Sends the items of a paste or a drop as one batch, prepared as picked photos are.
     func send(providers: [NSItemProvider], unnamed: String, empty: String) {
+        guard !refusesUnseen() else { return }
         let prepare = picker.prepare
         let folders = takesFolders
         Task { @MainActor in
@@ -598,7 +602,7 @@ final class PaneFiles {
     /// then they are `waiting`'s, one send at a time; if they don't go, `again` is their Try Again.
     private func onceCurrent(_ items: [Outgoing], again: @escaping @MainActor ([Outgoing]) -> Void,
                              send: @escaping @MainActor ([Outgoing]) -> Void) {
-        guard !isParked() else { return sayNotSent(items, again: again) }
+        guard !isParked(), !refusesUnseen() else { return sayNotSent(items, again: again) }
         guard let whenCurrent else { return send(items) }
         guard waiting == nil else {
             Outgoing.release(items)

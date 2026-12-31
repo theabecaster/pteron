@@ -271,6 +271,48 @@ final class PaneFilesTests: XCTestCase {
         files.cancel()
     }
 
+    /// Under an early picture nothing is taken for the pane, however long the item takes to read, and
+    /// nothing of it goes later. What was picked before keeps its copy.
+    func testNothingPastedDroppedOrPickedUnderAPictureIsSent() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin", "download_begin", "list_dir"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        files.checkSupport()
+        var picture = true, asked = 0
+        files.refusesUnseen = {
+            asked += 1
+            return picture
+        }
+        let read = Mutex(0)
+        files.prepare = { f in
+            read.withLock { $0 += 1 }
+            return .ready(f)
+        }
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
+        func paste() {
+            files.send(providers: [NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)],
+                       unnamed: "Pasted Image", empty: "Nothing on the clipboard to send.")
+        }
+        paste()
+        let view = UIView()
+        defer { withExtendedLifetime(view) {} }
+        files.view = view
+        files.pickPhotos()
+        files.pickFiles()
+        XCTAssertEqual(asked, 3)
+        let picked = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        files.sendAsFiles([picked])
+        XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["zz.txt"]))
+        Notice.shared.runAction()
+        XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["zz.txt"]), "Try Again is no other way in")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: picked.url.path))
+        picture = false
+        paste()
+        let went = await eventually { rig.fake.count(Self.upload) == 1 }
+        XCTAssertTrue(went)
+        XCTAssertEqual(read.withLock { $0 }, 1, "only the live pane's was read")
+        files.cancel()
+    }
+
     /// A parked pane has no fence, so its turn would come at once: a new send, or a Try Again, is refused
     /// there and keeps its copy.
     func testANewSendIntoAParkedPaneIsRefused() async throws {
