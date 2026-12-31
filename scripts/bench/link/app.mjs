@@ -106,6 +106,8 @@ const SCENARIOS = {
     await sleep(200); return { t, echo: JSON.parse(fs.readFileSync(f, 'utf8')) };
   },
 };
+// One launch nobody counts: the first after the simulator's start is up to 0.5 s slower than the rest.
+{ first(o.rex); const proxy = await startProxy({ to: socket, listen: PORT, profile: 'none', tls: 'off' }); try { await SCENARIOS.first(); } catch (e) { console.log('warm-up:', String(e.message ?? e).slice(0, 200)); } quietly('terminate', o.sim, BUNDLE); await proxy.close(); }
 const list = (o.only ?? 'first,saved:shell,saved:plain,saved:colour,switch:shell,switch:plain,switch:colour,switch:alternate,back:plain,back:shell,return:30,return:180,keys').split(',');
 for (const profile of (o.profiles ?? '3g').split(',')) for (let run = 1; run <= Number(o.runs ?? 5); run++) for (const one of list)
 // Each round begins with the other app than the round before.
