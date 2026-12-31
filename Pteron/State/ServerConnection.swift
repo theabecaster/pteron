@@ -1404,7 +1404,8 @@ final class ServerConnection: Identifiable {
                 await loadPlatform()
                 await loadIdentity(r)
             }
-            await keymap.load()
+            let status = r.obj("server_status")
+            await keymap.load(ifNot: status?.str("instance_id"), hash: status?.obj("config")?.str("hash"))
             lastError = nil
             // `stale`: the app may have left, or a gap shown, while this was read.
             if stale == agentsStale, !syncAgain, control.state == .connected { wholeRead = connection }

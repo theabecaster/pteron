@@ -909,6 +909,10 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     connection cut off is read by the next one's sync. One connection waits once.
   - A fast link keeps the order it had: the creators' list first, hosts, version and whoami one
     after the other, and no wait.
+- **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when
+  the sync's answer names the process and the file (`server_status.config.hash`) of the last whole
+  read, asked by the same client at the same revision. The client counts because the server keeps
+  the actions the app declares with this call by client. A server without a file is always asked.
 - **On cellular a sync's reads go four at a time** (`CallGate`, `ServerConnection.syncCalls`,
   `ReconnectPolicy.syncCalls`): one `session.attach` for each session, then `program_status`,
   `title` and `process` for each pane on screen, `program_status` for every other pane, their

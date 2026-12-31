@@ -366,4 +366,49 @@ final class FrontHoldTests: XCTestCase {
         let gone = await panes.cleared()
         XCTAssertTrue(gone, "LEAKCHECK: \(panes.left) panes left")
     }
+
+    // MARK: The keymap
+
+    func testAKeymapThatIsUnchangedIsNotReadAgain() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        rig.setConfigHash("h")
+        await rig.connect()
+        await rig.server.bootstrap()
+        XCTAssertEqual(rig.fake.count("client.keymap"), 1, "the same process, file, client and revision")
+        rig.setConfigHash("h2")
+        await rig.server.bootstrap()
+        XCTAssertEqual(rig.fake.count("client.keymap"), 2, "another file")
+        // What that read brought names "h".
+        rig.setConfigHash("h")
+        await rig.server.bootstrap()
+        XCTAssertEqual(rig.fake.count("client.keymap"), 2)
+        rig.setInstance("instance-2")
+        await rig.server.bootstrap()
+        XCTAssertEqual(rig.fake.count("client.keymap"), 3, "another process")
+    }
+
+    func testAKeymapIsReadAgainForANewClientAfterAFailureAndWithoutAFile() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        rig.setConfigHash("h")
+        rig.fake.reply("client.keymap", .error(code: "internal", status: 500))
+        await rig.connect()
+        await rig.server.bootstrap()
+        XCTAssertEqual(rig.fake.count("client.keymap"), 2, "the first read failed")
+        rig.fake.reply("client.keymap", ["bindings": [JSONObject](), "config": ["hash": "h", "instance_id": "instance-1"] as JSONObject])
+        await rig.server.bootstrap()
+        await rig.server.bootstrap()
+        XCTAssertEqual(rig.fake.count("client.keymap"), 3)
+        // The server keeps the app's actions by client.
+        rig.fake.dropAll()
+        await rig.settle(keymapLoads: 4)
+        XCTAssertEqual(rig.fake.count("client.keymap"), 4)
+        for none in [nil, ""] as [String?] {
+            let before = rig.fake.count("client.keymap")
+            rig.setConfigHash(none)
+            await rig.server.bootstrap()
+            XCTAssertEqual(rig.fake.count("client.keymap"), before + 1, "no file to go by")
+        }
+    }
 }

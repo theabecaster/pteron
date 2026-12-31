@@ -647,6 +647,11 @@ binding, or goes to the pane (`KeymapStore.bindings(in:)`). From revision 69 the
 the app reads it off the action's name: a method of a creator in the creator list. Until that list is
 read, or for a name no creator has, the key is taken in every pane, as the server lists it.
 
+A sync reads it again only for another process, configuration hash (`server_status.config.hash`, empty
+without a file), client or revision than the last whole read's (`KeymapStore.load(ifNot:hash:)`). The
+client counts: the server keeps the actions this call declares by client, for `client.inspect` and
+`client.perform`.
+
 The request asks `server_actions: "configured"` (about 2 KB instead of about 20 KB for `all`),
 and the app keeps the reply's `actions` with `kind: "lua"` for the palette's rows
 (`KeymapStore.luaActions`). A server that ignores `server_actions` lists everything; only the
