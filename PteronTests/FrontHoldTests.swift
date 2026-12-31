@@ -1,3 +1,4 @@
+import GlanceModel
 import RexKit
 import XCTest
 @testable import Pteron
@@ -189,8 +190,11 @@ final class FrontHoldTests: XCTestCase {
     }
 
     func testTheBackgroundAndAPullToRefreshEndTheWait() async throws {
-        for (why, end) in [("background", { $0.enteredBackground() }), ("pull", { s in Task { await s.refresh() } })]
-            as [(String, @MainActor (ServerConnection) -> Void)] {
+        let ends: [(String, @MainActor (ServerConnection) -> Void)] = [
+            ("background", { $0.enteredBackground() }),
+            ("pull", { s in Task { await s.refresh() } }),
+        ]
+        for (why, end) in ends {
             let naps = Naps(), rig = try await held(naps)
             end(rig.server)
             let ended = await eventually { !rig.server.frontHold.isHolding && rig.fake.count("server.whoami") >= 1 }
