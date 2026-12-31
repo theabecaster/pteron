@@ -452,20 +452,139 @@ final class SSHWebSocketTests: XCTestCase {
         }
     }
 
-    /// As with URLSession, what waits is not read any more after a cancel, whole or broken.
-    func testNothingIsReadAfterACancel() async throws {
-        let one = Wire.frame(2, Wire.deflated(Data([1])), rsv1: true), broken = Wire.frame(2, Data([0xFF]), rsv1: true)
-        for waiting in [one, broken] {
-            rig.server.answer(with: after(one + waiting + Wire.pong(1), extra: Self.agreed))
-            let s = rig.socket()
-            // Its pong comes behind both.
-            try await within(5) { try await s.ping() }
-            s.abort()
-            for _ in 0..<2 {
-                let error = await failure(within: 5) { _ = try await s.receive() }
-                XCTAssertEqual((error as? URLError)?.code, .cancelled)
+    private enum Ending { case close(UInt16), closeAndMore, frame([UInt8]), eof, keyChanged, closeThenKeyChanged, none, answersClose }
+    private enum Why: String { case closed, lost, cancelled, broken, keyChanged, other }
+
+    private static func why(_ error: (any Error)?) -> Why {
+        switch error {
+        case let e as SSHFailure where e.reason == .protocolBroken: .broken
+        case let e as SSHFailure where e.reason == .hostKeyChanged: .keyChanged
+        case let e as URLError where e.code == .cancelled: .cancelled
+        case let e as URLError where e.code == .networkConnectionLost: .lost
+        case let e as NSError where e.domain == NSPOSIXErrorDomain && e.code == Int(ENOTCONN): .closed
+        default: .other
+        }
+    }
+
+    /// Every way a socket ends, with messages that nobody took yet and without: what a reader is
+    /// told that reads on, and one that calls `abort` or `close` first, and the close code. A file
+    /// that lacks a part must never look whole (1000), nor a request unanswered (4006) that was.
+    func testHowASocketEndsAndWithWhichCloseCode() async throws {
+        let one = Wire.frame(2, Wire.deflated(Data([1])), rsv1: true)
+        let broken = one + Wire.frame(2, Data([0xFF]), rsv1: true) + one
+        let cut = one + Wire.frame(2, Wire.deflated(Data([1])), fin: false, rsv1: true)
+        let hollow = one + Wire.frame(2, Data(), fin: false), hollowLater = cut + Wire.frame(0, Data(), fin: false)
+        typealias End = (why: Why, code: Int)
+        // What came, how it ended, how many messages are read, the end then, and the end for who leaves with them unread.
+        let rows: [(String, Data, Ending, Int, read: End?, left: End)] = [
+            ("nothing", Data(), .close(1000), 0, (.closed, 1000), (.closed, 1000)),
+            ("a message", one, .close(1000), 1, (.closed, 1000), (.cancelled, 0)),
+            ("a broken one", broken, .close(1000), 1, (.broken, 0), (.cancelled, 0)),
+            ("a cut one", cut, .close(1000), 1, (.broken, 0), (.broken, 0)),
+            ("an empty first fragment", hollow, .close(1000), 1, (.broken, 0), (.broken, 0)),
+            ("an empty later fragment", hollowLater, .close(1000), 1, (.broken, 0), (.broken, 0)),
+            ("a message", one, .closeAndMore, 1, (.closed, 1000), (.cancelled, 0)),
+            // A frame against the rules: masked, and a ping in fragments, which the library finds.
+            ("a message", one, .frame([0x82, 0x81, 0, 0, 0, 0, 1]), 1, (.broken, 0), (.broken, 0)),
+            ("a message", one, .frame([0x09, 1, 1]), 1, (.broken, 0), (.broken, 0)),
+            ("nothing", Data(), .close(4006), 0, (.closed, 4006), (.closed, 4006)),
+            ("a message", one, .close(4006), 1, (.closed, 4006), (.cancelled, 0)),
+            ("a broken one", broken, .close(4006), 1, (.broken, 0), (.cancelled, 0)),
+            ("a cut one", cut, .close(4006), 1, (.broken, 0), (.broken, 0)),
+            ("nothing", Data(), .eof, 0, (.lost, 0), (.lost, 0)),
+            ("a message", one, .eof, 1, (.lost, 0), (.cancelled, 0)),
+            ("a broken one", broken, .eof, 1, (.broken, 0), (.cancelled, 0)),
+            ("a cut one", cut, .eof, 1, (.lost, 0), (.cancelled, 0)),
+            ("nothing", Data(), .keyChanged, 0, (.keyChanged, 0), (.keyChanged, 0)),
+            ("a message", one, .keyChanged, 1, (.keyChanged, 0), (.keyChanged, 0)),
+            ("a broken one", broken, .keyChanged, 1, (.keyChanged, 0), (.keyChanged, 0)),
+            ("a cut one", cut, .keyChanged, 1, (.keyChanged, 0), (.keyChanged, 0)),
+            ("a message", one, .closeThenKeyChanged, 1, (.keyChanged, 1000), (.keyChanged, 0)),
+            ("a broken one", broken, .closeThenKeyChanged, 1, (.keyChanged, 0), (.keyChanged, 0)),
+            // Nothing but our own end.
+            ("nothing", Data(), .none, 0, nil, (.cancelled, 0)),
+            ("a message", one, .none, 0, nil, (.cancelled, 0)),
+            ("a broken one", broken, .none, 0, nil, (.cancelled, 0)),
+        ]
+        for (came, wire, ending, count, read, left) in rows {
+            for leave in [nil, { $0.abort() }, { $0.close() }] as [((SSHDataSocket) -> Void)?] {
+                guard let expected = leave == nil ? read : left else { continue }
+                let what = "\(came), \(ending), \(leave == nil ? "read" : "left")"
+                let (socket, s, rig, link) = try await arrived(wire, ending)
+                leave?(s)
+                if leave == nil {
+                    for _ in 0..<count {
+                        let got = try await within(5) { try await s.receive() }
+                        XCTAssertEqual(got, Data([1]), what)
+                    }
+                }
+                await until { socket.state == .completed }
+                for _ in 0..<2 {
+                    let error = await failure(within: 5) { _ = try await s.receive() }
+                    XCTAssertEqual(Self.why(error), expected.why, "\(what): \(String(describing: error))")
+                    XCTAssertEqual(s.closeCode, expected.code, what)
+                    XCTAssertEqual(socket.closeReason == nil, expected.code == 0, what)
+                }
+                link.close()
+                rig.server.stop()
             }
         }
+    }
+
+    /// Our own close, which the computer answers with the same code. What it threw away, and what
+    /// still came before the answer, was not read.
+    func testACloseThatThrewMessagesAwayHasNoCode() async throws {
+        let one = Wire.frame(2, Wire.deflated(Data([1])), rsv1: true)
+        for (came, late, why, code) in [(Data(), Data(), Why.closed, 1000), (one, Data(), .cancelled, 0), (Data(), one, .cancelled, 0)] {
+            let (socket, s, rig, link) = try await arrived(came, .answersClose, late: late)
+            s.close()
+            if !came.isEmpty {
+                let error = await failure(within: 5) { _ = try await s.receive() }
+                XCTAssertEqual(Self.why(error), .cancelled)
+            }
+            await until { socket.state == .completed }
+            let error = await failure(within: 5) { _ = try await s.receive() }
+            XCTAssertEqual(Self.why(error), why, "\(came.count), \(late.count)")
+            XCTAssertEqual(s.closeCode, code, "\(came.count), \(late.count)")
+            link.close()
+            rig.server.stop()
+        }
+    }
+
+    /// A socket nobody has read from, once `wire` is in its inbox and it ended as `ending` says.
+    private func arrived(_ wire: Data, _ ending: Ending, late: Data = Data()) async throws -> (SSHWebSocket, SSHDataSocket, Rig, SSHLink) {
+        @Sendable func close(_ code: UInt16) -> Data { Wire.frame(8, Data([UInt8(code >> 8), UInt8(code & 0xFF)]) + Data("bye".utf8)) }
+        var end = Data(), then = TestSSHServer.Then.nothing
+        switch ending {
+        case .close(let code): end = close(code)
+        case .closeThenKeyChanged: end = close(1000)
+        // Nothing counts that comes behind a close: a masked frame, and one too long.
+        case .closeAndMore: end = close(1000) + Data([0x82, 0x81, 0, 0, 0, 0, 1, 0x82, 127, 0, 0, 0, 1, 0, 0, 0, 0])
+        case .frame(let bytes): end = Data(bytes)
+        case .eof: then = .endsItsSide
+        case .answersClose:
+            then = .hears { got in Wire.sent(got).contains { $0.first == 0x88 } ? (late + close(1000), cuts: false) : nil }
+        case .keyChanged, .none: break
+        }
+        let rig = try await Rig()
+        rig.server.answer(with: after(wire + Wire.pong(1) + end, extra: Self.agreed, then: then))
+        let link = rig.link(), told = Told()
+        let socket = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.bytes.v1", ownsLink: false)
+        socket.sendPing { _ in told.add("pong") }
+        socket.resume()
+        await until { !told.all.isEmpty }
+        switch ending {
+        case .close, .closeAndMore, .frame, .eof, .closeThenKeyChanged: await until { socket.state == .completed }
+        case .keyChanged, .none, .answersClose: break
+        }
+        switch ending {
+        case .keyChanged, .closeThenKeyChanged:
+            rig.memory.trust(HostKey(blob: Data("another".utf8)), port: rig.port)
+            rig.server.rekey()
+            await until { (try? await link.loop.submit { link.failure != nil }.get()) == true && socket.state == .completed }
+        default: break
+        }
+        return (socket, SSHDataSocket(socket), rig, link)
     }
 
     /// A message nobody took yet turns out to be broken when the computer has closed the socket
@@ -697,10 +816,15 @@ final class SSHWebSocketTests: XCTestCase {
     func testAMessageOverTheLimitEndsTheSocket() async {
         let whole = Data([0x82, 127, 0, 0, 0, 1, 0, 0, 0, 0])   // 4 GiB, says its header
         let pieces = Data([0x02, 126, 0x03, 0xE8]) + Data(count: 1000) + Data([0x80, 126, 0x03, 0xE8]) + Data(count: 1000)
-        for frames in [whole, pieces] {
-            let error = await ends(after(frames), limit: 1500) as NSError?
-            XCTAssertEqual(error?.domain, NSPOSIXErrorDomain)
-            XCTAssertEqual(error?.code, Int(EMSGSIZE))
+        // One byte over it, and nothing says that the message is over.
+        let first = Wire.frame(2, Data(count: 1501), fin: false)
+        let later = Wire.frame(2, Data(count: 1000), fin: false) + Wire.frame(9, Data([1])) + Wire.frame(0, Data(count: 501), fin: false)
+        for (what, frames) in [("whole", whole), ("pieces", pieces), ("first", first), ("later", later)] {
+            for extra in ["", Self.agreed] {
+                let error = await ends(after(frames, extra: extra), limit: 1500) as NSError?
+                XCTAssertEqual(error?.domain, NSPOSIXErrorDomain, "\(what), \(extra)")
+                XCTAssertEqual(error?.code, Int(EMSGSIZE), "\(what), \(extra)")
+            }
         }
     }
 

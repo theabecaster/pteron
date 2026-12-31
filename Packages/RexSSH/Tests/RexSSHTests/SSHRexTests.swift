@@ -119,7 +119,7 @@ final class SSHRexTests: XCTestCase {
 
     /// Everything the stream has to say, until it is quiet for a second. Then its connection is
     /// dropped, and what came until that moment is all there is.
-    private func hear(_ s: SSHDataSocket) async -> Data {
+    private func hear(_ s: SSHDataSocket) async throws -> Data {
         let heard = Heard()
         let reader = Task { while let d = try? await s.receive() { heard.add(d) } }
         await until(30) {
@@ -128,7 +128,7 @@ final class SSHRexTests: XCTestCase {
             return before > 0 && heard.all.count == before
         }
         s.abort()
-        await reader.value
+        try await within(10) { await reader.value }
         return heard.all
     }
 
@@ -150,7 +150,7 @@ final class SSHRexTests: XCTestCase {
         let plainList = rig.server.sentToClient - before
         before = rig.server.sentToClient
         var (s, welcome) = try await start(control, pane)
-        let plain = await hear(s)
+        let plain = try await hear(s)
         let plainWire = rig.server.sentToClient - before
         let expected = content(plain, welcome)
         control.invalidate()
@@ -164,7 +164,7 @@ final class SSHRexTests: XCTestCase {
                        try JSONSerialization.data(withJSONObject: creators, options: .sortedKeys))
         before = rig.server.sentToClient
         (s, welcome) = try await start(control, pane)
-        let first = await hear(s)
+        let first = try await hear(s)
         let packedWire = rig.server.sentToClient - before
         XCTAssertGreaterThan(first.count, 100_000)
         XCTAssertNotEqual(content(first, welcome), first, "the nonce is where it is looked for")
@@ -179,7 +179,7 @@ final class SSHRexTests: XCTestCase {
                                                                        "args": ["data": "after the cut\n"] as JSONObject])
         let (again, resumed) = try await stream(control, DataFrame.resumeHello(token: welcome.token, received: UInt64(first.count)))
         XCTAssertEqual(resumed.nonce, welcome.nonce)
-        let rest = await hear(again)
+        let rest = try await hear(again)
         XCTAssertTrue(String(decoding: rest, as: UTF8.self).hasPrefix("after the cut\r\n"), String(decoding: rest.prefix(200), as: UTF8.self))
         control.invalidate()
     }

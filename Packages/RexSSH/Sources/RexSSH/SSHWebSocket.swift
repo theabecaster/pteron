@@ -42,6 +42,8 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         var response: HTTPURLResponse?
         var closeCode = CloseCode.invalid
         var closeReason: Data?
+        /// A message was broken, cut off or thrown away unread.
+        var lacksMessages = false
         var maximumMessageSize = 1 << 20
     }
 
@@ -54,8 +56,9 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         case idle, opening
         case open(any Channel)
         /// Our close frame is out.
-        case closing(any Channel)
-        case ended(any Error)
+        case closing
+        /// `why` says why.
+        case ended
     }
 
     private let link: SSHLink
@@ -106,9 +109,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
 
     var state: URLSessionTask.State { read(\.state) }
     var response: URLResponse? { read(\.response) }
-    /// The server's close code. `.invalid` until it closed the socket.
-    var closeCode: CloseCode { read(\.closeCode) }
-    var closeReason: Data? { read(\.closeReason) }
+    /// The server's close code. `.invalid` until it closed the socket, and whenever a message is
+    /// missing: a code that says all went well would make a file that lacks a part look whole.
+    var closeCode: CloseCode { lock.withLock { shared.lacksMessages ? .invalid : shared.closeCode } }
+    var closeReason: Data? { lock.withLock { shared.lacksMessages ? nil : shared.closeReason } }
     var maximumMessageSize: Int {
         get { read(\.maximumMessageSize) }
         set { set(\.maximumMessageSize, newValue) }
@@ -139,8 +143,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             switch self.phase {
             case .idle, .opening: self.unsent.append((opcode, bytes, completionHandler))
             case .open(let c): self.write(opcode, bytes, on: c, completionHandler)
-            case .closing: completionHandler(SSHFailure.closed)
-            case .ended(let e): completionHandler(e)
+            case .closing, .ended: completionHandler(self.why)
             }
         }
     }
@@ -152,7 +155,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             if let arrived = self.inbox.popFirst() {
                 self.inboxBytes -= arrived.size
                 let message: Message
-                do { message = try self.unpacked(arrived) } catch { return completionHandler(.failure(self.broke(error))) }
+                do { message = try self.unpacked(arrived) } catch {
+                    self.dropUnread()
+                    self.broke(error)
+                    return completionHandler(.failure(self.why))
+                }
                 self.countTaken()
                 completionHandler(.success(message))
                 if self.holdsReads, self.inboxBytes < Self.readAhead {
@@ -163,8 +170,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             }
             switch self.phase {
             case .idle, .opening, .open: self.receivers.append(completionHandler)
-            case .closing: completionHandler(.failure(SSHFailure.closed))
-            case .ended(let e): completionHandler(.failure(e))
+            case .closing, .ended: completionHandler(.failure(self.why))
             }
         }
     }
@@ -179,8 +185,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     func sendPing(behindMessages: Bool, pongReceiveHandler: @escaping @Sendable ((any Error)?) -> Void) {
         loop.execute {
             switch self.phase {
-            case .closing: return pongReceiveHandler(SSHFailure.closed)
-            case .ended(let e): return pongReceiveHandler(e)
+            case .closing, .ended: return pongReceiveHandler(self.why)
             case .idle, .opening, .open: break
             }
             self.lastPing += 1
@@ -194,8 +199,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         stopping()
         loop.execute {
             // Nobody reads on after this, as with URLSession.
-            self.inbox.removeAll()
-            self.inboxBytes = 0
+            self.dropUnread()
             self.end(URLError(.cancelled))
         }
     }
@@ -203,14 +207,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     func cancel(with closeCode: CloseCode, reason: Data?) {
         stopping()
         loop.execute {
-            // Nothing is open yet, so there is nothing to close: the same as `cancel()`.
-            guard case .open(let c) = self.phase else {
-                if case .closing = self.phase { return }
-                return self.end(URLError(.cancelled))
-            }
-            self.phase = .closing(c)
-            self.inbox.removeAll()
-            self.inboxBytes = 0
+            if case .closing = self.phase { return }
+            self.dropUnread()
+            // Nothing is open yet, or any more, so there is nothing to close: the same as `cancel()`.
+            guard case .open(let c) = self.phase, self.link.failure == nil else { return self.end(URLError(.cancelled)) }
+            self.phase = .closing
             self.failWaiting(URLError(.cancelled))
             var frame = ByteBuffer(integer: UInt16(clamping: closeCode.rawValue))
             // A control frame carries at most 125 bytes.
@@ -233,11 +234,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
 
     /// Sets a new channel up: the upgrade first, then this socket's messages.
     private func setUp(_ channel: any Channel) throws {
-        if case .ended(let e) = phase { throw e }
+        if case .ended = phase { throw why }
         self.channel = channel
         // Compressed, a message that can't be made smaller is a little larger than it was: by a few
         // bytes for each block, of which the smallest that zlib makes hold 128. The message itself
-        // is held to `maximumMessageSize` in `arrived` and `unpacked`.
+        // is held to `maximumMessageSize` in `unpacked`, and a plain one in `FrameRules`.
         let limit = maximumMessageSize + maximumMessageSize / 16 + 64
         // Read when there is room for it (`ChannelBytes`), so the channel's window does its work.
         try channel.syncOptions?.setOption(.autoRead, value: false)
@@ -353,8 +354,9 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         case .idle, .opening, .ended: return
         }
         switch frame.opcode {
-        case .text where !closing, .binary where !closing:
-            guard isCompressed || frame.data.readableBytes <= maximumMessageSize else { return end(SSHFailure.messageTooLong) }
+        case .text where closing, .binary where closing:
+            set(\.lacksMessages, true)
+        case .text, .binary:
             deliver(Arrived(isText: frame.opcode == .text, isCompressed: isCompressed, bytes: Data(frame.data.readableBytesView)))
         case .ping where !closing:
             pongDue = frame.data
@@ -375,10 +377,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             }
         case .connectionClose:
             closedByServer(frame.data, answering: !closing)
-        case .text, .binary, .ping, .pong:
+        case .ping, .pong:
             break
         default:
-            end(SSHFailure.protocolBroken("opcode"))
+            broke(SSHFailure.protocolBroken("opcode"))
         }
     }
 
@@ -399,7 +401,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             return
         }
         let message: Message
-        do { message = try unpacked(arrived) } catch { return _ = broke(error) }
+        do { message = try unpacked(arrived) } catch { return broke(error) }
         let receiver = receivers.removeFirst()
         countTaken()
         receiver(.success(message))
@@ -415,20 +417,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         return .string(text)
     }
 
-    /// A message is broken: those behind it are dropped, and the socket ended with this error, which
-    /// is returned. That goes for a socket that has ended meanwhile too. A close that came after the
-    /// message, with a code that says all went well, would make a file that lacks a part look whole.
-    private func broke(_ error: any Error) -> any Error {
-        let why = SSHFailure.from(error)
+    /// Nobody reads what waits any more.
+    private func dropUnread() {
+        if !inbox.isEmpty { set(\.lacksMessages, true) }
         inbox.removeAll()
         inboxBytes = 0
-        end(why)
-        phase = .ended(why)
-        lock.withLock {
-            shared.closeCode = .invalid
-            shared.closeReason = nil
-        }
-        return why
     }
 
     fileprivate var isOver: Bool { if case .ended = phase { true } else { false } }
@@ -457,18 +450,45 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             shared.closeReason = reason
         }
         if answering, let channel { write(.connectionClose, code == 1005 ? ByteBuffer() : ByteBuffer(integer: code), on: channel, nil) }
-        end(SSHFailure.closed)
+        if isMidMessage { broke(SSHFailure.protocolBroken("message cut off")) } else { end(SSHFailure.closed) }
+    }
+
+    // MARK: How it ended
+
+    /// What was said first when the socket ended.
+    private var said = SSHFailure.closed
+    /// What is wrong with a message, or with the frames that carry them.
+    private var broken: (any Error)?
+
+    /// Why the socket is over. Only this decides it, whatever came first and also when more is
+    /// learnt after the end. The first of these that there is:
+    /// 1. the failure of the whole link, a changed host key above all;
+    /// 2. a message that can't be read, or that a close cut off;
+    /// 3. our own cancel or close, if it threw away messages nobody had read;
+    /// 4. what ended the socket: the computer's close, the channel's end, or our own cancel.
+    ///
+    /// With 2 and 3 a message is missing, and then there is no close code (`lacksMessages`).
+    private var why: any Error {
+        link.failure ?? broken ?? (read(\.lacksMessages) ? URLError(.cancelled) : said)
+    }
+
+    /// A message can't be read, which also counts when the socket has ended meanwhile.
+    fileprivate func broke(_ error: any Error) {
+        broken = SSHFailure.from(error)
+        set(\.lacksMessages, true)
+        end(error)
     }
 
     /// The channel failed or is gone: by itself, or because the link is.
     fileprivate func channelEnded(_ error: any Error) { end(link.failure ?? error) }
 
-    /// The socket is over. The first reason counts. Everything that waits is told.
+    /// The socket is over. Everything that waits is told.
     fileprivate func end(_ error: any Error) {
         loop.assertInEventLoop()
         if case .ended = phase { return }
-        let why = SSHFailure.from(error)
-        phase = .ended(why)
+        said = SSHFailure.from(error)
+        phase = .ended
+        let why = why
         set(\.state, .completed)
         pongDue = nil
         // The channel's own close follows what was written on it, and the link's follows that.
@@ -576,17 +596,26 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         typealias InboundIn = WebSocketFrame
         typealias InboundOut = WebSocketFrame
         private let socket: SSHWebSocket
+        /// The bytes of the message that is arriving.
+        private var length = 0
         init(socket: SSHWebSocket) { self.socket = socket }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            // Nothing counts that comes behind a close.
+            if socket.isOver { return }
             let frame = unwrapInboundIn(data)
             let begins = frame.opcode == .text || frame.opcode == .binary
             guard frame.maskKey == nil, !frame.rsv1 || begins && socket.takesCompressed, !frame.rsv2, !frame.rsv3 else {
-                return socket.end(SSHFailure.protocolBroken("frame"))
+                return socket.broke(SSHFailure.protocolBroken("frame"))
             }
             // A control frame may come between two fragments and changes nothing here.
-            if begins { socket.isCompressed = frame.rsv1 }
-            if begins || frame.opcode == .continuation { socket.isMidMessage = !frame.fin }
+            if begins { (socket.isCompressed, length) = (frame.rsv1, 0) }
+            if begins || frame.opcode == .continuation {
+                socket.isMidMessage = !frame.fin
+                length += frame.data.readableBytes
+                // Now, for its last fragment may never come.
+                guard socket.isCompressed || length <= socket.maximumMessageSize else { return socket.broke(SSHFailure.messageTooLong) }
+            }
             context.fireChannelRead(data)
         }
     }
@@ -598,6 +627,9 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         init(socket: SSHWebSocket) { self.socket = socket }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) { socket.arrived(unwrapInboundIn(data)) }
-        func errorCaught(context: ChannelHandlerContext, error: any Error) { socket.channelEnded(error) }
+        func errorCaught(context: ChannelHandlerContext, error: any Error) {
+            let isFrames = error is NIOWebSocketError || error is NIOWebSocketFrameAggregator.Error
+            if isFrames, !socket.isOver { socket.broke(error) } else { socket.channelEnded(error) }
+        }
     }
 }

@@ -237,7 +237,17 @@ final class TestSSHServer: @unchecked Sendable {
             sent += n
             return sent >= rekeyEvery
         }
-        guard due, let ssh = try? connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self) else { return }
+        if due { renewKeys(connection) }
+    }
+
+    /// Asks for new keys on the newest connection, now.
+    func rekey() {
+        guard let connection = lock.withLock({ connections.last }) else { return }
+        connection.eventLoop.execute { self.renewKeys(connection) }
+    }
+
+    private func renewKeys(_ connection: any Channel) {
+        guard let ssh = try? connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self) else { return }
         // The library's test-only call stops the process in any state but this one.
         let state = Mirror(reflecting: ssh).children.first { $0.label == "stateMachine" }?.value as? SSHConnectionStateMachine
         guard state?.isActive == true, (try? ssh._rekey()) != nil else { return }

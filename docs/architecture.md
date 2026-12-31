@@ -1158,9 +1158,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   `Inflate` (the system's zlib) makes at most `maximumMessageSize` of a message and takes only a whole
   one: a message that is cut ends the socket, so the count for a RESUME, which is of inflated
   bytes, never holds a part of one. It runs on the link's event loop, off the main actor: 1 MB of
-  text or JSON takes under half a millisecond on a Mac, less than a tenth of the JSON's parsing there. A
-  message that can't be inflated outranks a close that came after it: no `closeCode` says then
-  that all went well.
+  text or JSON takes under half a millisecond on a Mac, less than a tenth of the JSON's parsing there.
+- **How a socket ended** is decided in one place (`SSHWebSocket.why`), whatever came first: the failure of
+  the whole link, a changed host key above all; then a message that can't be read or that a close cut
+  off; then our own cancel or close, if it threw away messages nobody had read; then what the computer said.
+  With a message broken, cut off or thrown away there is no `closeCode`, or a file that lacks a part would
+  look whole and a request that was answered would be sent again. Otherwise a code that came stays.
 - **Finding the socket.** `SSHMemory` keeps where it was. Without that, or when no channel to it
   opens, the link runs `RexFinder` once: a fixed script that asks `rex server status` with
   autostart off. It only looks. What it finds also says why there is no way to Rex: it isn't open
@@ -1223,11 +1226,11 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
   another pane. A socket nobody reads stops reading once 256 KiB of messages wait, as they came, and
   the computer waits. That is a threshold, looked at after each read: what one read brings, and one message
-  that is still arriving (up to `maximumMessageSize`), come on top. A compressed message is inflated when it
-  is taken, not before: a full inbox and window could grow a thousandfold.
+  that is still arriving (up to `maximumMessageSize`, compressed a sixteenth more), come on top. A
+  compressed message is inflated when it is taken, not before: a full inbox and window could grow a thousandfold.
 - **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
-  `maximumMessageSize` for a message (whole or in fragments; a compressed one is held to it inflated, and may
-  be a sixteenth larger as it comes), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
+  `maximumMessageSize` for a message (a plain one ends the socket at the fragment that
+  passes it; a compressed one is held to it inflated, and may be a sixteenth larger as it comes), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
   window doesn't count them (patches 0005 and 0007). "Nothing more comes" on a channel ends its
   socket, whether or not the computer closes the channel, and a channel the computer doesn't close
   in answer is given up after 10 s (patch 0006).
