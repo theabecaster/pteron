@@ -1226,7 +1226,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   that is still arriving (up to `maximumMessageSize`), come on top. A compressed message is inflated when it
   is taken, not before: a full inbox and window could grow a thousandfold.
 - **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
-  `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
+  `maximumMessageSize` for a message (whole or in fragments; a compressed one is held to it inflated, and may
+  be a sixteenth larger as it comes), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
   window doesn't count them (patches 0005 and 0007). "Nothing more comes" on a channel ends its
   socket, whether or not the computer closes the channel, and a channel the computer doesn't close
   in answer is given up after 10 s (patch 0006).

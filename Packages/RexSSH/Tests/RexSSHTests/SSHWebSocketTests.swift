@@ -428,6 +428,46 @@ final class SSHWebSocketTests: XCTestCase {
         func streamStatus(_ status: TerminalStream.Status) {}
     }
 
+    /// What can't be made smaller gets a little larger, so a message at the limit is over it as it
+    /// comes. The limit is for the message.
+    func testAMessageAtTheLimitMayBeLargerCompressed() async throws {
+        for limit in [1500, 1 << 20] {
+            let noise = Data((0..<limit + 1).map { _ in UInt8.random(in: 0...255) })
+            let packed = Wire.deflated(noise.dropLast()), half = packed.count / 2
+            XCTAssertGreaterThan(packed.count, limit)
+            rig.server.answer(with: after(Wire.frame(2, packed, rsv1: true) + Wire.frame(2, packed.prefix(half), fin: false, rsv1: true) + Wire.frame(0, packed.dropFirst(half)), extra: Self.agreed))
+            let s = rig.socket(limit: limit)
+            for _ in 0..<2 {
+                let got = try await within(5) { try await s.receive() }
+                XCTAssertTrue(got == noise.dropLast(), "\(limit)")
+            }
+            s.abort()
+            // One byte more is too much, compressed, plain, and plain in fragments.
+            for (extra, frames) in [(Self.agreed, Wire.frame(2, Wire.deflated(noise), rsv1: true)), (Self.agreed, Wire.frame(2, noise)), ("", Wire.frame(2, noise)),
+                                    ("", Wire.frame(2, noise.prefix(half), fin: false) + Wire.frame(0, noise.dropFirst(half)))] {
+                let error = await ends(after(frames, extra: extra), limit: limit) as NSError?
+                XCTAssertEqual(error?.domain, NSPOSIXErrorDomain, "\(limit)")
+                XCTAssertEqual(error?.code, Int(EMSGSIZE), "\(limit)")
+            }
+        }
+    }
+
+    /// As with URLSession, what waits is not read any more after a cancel, whole or broken.
+    func testNothingIsReadAfterACancel() async throws {
+        let one = Wire.frame(2, Wire.deflated(Data([1])), rsv1: true), broken = Wire.frame(2, Data([0xFF]), rsv1: true)
+        for waiting in [one, broken] {
+            rig.server.answer(with: after(one + waiting + Wire.pong(1), extra: Self.agreed))
+            let s = rig.socket()
+            // Its pong comes behind both.
+            try await within(5) { try await s.ping() }
+            s.abort()
+            for _ in 0..<2 {
+                let error = await failure(within: 5) { _ = try await s.receive() }
+                XCTAssertEqual((error as? URLError)?.code, .cancelled)
+            }
+        }
+    }
+
     /// A message nobody took yet turns out to be broken when the computer has closed the socket
     /// already, as after a file's last byte. The close must not make it look whole.
     func testABrokenMessageOutranksTheCloseThatCameAfterIt() async throws {

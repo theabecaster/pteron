@@ -192,7 +192,12 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
 
     func cancel() {
         stopping()
-        loop.execute { self.end(URLError(.cancelled)) }
+        loop.execute {
+            // Nobody reads on after this, as with URLSession.
+            self.inbox.removeAll()
+            self.inboxBytes = 0
+            self.end(URLError(.cancelled))
+        }
     }
 
     func cancel(with closeCode: CloseCode, reason: Data?) {
@@ -230,7 +235,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     private func setUp(_ channel: any Channel) throws {
         if case .ended(let e) = phase { throw e }
         self.channel = channel
-        let limit = maximumMessageSize
+        // Compressed, a message that can't be made smaller is a little larger than it was: by a few
+        // bytes for each block, of which the smallest that zlib makes hold 128. The message itself
+        // is held to `maximumMessageSize` in `arrived` and `unpacked`.
+        let limit = maximumMessageSize + maximumMessageSize / 16 + 64
         // Read when there is room for it (`ChannelBytes`), so the channel's window does its work.
         try channel.syncOptions?.setOption(.autoRead, value: false)
         // The computer's "nothing more comes" is told after what came before it (`ChannelBytes`).
@@ -346,6 +354,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         }
         switch frame.opcode {
         case .text where !closing, .binary where !closing:
+            guard isCompressed || frame.data.readableBytes <= maximumMessageSize else { return end(SSHFailure.messageTooLong) }
             deliver(Arrived(isText: frame.opcode == .text, isCompressed: isCompressed, bytes: Data(frame.data.readableBytesView)))
         case .ping where !closing:
             pongDue = frame.data

@@ -11,6 +11,7 @@ final class SSHRexTests: XCTestCase {
     private var program = "", folder = URL(fileURLWithPath: "/")
     private var rig: Rig!
     private struct NotStarted: Error {}
+    private static let lastLine = "the end of the text"
     private var socket: String { folder.path + "/rex.sock" }
     private var environment: [String: String] {
         ["HOME": folder.path + "/home", "TMPDIR": folder.path + "/tmp", "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh",
@@ -33,7 +34,7 @@ final class SSHRexTests: XCTestCase {
         }
         try Data().write(to: folder.appending(path: "init.lua"))
         let lines = (0..<6000).map { "\u{1b}[3\($0 % 8)m\($0)\u{1b}[0m a line of \u{1b}[1mcoloured\u{1b}[0m output, number \($0 * 7919 % 10_007)" }
-        try Data(lines.joined(separator: "\n").utf8).write(to: folder.appending(path: "text"))
+        try Data((lines + [Self.lastLine]).joined(separator: "\n").utf8).write(to: folder.appending(path: "text"))
         rex = try run(["server", "run", "--listen", "unix://" + socket, "--state-dir", folder.path + "/state",
                        "--config", folder.path + "/init.lua", "--restore=false"])
         await until { FileManager.default.fileExists(atPath: self.socket) }
@@ -77,7 +78,13 @@ final class SSHRexTests: XCTestCase {
         let list = try await control.callAny("session.list")
         let session = try XCTUnwrap(Self.first("session:", in: list))
         let view = try await control.call("session.attach", ["session_id": session])
-        return (control, Pane(session: session, block: try XCTUnwrap(Self.first("block:", in: view))))
+        let pane = Pane(session: session, block: try XCTUnwrap(Self.first("block:", in: view)))
+        // `cat` may still be writing: from here on the terminal has all of the text.
+        await until {
+            let screen = try? await control.call("com.superlogical.terminal.format", ["session_id": pane.session, "block_id": pane.block])
+            return screen?.str("content")?.contains(Self.lastLine) == true
+        }
+        return (control, pane)
     }
 
     /// The first ID of a kind anywhere in an answer.
@@ -110,19 +117,19 @@ final class SSHRexTests: XCTestCase {
         func add(_ d: Data) { lock.withLock { data += d } }
     }
 
-    /// Everything the stream has to say, until it is quiet for a second. It is still open then,
-    /// and what comes later is added.
-    private func hear(_ s: SSHDataSocket) async throws -> Heard {
+    /// Everything the stream has to say, until it is quiet for a second. Then its connection is
+    /// dropped, and what came until that moment is all there is.
+    private func hear(_ s: SSHDataSocket) async -> Data {
         let heard = Heard()
-        Task { while let d = try? await s.receive() { heard.add(d) } }
-        var last = -1
+        let reader = Task { while let d = try? await s.receive() { heard.add(d) } }
         await until(30) {
-            let now = heard.all.count
-            defer { last = now }
+            let before = heard.all.count
             try? await Task.sleep(for: .seconds(1))
-            return now > 0 && now == last
+            return before > 0 && heard.all.count == before
         }
-        return heard
+        s.abort()
+        await reader.value
+        return heard.all
     }
 
     /// The stream's bytes without its channel nonce, a number that Rex makes for each stream, with
@@ -143,10 +150,9 @@ final class SSHRexTests: XCTestCase {
         let plainList = rig.server.sentToClient - before
         before = rig.server.sentToClient
         var (s, welcome) = try await start(control, pane)
-        let plain = try await hear(s).all
+        let plain = await hear(s)
         let plainWire = rig.server.sentToClient - before
         let expected = content(plain, welcome)
-        s.close()
         control.invalidate()
 
         rig.server.answer(with: .unix(socket))
@@ -158,7 +164,7 @@ final class SSHRexTests: XCTestCase {
                        try JSONSerialization.data(withJSONObject: creators, options: .sortedKeys))
         before = rig.server.sentToClient
         (s, welcome) = try await start(control, pane)
-        let first = try await hear(s).all
+        let first = await hear(s)
         let packedWire = rig.server.sentToClient - before
         XCTAssertGreaterThan(first.count, 100_000)
         XCTAssertNotEqual(content(first, welcome), first, "the nonce is where it is looked for")
@@ -167,16 +173,14 @@ final class SSHRexTests: XCTestCase {
         XCTAssertLessThan(packedList * 2, plainList)
         print("snapshot of \(first.count) bytes: \(plainWire) on the wire plain, \(packedWire) compressed; creators' list: \(plainList), \(packedList)")
 
-        // Cut between two messages, and more is written while nobody listens.
-        s.abort()
+        // Cut between two messages by now, and more is written while nobody listens.
         try await Task.sleep(for: .milliseconds(300))
         _ = try await control.call("com.superlogical.terminal.write", ["session_id": pane.session, "block_id": pane.block,
                                                                        "args": ["data": "after the cut\n"] as JSONObject])
         let (again, resumed) = try await stream(control, DataFrame.resumeHello(token: welcome.token, received: UInt64(first.count)))
         XCTAssertEqual(resumed.nonce, welcome.nonce)
-        let rest = try await hear(again).all
+        let rest = await hear(again)
         XCTAssertTrue(String(decoding: rest, as: UTF8.self).hasPrefix("after the cut\r\n"), String(decoding: rest.prefix(200), as: UTF8.self))
-        again.close()
         control.invalidate()
     }
 }
