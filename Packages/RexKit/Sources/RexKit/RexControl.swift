@@ -210,6 +210,15 @@ public final class RexControl {
     /// The path the phone is on is cellular or a hotspot, as last told (`pathChanged`): the
     /// longer deadlines apply.
     public var onExpensivePath: Bool { pathExpensive }
+    /// Every round trip shows on this link: the path is cellular or a hotspot, or the server took
+    /// `slowAnswer` or longer to answer this socket's hello. The first call that is answered faster
+    /// clears the second, so one late packet at the start doesn't slow a fast link down. The one
+    /// place that says so; whoever orders its calls by it asks once where they start.
+    public var linkIsSlow: Bool { pathExpensive || answeredSlowly }
+    static let slowAnswer: TimeInterval = 0.1
+    private var answeredSlowly = false
+    /// When the socket had taken the hello: it does once it is open, so its setup doesn't count.
+    private var helloTaken: Date?
     /// One fresh snapshot at a time for this host while the path is expensive (`SnapshotTurns`).
     let snapshotTurns = SnapshotTurns()
     /// When anything last came in on the socket.
@@ -414,9 +423,13 @@ public final class RexControl {
         t.resume()
         receiveLoop(t, gen: gen)
         let helloText = JSONCodec.encode(Self.hello(client: client, reconnectToken: reconnectToken))
+        helloTaken = nil
+        answeredSlowly = false
         t.send(.string(helloText)) { err in
-            guard let err else { return }
-            Task { @MainActor in self.handleDrop(gen: gen, failure: self.failure(err, t)) }
+            Task { @MainActor in
+                if let err { return self.handleDrop(gen: gen, failure: self.failure(err, t)) }
+                if gen == self.generation { self.helloTaken = self.clock.now }
+            }
         }
         // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it. A
         // computer that sends no byte gets the plain deadline.
@@ -1046,7 +1059,10 @@ public final class RexControl {
         pathSatisfied = satisfied
         pathExpensive = expensive
         if satisfied { beganWithoutPath = nil }
-        if moved { notifyRoute() }
+        if moved {
+            answeredSlowly = false
+            notifyRoute()
+        }
         // Off cellular: panes start together again, and none is left waiting a turn.
         if !expensive { snapshotTurns.openUp() }
         guard wantConnected else { return }
@@ -1312,6 +1328,7 @@ public final class RexControl {
             awaitsVerdict = false
             lastGood = clock.now
             lastInbound = clock.now
+            answeredSlowly = helloTaken.map { clock.now.timeIntervalSince($0) >= Self.slowAnswer } ?? false
             governor.welcomed(governorID)
             startPings(gen: generation)
             state = .connected
@@ -1319,7 +1336,7 @@ public final class RexControl {
             welcomeWaiter = nil
         case "response":
             guard let id = m.str("id"), let c = pending.removeValue(forKey: id) else { return }
-            sentAt[id] = nil
+            if let sent = sentAt.removeValue(forKey: id), clock.now.timeIntervalSince(sent.at) < Self.slowAnswer { answeredSlowly = false }
             if let e = m.obj("error") {
                 c(.failure(RexError(code: e.str("code") ?? "internal", message: e.str("message") ?? "error", status: e.int("status") ?? 500)))
             } else {

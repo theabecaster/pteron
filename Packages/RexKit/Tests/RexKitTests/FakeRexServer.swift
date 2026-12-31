@@ -164,7 +164,7 @@ final class FakeRexServer: @unchecked Sendable {
 
     func reply(_ method: String, _ reply: Reply) { queue.sync { replies[method] = reply } }
     func reply(_ method: String, _ result: JSONObject) { reply(method, .result(result)) }
-    /// Answers to this method leave that many seconds late. 0 answers at once again.
+    /// Answers to this method, "hello" for the welcome, leave that many seconds late. 0 answers at once again.
     func delay(_ method: String, seconds: Double) { queue.sync { delays[method] = seconds } }
     /// What a method without an entry gets. A real server says `method_not_found`.
     func replyOtherwise(_ reply: Reply) { queue.sync { fallback = reply } }
@@ -259,7 +259,12 @@ final class FakeRexServer: @unchecked Sendable {
                 if let r = self.revision { w["api_revision"] = r }
                 if let r = self.serverRevision { w["api_server_revision"] = r }
                 if let f = self.features { w["features"] = f }
-                self.sendText(c, JSONCodec.encode(w))
+                let text = JSONCodec.encode(w)
+                if let late = self.delays["hello"], late > 0 {
+                    self.queue.asyncAfter(deadline: .now() + late) { self.sendText(c, text) }
+                } else {
+                    self.sendText(c, text)
+                }
             case "request":
                 let req = Request(method: m.str("method") ?? "", payload: m.obj("payload") ?? [:])
                 self.received.append(req)
