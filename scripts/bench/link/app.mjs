@@ -1,9 +1,12 @@
 // The link benchmark with the real app, in a simulator made for it, against server.mjs's server.
 //   node app.mjs --sim <id> --app <Pteron.app> --rex <folder of server.mjs> --out <folder>
-//                [--socket <path>] [--profiles 3g] [--runs 5] [--only first,saved:plain,…]
+//                [--against <Pteron.app>] [--socket <path>] [--profiles 3g] [--runs 5] [--only first,saved:plain,…]
 // The app is a BENCH build (scripts/bench/run.sh, Release and `BENCH`); its marks are
 // `-linkMarks` (LinkMarks.swift), the keys `-echoTest` (EchoProbe). `--socket`: the server's
 // socket when it is on another Mac and comes here through `ssh -L <path>:<socket there>`.
+//
+// With `--against`, the baseline's app and `--app` take turns run by run, so both see the same Mac at the same
+// time: the results are in <out>/base and <out>/new, for compare.mjs.
 //
 //   first          nothing saved, a new install: the tab of zz-link-a
 //   saved:<pane>   a cold launch with that tab saved from the launch before
@@ -25,7 +28,9 @@ const sim = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8'
 const quietly = (...a) => { try { return sim(...a); } catch { return ''; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const saved = Buffer.from(JSON.stringify([{ id: ID, name: 'bench', url: `http://127.0.0.1:${PORT}` }])).toString('hex');
-fs.mkdirSync(o.out, { recursive: true });
+const APPS = o.against ? [[o.against, `${o.out}/base`], [o.app, `${o.out}/new`]] : [[o.app, o.out]];
+let app = o.app;
+for (const [, dir] of APPS) fs.mkdirSync(dir, { recursive: true });
 
 /// The panes, by the content in their tab's name: asked once, past the slow link.
 async function panes() {
@@ -57,7 +62,7 @@ async function mark(name, from, detail = '', limit = 90) {
   throw new Error(`no ${name} ${detail} after ${limit} s`);
 }
 function fresh(withSaved) {
-  quietly('terminate', o.sim, BUNDLE); quietly('uninstall', o.sim, BUNDLE); sim('install', o.sim, o.app);
+  quietly('terminate', o.sim, BUNDLE); quietly('uninstall', o.sim, BUNDLE); sim('install', o.sim, app);
   if (withSaved) { sim('spawn', o.sim, 'defaults', 'write', BUNDLE, 'servers', '-data', saved); sim('spawn', o.sim, 'defaults', 'write', BUNDLE, 'onboardingDone', '-bool', 'YES'); }
 }
 function launch(...args) { const t = clock(); sim('launch', o.sim, BUNDLE, '-linkMarks', 'YES', ...args); folder = sim('get_app_container', o.sim, BUNDLE, 'data'); return t; }
@@ -90,15 +95,18 @@ const SCENARIOS = {
   },
 };
 const list = (o.only ?? 'first,saved:shell,saved:plain,saved:colour,switch:shell,switch:plain,switch:colour,switch:alternate,back:plain,back:shell,return:30,return:180,keys').split(',');
-for (const profile of (o.profiles ?? '3g').split(',')) for (let run = 1; run <= Number(o.runs ?? 5); run++) for (const one of list) {
-  const [scenario, arg = ''] = one.split(':'), out = `${o.out}/${profile}__app-${scenario}${arg && `-${arg}`}__${run}.json`;
+for (const profile of (o.profiles ?? '3g').split(',')) for (let run = 1; run <= Number(o.runs ?? 5); run++) for (const one of list)
+// Each round begins with the other app than the round before.
+for (const [path, dir] of run % 2 ? APPS : [...APPS].reverse()) {
+  app = path;
+  const [scenario, arg = ''] = one.split(':'), out = `${dir}/${profile}__app-${scenario}${arg && `-${arg}`}__${run}.json`;
   if (fs.existsSync(out)) continue;
   const proxy = await startProxy({ to: socket, listen: PORT, profile, tls: 'charge', deflate: o.deflate !== 'no' });
   const r = { profile, scenario: `app-${scenario}`, pane: arg, run };
   try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; if (v.echo) r.echo = v.echo; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
   quietly('terminate', o.sim, BUNDLE);
   fs.writeFileSync(out, JSON.stringify({ ...r, app: marks(), wire: proxy.wire(), events: proxy.events }));
-  console.log(profile, one, run, r.error ?? marks().filter((m) => m.t >= r.asked - 5000 && (m.t >= r.asked || m.m === 'process')).map((m) => `${m.m}${m.m === 'mount' || m.m === 'saved' ? ':' + m.d.split(' ')[0] : ''}=${Math.round(m.t - r.asked)}`).join(' '));
+  console.log(...(o.against ? [dir === `${o.out}/new` ? 'new ' : 'base'] : []), profile, one, run, r.error ?? marks().filter((m) => m.t >= r.asked - 5000 && (m.t >= r.asked || m.m === 'process')).map((m) => `${m.m}${m.m === 'mount' || m.m === 'saved' ? ':' + m.d.split(' ')[0] : ''}=${Math.round(m.t - r.asked)}`).join(' '));
   await proxy.close();
 }
 process.exit(0);

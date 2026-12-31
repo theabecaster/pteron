@@ -1,12 +1,15 @@
 // An isolated Rex server with invented content for the link benchmark.
 //   node server.mjs start <folder> [<content folder>]   starts it, fills it and prints its socket
 //   node server.mjs content <folder>                    makes the content only, for another Mac
+//   node server.mjs facts <folder> <out>                saves what this server says of itself: its API
+//                                                       page, and its welcome to revision 31 and to its own
 //   node server.mjs stop  <folder>   stops it and deletes the folder
 // It listens on a Unix socket in <folder> only, with its own state, an empty configuration and an
 // environment without REX_*: no Beacon, Rex app or default server knows of it, and every command
 // here names its address. Its programs are `cat` and `zsh -f`, which read none of the user's files.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -69,6 +72,29 @@ export async function start(folder, made) {
   return socket;
 }
 
+export async function facts(folder, out) {
+  const ask = (headers, path) => new Promise((done, no) => {
+    const q = http.request({ socketPath: own(folder), path, headers: { Host: 'localhost', ...headers } });
+    q.on('error', no); q.on('response', (r) => { let b = ''; r.setEncoding('utf8'); r.on('data', (x) => { b += x; }); r.on('end', () => done({ status: r.statusCode, body: b })); });
+    q.on('upgrade', (r, socket) => done({ r, socket })); q.end();
+  });
+  const page = await ask({}, '/llms.txt');
+  if (page.status !== 200) throw new Error(`llms.txt: ${page.status}`);
+  fs.writeFileSync(`${out}/llms.txt`, page.body);
+  // One text frame each way is all a hello needs: masked up, plain down (no extension is asked for).
+  const welcome = async (revision) => {
+    const { r, socket } = await ask({ Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'AAAAAAAAAAAAAAAAAAAAAA==', 'Sec-WebSocket-Protocol': 'rex.control.v1' }, '/api/control');
+    const body = Buffer.from(JSON.stringify({ type: 'hello', api_revision: revision, client: { kind: 'other', name: 'link-bench' } }));
+    socket.write(Buffer.concat([Buffer.from([0x81, 0x80 | body.length, 0, 0, 0, 0]), body]));
+    const b = await new Promise((done, no) => { let all = Buffer.alloc(0); setTimeout(() => no(new Error('no welcome')), 5000).unref(); socket.on('data', (x) => { all = Buffer.concat([all, x]); const n = all[1] === 126 ? all.readUInt16BE(2) + 4 : all[1] + 2; if (all.length >= n) done(all.subarray(all[1] === 126 ? 4 : 2, n)); }); });
+    socket.destroy();
+    const m = JSON.parse(b); if (m.client?.reconnect_token) m.client.reconnect_token = '(left out)';
+    return { headers: r.headers, welcome: m };
+  };
+  const old = await welcome(31), now = await welcome(old.welcome.api_server_revision ?? 31);
+  fs.writeFileSync(`${out}/welcome.json`, JSON.stringify({ hello31: old, helloNewest: now }, null, 1));
+}
+
 export async function stop(folder) {
   folder = path.resolve(folder); own(folder);
   const pid = Number(fs.readFileSync(`${folder}/pid`, 'utf8'));
@@ -85,6 +111,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const [what, folder, made] = process.argv.slice(2);
   if (what === 'start' && folder) console.log(await start(folder, made));
   else if (what === 'content' && folder) { fs.mkdirSync(folder, { recursive: true }); content(folder); }
+  else if (what === 'facts' && folder && made) await facts(folder, made);
   else if (what === 'stop' && folder) await stop(folder);
-  else { console.error('usage: server.mjs start|stop|content <folder>'); process.exit(2); }
+  else { console.error('usage: server.mjs start|stop|content|facts <folder>'); process.exit(2); }
 }

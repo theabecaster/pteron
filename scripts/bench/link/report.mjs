@@ -1,14 +1,25 @@
-// Prints the link benchmark's numbers: node report.mjs <results folder> [table|bytes|waterfall [<profile>__<scenario>-<pane>]]
-// Markdown. Every time is in milliseconds: median (lowest to highest) over the runs.
+// Prints the link benchmark's numbers: node report.mjs <results folder> [table|app|bytes|waterfall [<profile>__<scenario>-<pane>]]
+// Markdown. Every time is in milliseconds: median (lowest to highest) over the runs, then the groups
+// and their counts where a moment has more than one usual value.
+// `app` prints app.mjs's results: every mark from the scenario's start, or from the process's for a launch.
 import fs from 'node:fs';
+import { median, groupsText, appMoments } from './stats.mjs';
 const [dir, what = 'table', only] = process.argv.slice(2);
 const runs = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(`${dir}/${f}`)));
 const groups = new Map();
 for (const r of runs) { const k = `${r.profile}__${r.scenario}-${r.pane}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
-const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-const show = (a) => { a = a.filter((v) => Number.isFinite(v)); return a.length ? `${Math.round(median(a))} (${Math.round(Math.min(...a))} to ${Math.round(Math.max(...a))})` : ''; };
+const show = (a) => { a = a.filter((v) => Number.isFinite(v)); return a.length ? `${Math.round(median(a))} (${Math.round(Math.min(...a))} to ${Math.round(Math.max(...a))})${groupsText(a) && `: ${groupsText(a)}`}` : ''; };
 const zero = (r) => (['switch', 'parked'].includes(r.scenario) ? r.marks.asked : r.marks.start);
 const good = (rs) => rs.filter((r) => !r.error && r.marks);
+if (what === 'app') {
+  console.log('\n| Link, scenario | runs | moments, in ms |\n| --- | --- | --- |');
+  for (const [k, rs] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    const g = rs.filter((r) => !r.error), at = new Map();
+    for (const r of g) { const o = appMoments(r); for (const [m, v] of Object.entries(o)) { if (!at.has(m)) at.set(m, []); at.get(m).push(v); } }
+    const list = [...at].sort((a, b) => median(a[1]) - median(b[1])).map(([m, v]) => `${m} ${show(v)}${v.length < g.length ? ` in ${v.length} runs` : ''}`);
+    console.log(`| ${k.replace('__', ', ')} | ${g.length}${g.length < rs.length ? ` of ${rs.length}: ${rs.find((r) => r.error).error}` : ''} | ${list.join('<br>')} |`);
+  }
+}
 const sorted = [...groups].sort(([a], [b]) => a.localeCompare(b));
 
 if (what === 'table') {
