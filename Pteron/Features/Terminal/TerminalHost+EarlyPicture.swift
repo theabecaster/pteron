@@ -4,20 +4,25 @@ import UIKit
 /// The early picture: on a slow connection a pane shows its newest screen, as one still image, while
 /// the long history behind it still arrives (docs/terminal.md, Start).
 ///
-/// A snapshot's first part, through READY, holds the screen. When the rest hasn't arrived `delay`
-/// later, that part is drawn off the main thread (`SnapshotPicture`) and laid over the pane. It is only
-/// a picture: the terminal under it, its restore, its hold and its scrollback are as without one,
-/// and nothing typed while it shows is kept or sent (`TerminalStream.screenCovered`). It goes in the
-/// turn the stream's fence comes down: the live screen is drawn under it by then, since the engine's
-/// catch-up hold is over (it has a limit of 1 s) and the fence waits for a quiet stream.
+/// A snapshot's first part, through READY, holds the screen. From there on the pane looks every
+/// `delay` how much of the rest has come. Once it is little, the link is slow: the first part is drawn
+/// off the main thread (`SnapshotPicture`) and laid over the pane. It is only a picture: the terminal
+/// under it, its restore and its scrollback are as without one, and nothing typed while it shows is
+/// kept or sent (`TerminalStream.screenCovered`). It goes in the turn the stream's fence comes down:
+/// the live screen is drawn under it by then, since the engine's catch-up hold ends as the picture
+/// comes and the fence waits for a quiet stream.
 ///
 /// On a good link all of it is one timer, cancelled at the snapshot's end.
 @MainActor
 final class EarlyPicture {
-    /// How long after READY the snapshot's end may take before a picture is made.
-    static let delay: TimeInterval = 1
-    /// More than this since READY by then: the link is fast, and the rest will be here soon.
+    /// How long after READY the pane looks at what has come since, and how long after that look again.
+    static let delay: TimeInterval = 0.25
+    /// More than this since READY or the last look: the link is fast, and the rest will be here soon.
+    /// Counted as unpacked, so 1 MB/s. 3G brings half of that.
     static let fastBytes = 256 << 10
+    /// A look that comes this much too late says nothing about the link: the main thread was busy, and
+    /// what has come may still wait for it.
+    static let late: TimeInterval = 0.1
     /// The longest READY part that is copied and decoded for a picture (133 KB is the most seen).
     static let limit = 1 << 20
 
@@ -94,7 +99,17 @@ extension TerminalHost {
     /// The snapshot arriving now is past its READY record.
     func snapshotReady() {
         early.ready = (snapshot.count, stream.snapshotSerial)
-        let work = DispatchWorkItem { [weak self] in self?.makePicture() }
+        lookLater()
+    }
+
+    /// Makes the picture `early.delay` from now, or looks again after as long if the link is fast.
+    private func lookLater() {
+        let count = snapshot.count, due = CACurrentMediaTime() + early.delay
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let late = CACurrentMediaTime() - due > EarlyPicture.late
+            if late || self.snapshot.count - count > EarlyPicture.fastBytes { self.lookLater() } else { self.makePicture() }
+        }
         early.work = work
         DispatchQueue.main.asyncAfter(deadline: .now() + early.delay, execute: work)
     }
@@ -126,7 +141,7 @@ extension TerminalHost {
 
     private func makePicture() {
         early.work = nil
-        guard mayCover, let ready = early.ready, snapshot.count - ready.count <= EarlyPicture.fastBytes else { return }
+        guard mayCover, let ready = early.ready else { return }
         let metrics = term.atlas.metrics, width = bounds.width
         let request = SnapshotPicture.Request(bytes: snapshot.prefix(ready.count), colors: GhosttyTerminalView.colors(theme), face: face,
                                               fontSize: fontSize, scale: term.displayScale,
@@ -155,8 +170,10 @@ extension TerminalHost {
         letGoOfKeys()
         // The keys typed so far were typed at another screen, and none is typed at this one.
         stream.screenCovered()
-        // The frame an app that was away kept has no limit: the live screen is drawn from here on.
+        // The live screen is drawn from here on, unseen, so that it is there when the picture goes: no
+        // frame is kept, for the catch-up or for an app that was away.
         if away.caughtUp(inBackground: false) { endAway() }
+        term.setCatchingUp(true, hold: false)
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         if transientStatus == Self.reconnectingText { hideStatus() }

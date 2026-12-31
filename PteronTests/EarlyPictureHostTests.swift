@@ -145,13 +145,51 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual(p.maker.asked.count, 0)
     }
 
-    func testAFastLinkWithALongSnapshotMakesNone() async throws {
-        let p = try await pane()
+    func testAFastLinkWithALongSnapshotMakesNoneUntilItSlowsDown() async throws {
+        let p = try await pane(delay: 0.3)
         begin(p)
-        [UInt8](repeating: 0, count: 300 << 10).withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
-        await pause(0.2)
+        for _ in 0..<12 {
+            [UInt8](repeating: 0, count: 300 << 10).withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
+            await pause(0.08)
+            XCTAssertEqual(p.maker.asked.count, 0)
+        }
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        XCTAssertEqual(p.maker.asked.last?.request.bytes, p.snapshot, "still the bytes through READY")
+        XCTAssertNil(p.host.early.work, "one try")
+    }
+
+    /// The history of an agent's transcript at the pace of 3G, about 460 KB a second once unpacked, and
+    /// on a good link.
+    func testAtThePaceOf3GThePictureComesAndOnAGoodLinkNone() async throws {
+        for (every, makes) in [(0.14, true), (0.01, false)] {
+            let p = try await pane(delay: EarlyPicture.delay)
+            begin(p)
+            let end = CACurrentMediaTime() + 1
+            while CACurrentMediaTime() < end {
+                await pause(every)
+                [UInt8](repeating: 0, count: 64 << 10).withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
+            }
+            XCTAssertEqual(p.maker.asked.count, makes ? 1 : 0)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    /// Bytes that came while the main thread was busy have not been counted yet.
+    func testALookThatComesLateMakesNone() async throws {
+        let p = try await pane(delay: 0.3)
+        begin(p)
+        block(0.5)
+        await pause(0.05)
+        XCTAssertEqual(p.maker.asked.count, 0)
+        XCTAssertNotNil(p.host.early.work, "it looks again")
+        await finish(p)
+        await pause(0.4)
         XCTAssertEqual(p.maker.asked.count, 0)
     }
+
+    private func block(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 
     func testNoneForAReaderOrVoiceOverOrACoveredPane() async throws {
         let setups: [(String, @MainActor (TerminalHost) -> Void)] = [
@@ -626,6 +664,19 @@ final class EarlyPictureHostTests: XCTestCase {
     }
 
     // MARK: No old frame at the end
+
+    /// A picture can come and go inside the time limit of the engine's hold.
+    func testTheCatchUpHoldEndsUnderThePicture() async throws {
+        let p = try await pane(old: true), core = p.host.term.core
+        begin(p)
+        let asked = await eventually { p.maker.asked.count == 1 }
+        XCTAssertTrue(asked)
+        XCTAssertTrue(core.isCatchUpHeld)
+        p.maker.answer()
+        XCTAssertNotNil(p.host.early.view)
+        XCTAssertFalse(core.isCatchUpHeld, "the live screen is drawn under the picture before the picture goes")
+        XCTAssertTrue(p.stream.isFenced, "and input still waits")
+    }
 
     func testTheKeptFrameOfAnAppThatWasAwayEndsUnderThePicture() async throws {
         let p = try await pane(old: true)

@@ -95,6 +95,35 @@ final class SnapshotPictureTests: XCTestCase {
         XCTAssertEqual(p.rowHeight * 50, p.size.height, accuracy: 0.01)
     }
 
+    /// The wait for a picture is `EarlyPicture.delay` and this.
+    func testWhatOneCosts() throws {
+        try XCTSkipIf(GhosttyMetal.shared == nil)
+        let words = ["let", "terminal", "+ added", "- gone", "→ 界面", "│ box ─", "done.", "0x1f"]
+        for (cols, rows) in [(60, 50), (200, 55)] {
+            var lines: [String] = []
+            for row in 0..<(2000 + rows) {
+                var line = ""
+                for i in 0..<(cols / 10) {
+                    let color = 31 + (i + row) % 7, word = words[(i * 3 + row) % words.count]
+                    line += "\u{1b}[\(color)m\(word)\u{1b}[0m "
+                }
+                lines.append(line)
+            }
+            let cut = try cutAtReady(snapshot(lines.joined(separator: "\r\n"), cols: cols, rows: rows))
+            let m = GhosttyGlyphAtlas(pointSize: 12, scale: 3).metrics
+            let r = SnapshotPicture.Request(bytes: cut.ready, colors: colors, face: nil, fontSize: 12, scale: 3,
+                                            cell: .init(width: m.cellWidth, height: m.cellHeight), width: 402)
+            var ms: [Double] = []
+            for _ in 0..<9 {
+                let start = CACurrentMediaTime()
+                XCTAssertNotNil(SnapshotPicture.draw(r, SnapshotPicture.Job()))
+                ms.append((CACurrentMediaTime() - start) * 1e3)
+            }
+            print(String(format: "PERF picture %dx%d, %d KB to READY: first %.0f ms, median %.0f ms, slowest %.0f ms",
+                         cols, rows, cut.ready.count >> 10, ms[0], ms.sorted()[4], ms.max() ?? 0))
+        }
+    }
+
     func testNoPictureOfBytesThatDontDecodeOrOfAGridTooLarge() throws {
         let bytes = try snapshot("x", cols: 40, rows: 10)
         XCTAssertNil(SnapshotPicture.draw(request(Array(bytes.prefix(60)), width: 400), SnapshotPicture.Job()))

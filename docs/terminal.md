@@ -44,15 +44,18 @@ main-thread work per frame. A pane that has a screen never shows it.
 ### The early picture
 
 A snapshot begins with the screen, up to its READY record; the history behind it can take many
-seconds on a slow connection. When the end has not come 1 s after READY, the pane shows that screen
+seconds on a slow connection. From READY on the pane looks every 0.25 s how much has come since the
+last look. At 256 KB or less (counted as unpacked) the end is not near, and the pane shows that screen
 as one still image (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn:
 [ghostty-engine.md](ghostty-engine.md), Restoring the snapshot). On a good link this costs one
 timer.
 
-- **None is made** when more than 256 KB came in that second (the rest will be here soon), for a
-  READY part over 1 MB, off screen, under the agent board or the app's lock, with VoiceOver on (it can't
+- **None is made** while more than 256 KB comes between two looks (1 MB/s: the rest will be here soon;
+  3G brings half of that), on a look that is over 0.1 s late (the main thread was busy, and what came may
+  still wait for it), for a READY part over 1 MB, off screen, under the agent board or the app's lock, with VoiceOver on (it can't
   read a picture), or while the user reads an old screen: scrolled up, selecting, finding, a finger
-  down on it. The same is asked again before it shows. There is one try per snapshot.
+  down on it. The same is asked again before it shows. There is one try per snapshot, and the
+  panes of a split have theirs made one after the other.
 - **Under the tab's saved text** one is made too, and the text goes for it (docs/architecture.md, Last
   tab), unless a finger is on the text: then as it lifts. Nothing can be typed at either.
 - **Place.** An opaque view over the whole pane, above the loader and below the status chip. The
@@ -65,8 +68,8 @@ timer.
   touch also uncovers that screen, and so do find, Copy, Select All and the scroll keys, which then
   do their work there; on a pane that had no screen those do nothing.
 - **It goes** in the turn the fence comes down, before anything the fence kept is let go. The live
-  screen is drawn under it by then: the engine's hold ends after 1 s, and the frame kept for an app
-  that was away ends as the picture comes. It also goes with whatever makes it wrong or unseen: a
+  screen is drawn under it by then: the engine's hold, and the frame kept for an app that was away,
+  end as the picture comes. It also goes with whatever makes it wrong or unseen: a
   new snapshot, one that fails or is refused, a lost connection, parking, warming, stopping, the
   agent board, the background, another theme, font, text size or width.
 - **"Loading history…"** shows at the top 2.5 s after the picture, unless another chip is up.

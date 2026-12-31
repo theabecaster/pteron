@@ -279,7 +279,7 @@ A fresh stream (HELLO) starts with a snapshot; a resumed one (RESUME) does not.
    `ready`, `bytes`…, `end(complete:)`, all before the first Rex message.
 2. **`TerminalHost.streamGhosttySnapshot`** joins the bytes on the main thread (`SnapshotBuffer`,
    which refuses more than 16 MiB) and calls `restoreSnapshot` at `end(complete: true)`, which
-   decodes the whole snapshot at once. When the end takes more than 1 s after `ready`, the bytes
+   decodes the whole snapshot at once. When little comes after `ready`, the bytes
    through READY are drawn as a still image meanwhile (`SnapshotPicture`, below;
    [terminal.md](terminal.md), The early picture).
 3. **`GhosttyCore.restore`** runs on the feed queue, so it keeps its place among fed bytes:
