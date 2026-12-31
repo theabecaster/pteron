@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { median, groupsText, appMoments } from './stats.mjs';
 const [dir, what = 'table', only] = process.argv.slice(2);
-const runs = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(`${dir}/${f}`)));
+const runs = fs.readdirSync(dir).filter((f) => /^.+__.+__\d+\.json$/.test(f)).map((f) => JSON.parse(fs.readFileSync(`${dir}/${f}`)));
 const groups = new Map();
 for (const r of runs) { const k = `${r.profile}__${r.scenario}-${r.pane}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
 const show = (a) => { a = a.filter((v) => Number.isFinite(v)); return a.length ? `${Math.round(median(a))} (${Math.round(Math.min(...a))} to ${Math.round(Math.max(...a))})${groupsText(a) && `: ${groupsText(a)}`}` : ''; };

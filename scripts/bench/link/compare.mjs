@@ -9,7 +9,7 @@ const [a, b] = process.argv.slice(2);
 if (!a || !b) { console.error('usage: compare.mjs <baseline folder> <new folder>'); process.exit(2); }
 const load = (dir) => {
   const g = new Map();
-  for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) { const r = JSON.parse(fs.readFileSync(`${dir}/${f}`)), k = f.split('__').slice(0, 2).join(', '); if (!g.has(k)) g.set(k, []); g.get(k).push(r); }
+  for (const f of fs.readdirSync(dir).filter((f) => /^.+__.+__\d+\.json$/.test(f))) { const r = JSON.parse(fs.readFileSync(`${dir}/${f}`)), k = f.split('__').slice(0, 2).join(', '); if (!g.has(k)) g.set(k, []); g.get(k).push(r); }
   return g;
 };
 const moments = (r) => {
