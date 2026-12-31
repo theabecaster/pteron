@@ -43,7 +43,7 @@ final class FirstMessageTests: XCTestCase {
             XCTAssertEqual(sockets.last.sent.count, 1, "nothing but the hello: \(named)")
             XCTAssertTrue(sockets.last.cancelled, named)
             XCTAssertEqual(sockets.count, made, "the next attempt waits as after any other failed one: \(named)")
-            while sockets.count == made { await clock.advance(by: 1) }
+            for _ in 0..<900 where sockets.count == made { await clock.advance(by: 1) }
         }
         XCTAssertGreaterThan(clock.now.timeIntervalSinceReferenceDate, 9)
         sockets.last.welcome()
@@ -74,7 +74,7 @@ final class FirstMessageTests: XCTestCase {
         let made = sockets.count
         sockets.last.failReceive()
         await pump()
-        while sockets.count == made { await clock.advance(by: 1) }
+        for _ in 0..<900 where sockets.count == made { await clock.advance(by: 1) }
     }
 
     func testNothingCountsBeforeTheWelcome() async {
