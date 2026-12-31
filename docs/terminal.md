@@ -508,10 +508,7 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
 
 - Fit: after layout settles (120 ms), `session.own_block` (take), then `terminal.resize` to the
   largest grid that fits (`TerminalLayout.fitGrid`, at least 12×4), while the stream starts
-  beside it. A warm pane that is back after its claim lapsed takes at once and only its resize waits for
-  the layout (`FitClaim.request(takeNow:)`): its keys wait for the claim alone, and a keyboard that
-  comes up right after still makes one resize. Left again within the 120 ms, it was taken for nothing and
-  is given back at once. `session.disown_block` goes at once on a switch to mirror, 10 s after the app goes
+  beside it. `session.disown_block` goes at once on a switch to mirror, 10 s after the app goes
   to the background (Back from the background), and 10 s after the pane is left (Parking, claim
   grace); the Mac then gets its size back. If another client resizes the pane, the host stops and offers "Resized
   on another screen · tap to fit here", showing the server's grid as mirror does until then. A

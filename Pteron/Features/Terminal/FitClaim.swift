@@ -83,10 +83,6 @@ enum FitResize {
 /// server. A refit of a pane that stayed on screen (the keyboard, a fold) resizes under the
 /// claim it has.
 ///
-/// A request waits until the layout has settled. For a pane that was streamed unseen and is back on
-/// screen the `own` goes before that (`takeNow`), because it needs no size: only the resize waits,
-/// so a keyboard that moves right after still makes one resize.
-///
 /// A resize to the size the server last reported is left out (`FitResize`): the take alone is
 /// the claim. If the server then reports another size, the resize goes after all
 /// (`serverReported`), so the pane always ends at the size wanted.
@@ -104,8 +100,6 @@ final class FitClaim {
 
     private enum Goal: Equatable {
         case nothing
-        /// The pane, at a size that still settles: owned, and not resized yet.
-        case pane
         case size(Int, Int)
     }
 
@@ -181,21 +175,14 @@ final class FitClaim {
 
     /// Asks for the pane at this size, once the layout has settled. The newest request wins.
     /// `reassert`: take the pane again (`own`) and send the size even if it is the one in place,
-    /// because another client may have taken the pane since. `takeNow`: with nothing claimed, that
-    /// `own` goes out at once and only the size waits for the layout.
-    func request(cols: Int, rows: Int, reassert: Bool = false, takeNow: Bool = false) {
+    /// because another client may have taken the pane since.
+    func request(cols: Int, rows: Int, reassert: Bool = false) {
         generation += 1
         let mine = generation
         settling = (cols, rows)
         // Kept when a newer request supersedes this one while it settles (the keyboard moves
         // right after the pane came on screen): the take still goes first.
-        if takeNow, goal == .nothing {
-            goal = .pane
-            needsOwn = true
-            work()
-        } else if reassert {
-            reassertSettling = true
-        }
+        if reassert { reassertSettling = true }
         Task { [weak self, settle] in
             await settle()
             guard let self, self.generation == mine else { return }
@@ -300,7 +287,7 @@ final class FitClaim {
         }
         while true {
             switch goal {
-            case .pane, .size:
+            case .size(let cols, let rows):
                 if !owned || needsOwn {
                     // Owned from here on, whatever the answer: a request the connection lost may
                     // still have made this client the owner, and then a release gives it back.
@@ -312,8 +299,6 @@ final class FitClaim {
                     guard proceeds(after: answer, own: true) else { return }
                     continue  // the goal may have changed during the call
                 }
-                // The request goes on with its size once that has settled.
-                guard case .size(let cols, let rows) = goal else { return }
                 if let a = applied, a == (cols, rows) {
                     // Already this size: nothing to send, but a request still gets its answer.
                     if unanswered {
