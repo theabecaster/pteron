@@ -9,7 +9,7 @@
 // time: the results are in <out>/base and <out>/new, for compare.mjs.
 //
 //   first          nothing saved, a new install: the tab of zz-link-a
-//   saved:<pane>   a cold launch with that tab saved from the launch before
+//   saved:<pane>   a cold launch with that tab saved from the launch before (`shell` is the first tab)
 //   switch:<pane>  a pane never opened, from another one, by its `rexduo:` link
 //   back:<pane>    back to it after four other panes, which park it (`mount` says how it came)
 //   return:<s>     back from the background after that many seconds
@@ -79,7 +79,7 @@ async function settled() { const t = launch(); await mark('current', t); await m
 const SCENARIOS = {
   async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t); await mark('metadata', t); return t; },
   async saved(kind) {
-    fresh(true); await settled(); await open(pane(kind)); await sleep(2000);
+    fresh(true); await settled(); if (kind !== 'shell') await open(pane(kind)); await sleep(2000);
     away(); await sleep(4000); quietly('terminate', o.sim, BUNDLE); await sleep(1500);
     const t = launch(); await mark('current', t); await mark('metadata', t); return t;
   },
