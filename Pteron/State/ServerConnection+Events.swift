@@ -24,6 +24,7 @@ extension ServerConnection {
             if let s = p.obj("session"), let id = s.str("session_id"), !hiddenSessions().contains(id) {
                 if !sessions.contains(where: { $0.id == id }) { sessions.append(SessionEntry(id: id, label: s.str("label") ?? "")) }
                 touchedSessions.insert(id)
+                syncNews.came(id)
                 Task { await attach(id) }
             }
         case "session_destroyed":
@@ -35,6 +36,7 @@ extension ServerConnection {
                     forgetPorts(b.id)
                 }
             }
+            syncNews.went(id)
             sessions.removeAll { $0.id == id }
             views[id] = nil
         case "session_moved":
@@ -95,6 +97,7 @@ extension ServerConnection {
             if rev > (views[sid]?.revision ?? -1) { touchedSessions.insert(sid); refreshView(sid) }
         case "session_label_changed":
             if let l = p.str("label") {
+                touchedSessions.insert(sid)
                 views[sid]?.label = l
                 if let i = sessions.firstIndex(where: { $0.id == sid }) { sessions[i].label = l }
             }
@@ -390,9 +393,13 @@ extension ServerConnection {
         next.append(contentsOf: fresh)
         next.sort { (order.firstIndex(of: $0.id) ?? 0) < (order.firstIndex(of: $1.id) ?? 0) }
         if next != sessions { sessions = next }
-        for id in gone where views[id] != nil { views[id] = nil }
+        for id in gone {
+            syncNews.went(id)
+            if views[id] != nil { views[id] = nil }
+        }
         for s in fresh {
             touchedSessions.insert(s.id)
+            syncNews.came(s.id)
             await attach(s.id)
         }
     }

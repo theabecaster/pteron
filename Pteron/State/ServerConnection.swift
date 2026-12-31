@@ -416,6 +416,8 @@ final class ServerConnection: Identifiable {
     /// Counts creator reads, so only the newest one's answer is used.
     @ObservationIgnored private var creatorsRead = 0
     /// A read for `creatorsChanged` is about to start.
+    /// What was heard of single sessions since the last sync began.
+    @ObservationIgnored var syncNews = SyncNews()
     @ObservationIgnored private var creatorsDue = false
     /// Blocks whose dropped event waits for one metadata read (`recover(dropped:)`), with their session.
     @ObservationIgnored var droppedBlocks: [String: String] = [:]
@@ -1318,10 +1320,12 @@ final class ServerConnection: Identifiable {
             // Asked once: on a slow link nothing the pane on screen doesn't need stands in front of
             // its ticket and its first screen, and what does goes in the order it is missed.
             let slow = control.linkIsSlow && !isSample
+        syncNews = SyncNews()
             portsHeld = slow
             // Once per server process and revision, not on every sync: the list is about 70 KB.
             // Not awaited: what the sync shows doesn't wait for a list only entry points read.
             let readsCreators = capabilities.needsCreatorRead
+        let listGeneration = sessionListGeneration
             if readsCreators, !slow { loadCreators() }
             #if DEBUG
             // One line per sync, to count syncs and creator reads on a device or simulator.
@@ -1355,12 +1359,16 @@ final class ServerConnection: Identifiable {
             guard connection == connectionSerial, control.state == .connected else { return }
             // Replace, don't merge. Sessions changed by events during the sync get one more read.
             // What reads the same is not set again: every reader of it would draw again.
-            let entries = list.map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
+            // What was heard meanwhile is newer than what the sync read.
+            let hiddenNow = hiddenSessions()
+            if list.contains(where: { fresh[$0.id] == nil && !syncNews.gone.contains($0.id) }) { readFailed = true }
+            fresh = syncNews.views(fresh).filter { !hiddenNow.contains($0.key) }
+            let entries = syncNews.sessions(list, now: sessions).filter { !hiddenNow.contains($0.id) }
+                .map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
             if entries != sessions { sessions = entries } else { sessionsConfirmed() }
             let next = held(fresh, server: Set(fresh.keys))
             if next != views { views = next } else { viewsConfirmed() }
             layoutChanges = layoutChanges.filter { $0.value > change }
-            if fresh.count < list.count { readFailed = true }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
             forgetGonePanes()
@@ -1378,7 +1386,9 @@ final class ServerConnection: Identifiable {
                 firstSynced?()
                 recovering = false
             }
-            for sid in touchedSessions { refreshView(sid) }
+            for sid in touchedSessions.subtracting(syncNews.gone) { refreshView(sid) }
+            // The order changed after the sync's list was made.
+            if listGeneration != sessionListGeneration { reloadSessionList() }
             if slow, heldSerial != connection {
                 heldSerial = connection
                 if !readsAtOnce { await frontHold.wait(mounts: tabMounts) }
@@ -1541,6 +1551,7 @@ final class ServerConnection: Identifiable {
             refreshScheduled.remove(sessionID)
             let change = layoutChanges[sessionID]
             if let r = try? await control.call("session.view", ["session_id": sessionID]) {
+        syncNews.read(view)
                 let v = r.obj("view") ?? r
                 apply(view: SessionView(v))
                 // Unless it changed again while this was read.
@@ -1927,6 +1938,7 @@ final class ServerConnection: Identifiable {
         closeUndo.retire()
         if let undoNotice { Notice.shared.withdraw(undoNotice) }
         undoNotice = nil
+        syncNews.went(sid)
     }
 
     /// Whether this server can undo a close (`client.undo_close`, revision 20) now.
