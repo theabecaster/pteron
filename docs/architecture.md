@@ -1152,6 +1152,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **A socket is a channel** of the kind OpenSSH calls `direct-streamlocal` to Rex's socket, on
   which `SSHWebSocket` asks for `ws://localhost/api/…` as a program on the computer would. It
   behaves as a `URLSessionWebSocketTask`, so nothing above it knows the difference.
+- **Compression.** The upgrade offers permessage-deflate with each message on its own. A server that
+  doesn't answer the offer sends plain messages, and any answer but that compression ends the socket.
+  Ours are never compressed: the hello holds the reconnect token, and a key is too small to gain.
+  `Inflate` (the system's zlib) makes at most `maximumMessageSize` of a message and takes only a whole
+  one: a message that is cut ends the socket, so the count for a RESUME, which is of inflated
+  bytes, never holds a part of one. It runs on the link's event loop, off the main actor.
 - **Finding the socket.** `SSHMemory` keeps where it was. Without that, or when no channel to it
   opens, the link runs `RexFinder` once: a fixed script that asks `rex server status` with
   autostart off. It only looks. What it finds also says why there is no way to Rex: it isn't open
@@ -1209,10 +1215,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   (`HeardLimit`). A computer that is off sends none, so there it stays 8 s.
 - **A pong and the messages before it.** A pong passes messages that lie unread in the socket's inbox, so a
   ping measures the connection and not its reader. `StreamSocket.pingBehindMessages()` is for a reader that
-  must have used them: its pong waits until they were taken and the next one was asked for.
+  must have used them: its pong waits until they were taken and the next one was asked for. A message
+  counts from its first fragment on, since a pong may come between two.
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
-  another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
-  computer waits.
+  another pane. A socket nobody reads holds 256 KiB of messages as they came and then stops reading,
+  and the computer waits. A compressed message is inflated when it is taken, not before: a full
+  inbox and window could grow a thousandfold.
 - **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
   `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
   window doesn't count them (patches 0005 and 0007). "Nothing more comes" on a channel ends its

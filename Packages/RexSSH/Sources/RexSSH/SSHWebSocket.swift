@@ -9,7 +9,8 @@ import RexKit
 /// socket, which is how a program on the computer itself reaches Rex. It behaves to its user as a
 /// `URLSessionWebSocketTask` does, which is what `ControlSocket` asks for: nothing before
 /// `resume()`, messages sent before it is open wait for that, one `receive` gets one message, and
-/// `cancel` ends the wait of everything that waits. No compression: none is offered.
+/// `cancel` ends the wait of everything that waits. The computer may compress its messages
+/// (permessage-deflate, RFC 7692); ours always go as they are.
 final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     // `@unchecked`: what other threads read is in `shared`, under `lock`. Every other `var` is
     // read and written on `loop` only. Handlers are called on `loop`.
@@ -17,13 +18,23 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     typealias Message = URLSessionWebSocketTask.Message
     typealias CloseCode = URLSessionWebSocketTask.CloseCode
 
-    /// Messages that wait for a `receive`, in bytes: with this much the socket reads no more, the
-    /// channel's window fills, and the computer waits.
+    /// Messages that wait for a `receive`, in bytes as they came: with this much the socket reads
+    /// no more, the channel's window fills, and the computer waits.
     static let readAhead = 256 * 1024
     /// How long a close waits for the other side's before the channel is dropped.
     private static let closeLimit = TimeAmount.milliseconds(1500)
 
     private typealias SendDone = @Sendable ((any Error)?) -> Void
+
+    /// A message as it came. A compressed one is made whole when it is taken and not before: a
+    /// full inbox and window of them could grow a thousandfold.
+    private struct Arrived {
+        var isText: Bool
+        var isCompressed: Bool
+        var bytes: Data
+        /// An empty message counts too, or a flood of them would never fill the inbox.
+        var size: Int { bytes.count + 64 }
+    }
 
     private struct Shared {
         var state = URLSessionTask.State.suspended
@@ -63,8 +74,14 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     /// after a close, so the socket's end tells their senders and doesn't wait for the channel.
     private var onTheirWay: [UInt64: SendDone] = [:]
     private var lastSend: UInt64 = 0
-    private var inbox = CircularBuffer<Message>()
+    private var inbox = CircularBuffer<Arrived>()
     private var inboxBytes = 0
+    /// The computer may compress: its answer to the upgrade took our offer.
+    fileprivate var takesCompressed = false
+    /// Whether the message that is arriving, or arrived last, is compressed. Its first frame says so.
+    fileprivate var isCompressed = false
+    /// Some fragments of a message are here and its last one isn't.
+    fileprivate var isMidMessage = false
     private var receivers = CircularBuffer<@Sendable (Result<Message, any Error>) -> Void>()
     private var pings = CircularBuffer<(number: UInt64, behindMessages: Bool, done: @Sendable ((any Error)?) -> Void)>()
     /// Pongs that are here before their turn: each waits until `unread` messages were taken and
@@ -131,9 +148,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         loop.execute {
             self.passHeldPongs()
             // What arrived before the end is still read, as from URLSession.
-            if let message = self.inbox.popFirst() {
-                for i in self.heldPongs.indices { self.heldPongs[i].unread -= 1 }
-                self.inboxBytes -= Self.size(message)
+            if let arrived = self.inbox.popFirst() {
+                self.inboxBytes -= arrived.size
+                guard let message = self.unpacked(arrived) else { return completionHandler(.failure(self.brokenInbox())) }
+                self.countTaken()
                 completionHandler(.success(message))
                 if self.holdsReads, self.inboxBytes < Self.readAhead {
                     self.holdsReads = false
@@ -155,7 +173,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
 
     /// `behindMessages`: the pong is told only when every message that came before it was taken
     /// and the next one was asked for, so whoever reads has used them. Otherwise at once, past
-    /// what waits in the inbox.
+    /// what waits in the inbox. A message counts as before the pong from its first fragment on.
     func sendPing(behindMessages: Bool, pongReceiveHandler: @escaping @Sendable ((any Error)?) -> Void) {
         loop.execute {
             switch self.phase {
@@ -221,6 +239,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         var headers = HTTPHeaders()
         headers.add(name: "Host", value: "localhost")
         headers.add(name: "Sec-WebSocket-Protocol", value: subprotocol)
+        headers.add(name: "Sec-WebSocket-Extensions", value: Self.offer)
         let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/" + path, headers: headers)
         let upgrader = NIOTypedWebSocketClientUpgrader<Void>(maxFrameSize: limit, enableAutomaticErrorHandling: false) { channel, head in
             channel.eventLoop.makeCompletedFuture {
@@ -259,9 +278,35 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         set(\.response, HTTPURLResponse(url: URL(string: "ws://localhost/")!, statusCode: Int(head.status.code),
                                         httpVersion: "HTTP/1.1", headerFields: fields))
         guard head.status == .switchingProtocols else { return false }
-        let chosen = head.headers["Sec-WebSocket-Protocol"]
-        // Nothing but the subprotocol may be chosen for us, and no extension: none was offered.
-        return chosen.allSatisfy { $0 == subprotocol } && head.headers["Sec-WebSocket-Extensions"].isEmpty
+        // Nothing may be chosen for us but the subprotocol and the compression that was offered.
+        let extensions = head.headers["Sec-WebSocket-Extensions"]
+        takesCompressed = !extensions.isEmpty
+        return head.headers["Sec-WebSocket-Protocol"].allSatisfy { $0 == subprotocol }
+            && (extensions.isEmpty || extensions.count == 1 && Self.takesOffer(extensions[0]))
+    }
+
+    /// Each message is compressed alone, so nothing is kept between two.
+    private static let offer = "permessage-deflate; client_no_context_takeover; server_no_context_takeover"
+
+    /// Whether an answer takes the offer as it was made (RFC 7692 §7.1). The server must promise to
+    /// compress each message alone. It may leave out what it asks of us, who compress nothing, and
+    /// may name a window of its own, each of which the inflater reads. A limit for our window may
+    /// only answer an offer of one.
+    private static func takesOffer(_ answer: String) -> Bool {
+        let parts = answer.split(separator: ";", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts[0] == "permessage-deflate" else { return false }
+        var names = Set<String>()
+        for part in parts.dropFirst() {
+            let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard names.insert(pair[0]).inserted else { return false }
+            switch (pair[0], pair.count) {
+            case ("server_no_context_takeover", 1), ("client_no_context_takeover", 1): break
+            case ("server_max_window_bits", 2):
+                guard (8...15).contains(where: { pair[1] == "\($0)" || pair[1] == "\"\($0)\"" }) else { return false }
+            default: return false
+            }
+        }
+        return names.contains("server_no_context_takeover")
     }
 
     private func opened(_ channel: any Channel) {
@@ -298,13 +343,8 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         case .idle, .opening, .ended: return
         }
         switch frame.opcode {
-        case .text where !closing:
-            guard let text = String(bytes: frame.data.readableBytesView, encoding: .utf8) else {
-                return end(SSHFailure.protocolBroken("text"))
-            }
-            deliver(.string(text))
-        case .binary where !closing:
-            deliver(.data(Data(frame.data.readableBytesView)))
+        case .text where !closing, .binary where !closing:
+            deliver(Arrived(isText: frame.opcode == .text, isCompressed: isCompressed, bytes: Data(frame.data.readableBytesView)))
         case .ping where !closing:
             pongDue = frame.data
             answerPing()
@@ -315,8 +355,12 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
                   pings.contains(where: { $0.number == number }) else { return }
             while let ping = pings.first, ping.number <= number {
                 pings.removeFirst()
-                // With a `receive` waiting, all messages were taken.
-                if ping.behindMessages, receivers.isEmpty { heldPongs.append((inbox.count, ping.done)) } else { ping.done(nil) }
+                // With a `receive` waiting, all messages were taken but one that is arriving.
+                if ping.behindMessages, receivers.isEmpty || isMidMessage {
+                    heldPongs.append((inbox.count + (isMidMessage ? 1 : 0), ping.done))
+                } else {
+                    ping.done(nil)
+                }
             }
         case .connectionClose:
             closedByServer(frame.data, answering: !closing)
@@ -332,19 +376,44 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         while let pong = heldPongs.first, pong.unread == 0 { heldPongs.removeFirst().done(nil) }
     }
 
-    private func deliver(_ message: Message) {
-        if let receiver = receivers.popFirst() { return receiver(.success(message)) }
-        inbox.append(message)
-        inboxBytes += Self.size(message)
+    /// A message was taken, which the pongs behind it waited for.
+    private func countTaken() {
+        for i in heldPongs.indices { heldPongs[i].unread -= 1 }
     }
 
-    private static func size(_ message: Message) -> Int {
-        // An empty message counts too, or a flood of them would never fill the inbox.
-        switch message {
-        case .string(let s): s.utf8.count + 64
-        case .data(let d): d.count + 64
-        @unknown default: 64
+    private func deliver(_ arrived: Arrived) {
+        guard !receivers.isEmpty else {
+            inbox.append(arrived)
+            inboxBytes += arrived.size
+            return
         }
+        guard let message = unpacked(arrived) else { return }
+        let receiver = receivers.removeFirst()
+        countTaken()
+        receiver(.success(message))
+        // Another `receive` waits already: the next message was asked for.
+        if !receivers.isEmpty { passHeldPongs() }
+    }
+
+    /// The message itself. Nil when it is broken, which ends the socket.
+    private func unpacked(_ arrived: Arrived) -> Message? {
+        do {
+            let bytes = arrived.isCompressed ? try Inflate.message(arrived.bytes, limit: maximumMessageSize) : arrived.bytes
+            guard arrived.isText else { return .data(bytes) }
+            guard let text = String(bytes: bytes, encoding: .utf8) else { throw SSHFailure.protocolBroken("text") }
+            return .string(text)
+        } catch {
+            end(error)
+            return nil
+        }
+    }
+
+    /// The message that was taken is broken: those behind it are dropped. Says how the socket ended.
+    private func brokenInbox() -> any Error {
+        inbox.removeAll()
+        inboxBytes = 0
+        if case .ended(let e) = phase { return e }
+        return SSHFailure.closed
     }
 
     fileprivate var isOver: Bool { if case .ended = phase { true } else { false } }
@@ -484,9 +553,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         }
     }
 
-    /// What every frame of the server's must be: not masked, and with no bit of an extension
-    /// (RFC 6455 §5.1, §5.2). Before the aggregator, which makes one frame of a message's
-    /// fragments and keeps neither.
+    /// What every frame of the server's must be: not masked, and with no bit of an extension but
+    /// the one that marks a compressed message, on its first frame, once that was agreed (RFC 6455
+    /// §5.1, §5.2, RFC 7692 §6). Before the aggregator, which makes one frame of a message's
+    /// fragments and keeps none of this.
     private final class FrameRules: ChannelInboundHandler {
         typealias InboundIn = WebSocketFrame
         typealias InboundOut = WebSocketFrame
@@ -495,9 +565,13 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let frame = unwrapInboundIn(data)
-            guard frame.maskKey == nil, !frame.rsv1, !frame.rsv2, !frame.rsv3 else {
+            let begins = frame.opcode == .text || frame.opcode == .binary
+            guard frame.maskKey == nil, !frame.rsv1 || begins && socket.takesCompressed, !frame.rsv2, !frame.rsv3 else {
                 return socket.end(SSHFailure.protocolBroken("frame"))
             }
+            // A control frame may come between two fragments and changes nothing here.
+            if begins { socket.isCompressed = frame.rsv1 }
+            if begins || frame.opcode == .continuation { socket.isMidMessage = !frame.fin }
             context.fireChannelRead(data)
         }
     }
