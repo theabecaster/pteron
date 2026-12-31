@@ -508,6 +508,10 @@ public final class TerminalStream {
     /// The latest one, while the sink may still be decoding or parsing it. It outlives a park.
     private var decoding: Int?
 
+    /// The pane has yet to be given its first screen: from a fresh start until its snapshot can be drawn
+    /// (READY) or its text is read, also over a RESUME that goes on with that snapshot.
+    public private(set) var owesFirstScreen = false
+
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
     /// screen while it waits its turn gives the place up and starts now.
@@ -810,6 +814,7 @@ public final class TerminalStream {
         failedStarts = 0
         attachRetries = 0
         control.streamStarted(self)
+        owesFirstScreen = true
         fence.raise(exact: false)
         Task { await self.fullStart() }
     }
@@ -1491,6 +1496,7 @@ public final class TerminalStream {
                 return true
             }
         } else if ok {
+            if case .ready = part { owesFirstScreen = false }
             snapshotState = .restoring
             return true
         }
@@ -1504,6 +1510,7 @@ public final class TerminalStream {
     /// The sink was given a whole screen, a snapshot or a text. It may still be decoding or parsing
     /// it: the pane has a screen only once that is done and `worked`.
     private func screenGiven(worked: @escaping @MainActor (TerminalStream) -> Bool = { _ in true }) {
+        owesFirstScreen = false
         screensGiven += 1
         let mine = screensGiven
         decoding = mine
@@ -1585,6 +1592,7 @@ public final class TerminalStream {
             kept?.close()
             return
         }
+        owesFirstScreen = true
         gen += 1
         retrySerial += 1
         if let kept, early === kept { early = nil }
@@ -1965,6 +1973,7 @@ public final class TerminalStream {
         droppedAt = nil
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
+        if snapshotState == .none { owesFirstScreen = false }
         failedStarts = 0
         attachRetries = 0
         live = true

@@ -78,9 +78,19 @@ final class SlowLinkTests: XCTestCase {
         XCTAssertFalse(control.linkIsSlow)
     }
 
-    func testAnotherRouteForgetsWhatTheOldOneMeasured() async {
+    /// The ping that asks whether the connection survived a change of route measures the new one.
+    func testAnotherRouteIsMeasuredByItsPing() async {
         await connect(answer: 0.4)
         control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+        XCTAssertTrue(control.linkIsSlow, "nothing says the new route is faster yet")
+        await clock.advance(by: 0.02)
+        sockets.last.answerPing()
+        await pump()
         XCTAssertFalse(control.linkIsSlow)
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+        await clock.advance(by: 0.3)
+        sockets.last.answerPing()
+        await pump()
+        XCTAssertTrue(control.linkIsSlow)
     }
 }

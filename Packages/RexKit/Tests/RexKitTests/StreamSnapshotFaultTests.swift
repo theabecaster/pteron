@@ -156,6 +156,64 @@ final class StreamSnapshotFaultTests: XCTestCase {
         XCTAssertEqual(sink.screens, [])
     }
 
+    // MARK: The first screen (`owesFirstScreen`)
+
+    func testTheFirstScreenIsOwedUntilTheSnapshotCanBeDrawn() async {
+        let link = FakeLink()
+        let (s, sink) = stream(link)
+        XCTAssertFalse(s.owesFirstScreen)
+        s.start()
+        XCTAssertTrue(s.owesFirstScreen, "from the turn it starts in")
+        _ = await eventually { sink.statuses.last == .live }
+        link.sockets[0].push(Snapshots.envelope)
+        await settle()
+        XCTAssertTrue(s.owesFirstScreen)
+        // Cut before READY: the RESUME brings the rest of it.
+        link.sockets[0].drop()
+        let resumed = await eventually { link.sockets.count == 2 && s.isLive }
+        XCTAssertTrue(resumed)
+        XCTAssertTrue(link.sockets[1].isResume)
+        XCTAssertTrue(s.owesFirstScreen)
+        link.sockets[1].push(Snapshots.record(tag: 5))
+        let given = await eventually { !s.owesFirstScreen }
+        XCTAssertTrue(given, "at READY, before the history")
+        XCTAssertEqual(sink.snapshots, 0)
+    }
+
+    func testAPaneWithAScreenOwesNoneOverAResume() async {
+        let link = FakeLink()
+        let (s, sink) = await halfway(link)
+        link.sockets[0].push(Self.rest)
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        // A fresh start that never came to its HELLO, then the RESUME after all.
+        await failResumeAndReconnect(s, link)
+        XCTAssertTrue(link.sockets[2].isResume)
+        XCTAssertFalse(s.owesFirstScreen)
+        s.park()
+        s.unpark()
+        XCTAssertFalse(s.owesFirstScreen)
+        let resumed = await eventually { link.sockets.count == 4 && s.isLive }
+        XCTAssertTrue(resumed)
+        XCTAssertFalse(s.owesFirstScreen)
+        XCTAssertEqual(sink.snapshots, 1)
+    }
+
+    func testAScreenReadAsTextIsAFirstScreenToo() async {
+        let link = FakeLink()
+        let (s, sink) = stream(link)
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
+        link.held = [Self.format]
+        s.start()
+        let asked = await eventually { link.waitingCount == 1 }
+        XCTAssertTrue(asked)
+        XCTAssertTrue(s.owesFirstScreen)
+        link.release()
+        let given = await eventually { !s.owesFirstScreen }
+        XCTAssertTrue(given)
+        XCTAssertEqual(sink.screens, ["text"])
+    }
+
     // MARK: A snapshot that can't be restored
 
     func testAFailedRestoreIsFencedUntilItsScreenReadIsDrawn() async {
