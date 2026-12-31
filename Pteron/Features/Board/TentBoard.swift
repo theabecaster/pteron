@@ -330,7 +330,7 @@ private struct TentDriver: View {
 }
 
 /// The board over the app's real servers.
-private struct LiveBoard: View {
+struct LiveBoard: View {
     @Environment(AppModel.self) private var model
     let theme: TermTheme
     let onOpen: (BoardAgent) -> Void
@@ -339,6 +339,7 @@ private struct LiveBoard: View {
     var body: some View {
         AgentBoardView(machines: BoardSource.machines(model.servers, since: PhoneState.shared.waitingSince, results: model.results),
                        theme: theme, onOpen: onOpen, onMore: onMore)
+            .onAppear { model.readEverythingNow() }
     }
 }
 

@@ -1,5 +1,6 @@
 import GlanceModel
 import RexKit
+import SwiftUI
 import XCTest
 @testable import Pteron
 
@@ -447,6 +448,34 @@ final class SlowSyncTests: XCTestCase {
             XCTAssertEqual(s.holdLeft, ServerConnection.longestHold)
             way.go(m, s)
             XCTAssertEqual(s.holdLeft, way.ends ? .zero : ServerConnection.longestHold, way.why)
+        }
+    }
+
+    /// The views themselves: what lists every computer's agents or a computer's ports ends the wait as it comes up, and
+    /// the sidebar a launch comes up with, in the mode it had, doesn't.
+    func testTheListsEndTheWaitAsTheyComeUp() async throws {
+        let views: [(why: String, ends: Bool, view: @MainActor (AppModel, ServerConnection) -> AnyView)] = [
+            ("the ports", true, { m, s in AnyView(PortsList(server: s, title: "Ports", theme: m.prefs.theme) { _ in }) }),
+            ("the board", true, { m, _ in AnyView(LiveBoard(theme: m.prefs.theme, onOpen: { _ in }, onMore: {})) }),
+            ("the Agents sheet", true, { _, _ in AnyView(AgentsSheet()) }),
+            ("a launch in Sessions", false, { _, _ in AnyView(RootView()) }),
+            ("a launch in Agents", false, { _, _ in AnyView(RootView(mode: .agents)) }),
+        ]
+        for v in views {
+            let name = "SlowSyncTests-\(UUID().uuidString)"
+            let d = try XCTUnwrap(UserDefaults(suiteName: name))
+            defer { d.removePersistentDomain(forName: name) }
+            let prefs = Prefs(defaults: d)
+            prefs.servers = [ServerConfig(name: "Desk", url: "https://desk.example.ts.net")]
+            prefs.sidebarMode = .agents
+            let m = AppModel(prefs: prefs, connect: false)
+            m.startServer = { _ in }
+            m.rebuildServers()
+            let s = try XCTUnwrap(m.servers.first)
+            let window = Hosted.window(v.view(m, s).environment(m).environment(m.front).environment(prefs), size: CGSize(width: 1000, height: 700))
+            defer { window.isHidden = true }
+            let ended = v.ends ? await eventually { s.holdLeft == .zero } : await within(0.5) { s.holdLeft == .zero }
+            XCTAssertEqual(ended, v.ends, v.why)
         }
     }
 
