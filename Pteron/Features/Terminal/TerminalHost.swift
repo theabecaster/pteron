@@ -2605,7 +2605,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // A warm pane whose claim lapsed, or that fits another grid now: fenced until the
             // resize has landed.
             if back { stream.returned() }
-            requestClaim(want, reassert: reassert)
+            requestClaim(want, reassert: reassert, takeNow: back)
         case .mirror:
             if !started { startStream() }
             if back, !stream.isFenced { PerfProbe.active?.caughtUp(self) }  // PERF
@@ -2675,10 +2675,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Asks for the pane at this size. Until that ends (`claimed`, a release, a loss) a raised
     /// fence stays up: the resize will change the screen.
-    private func requestClaim(_ size: (Int, Int), reassert: Bool = false) {
+    private func requestClaim(_ size: (Int, Int), reassert: Bool = false, takeNow: Bool = false) {
         ownResizeSeen = false
         stream.setClaimPending(true)
-        claim.request(cols: size.0, rows: size.1, reassert: reassert)
+        claim.request(cols: size.0, rows: size.1, reassert: reassert, takeNow: takeNow)
     }
 
     private func releaseClaim() {

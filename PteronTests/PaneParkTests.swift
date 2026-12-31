@@ -574,6 +574,56 @@ final class PaneParkTests: XCTestCase {
         host.removeFromSuperview()
     }
 
+    /// A claim's settle time, over at once or when the test says.
+    @MainActor
+    private final class Layout {
+        var settles = false
+        var waiting: [CheckedContinuation<Void, Never>] = []
+    }
+
+    /// A tab switched back to: the program is on the alternate screen, and the keyboard comes up right
+    /// after the pane is on screen.
+    func testAWarmPaneBackTakesAtOnceAndAKeyboardRightAfterMakesOneResize() throws {
+        let pool = warmPool()
+        let transport = FakeFitTransport()
+        let layout = Layout()
+        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        let claim = FitClaim(transport: transport, settle: {
+            if layout.settles { await withCheckedContinuation { layout.waiting.append($0) } }
+        })
+        let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b1"), sizing: .fit, fontSize: 12,
+                                theme: ThemeStore.fallback, claim: claim)
+        host.leaveTiming = TerminalHost.LeaveTiming(settle: 0.02, claimGrace: 0.1, backgroundGrace: 0)
+        host.hardwareKeyboard = { false }
+        pool.add(host, for: key(1))
+        host.frame = window.bounds
+        window.addSubview(host)
+        host.layoutIfNeeded()
+        XCTAssertTrue(eventuallyOnRunLoop { !transport.calls.filter { $0.hasPrefix("resize") }.isEmpty })
+        host.term.feed(text: "\u{1b}[?1049h")
+        XCTAssertTrue(eventuallyOnRunLoop { host.alternateScreen && !host.stream.isClaimPending })
+        let full = try XCTUnwrap(host.claimWanted)
+        host.removeFromSuperview()
+        XCTAssertTrue(eventuallyOnRunLoop { host.isWarm && transport.calls.last == "disown" })
+        let before = transport.calls.count
+        layout.settles = true
+        window.addSubview(host)
+        host.layoutIfNeeded()
+        XCTAssertTrue(eventuallyOnRunLoop { transport.log.last == "own done" }, "taken while the layout settles")
+        XCTAssertTrue(host.stream.isClaimPending, "and the fence still waits for the size")
+        host.setRestSize(window.bounds.size)
+        host.frame.size.height -= 200
+        host.layoutIfNeeded()
+        let wanted = try XCTUnwrap(host.claimWanted)
+        XCTAssertLessThan(wanted.rows, full.rows)
+        XCTAssertTrue(eventuallyOnRunLoop { layout.waiting.count >= 2 })
+        layout.waiting.forEach { $0.resume() }
+        layout.waiting = []
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
+        XCTAssertEqual(Array(transport.calls[before...]), ["own", "resize \(wanted.cols)x\(wanted.rows)"])
+        host.removeFromSuperview()
+    }
+
     func testThePoolCountsTheMemoryReadWhenThePaneLeft() {
         let pool = warmPool()
         let host = pooledHost(pool, key(1))
