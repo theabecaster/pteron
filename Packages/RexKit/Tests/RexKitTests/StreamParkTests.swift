@@ -50,13 +50,13 @@ final class StreamParkTests: XCTestCase {
         let link = FakeLink()
         let (s, _, log) = await current(link)
         s.park()
-        let asked = log.asked.count
+        let asked = log.asked.count, pings = link.sockets[0].pings
         s.wake()
         link.disconnect()
         link.connect()
         await settle()
         XCTAssertEqual(link.sockets.count, 1)
-        XCTAssertEqual(link.sockets[0].pings, 0)
+        XCTAssertEqual(link.sockets[0].pings, pings)
         XCTAssertEqual(log.asked.count, asked, "no wait was started")
     }
 

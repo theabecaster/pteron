@@ -776,6 +776,7 @@ public final class TerminalStream {
         }
         fence.sameScreen = { [weak self] in self?.sink?.streamShowsScreenItHeld() ?? false }
         fence.inputWaits = { [weak self] in self?.queueHoldsInput == true }
+        fence.answerDue = { [weak self] in self?.wakeCheck?.kind == .arrival }
     }
 
     /// The host asked the server for a new size for this pane (true), or that ended: the pane
@@ -905,14 +906,49 @@ public final class TerminalStream {
     public func returned() {
         guard !stopped, live, !fence.isUp, snapshotState == .none else { return }
         fence.raise(exact: hasScreen)
-        arriveIfCurrent()
+        // Its stream ran on, so nothing is owed and nothing is asked.
+        if owesNothing, wakeCheck == nil { fence.arrived() }
     }
 
-    /// The one way to the fence's `arrived()`. Of a WELCOME, a snapshot's end, a screen read's end
-    /// and the pong of a return, whichever comes last is the arrival: nothing else may be out.
+    /// The stream is live, with no snapshot and no screen read out.
+    private var owesNothing: Bool { live && snapshotState == .none && !resyncing }
+
+    /// A WELCOME, a snapshot's end or a screen read's end came. What the server had written by then
+    /// may still be on its way, and on a slow link its next message can take far longer than the
+    /// fence's quiet. So the socket is pinged, and the pong, which comes behind all of that, is the
+    /// arrival. A return's check that is still out asks the same.
+    ///
+    /// The ping must not leave with the RESUME or the HELLO: the server answers it ahead of the replay,
+    /// which it starts to write about 1 ms after its WELCOME.
     private func arriveIfCurrent() {
-        guard live, snapshotState == .none, !resyncing, wakeCheck == nil else { return }
-        fence.arrived()
+        guard owesNothing, wakeCheck == nil else { return }
+        ask(.arrival)
+        letFlowThrough()
+    }
+
+    /// The most a pong may have had in front of it and still say that the screen is current: one full
+    /// message of the server's. Behind more than that the ping is too old, and is sent once more.
+    private static let mostBeforePong: UInt64 = 65_536
+    /// Output that came in each of two such spells in a row is a program that doesn't pause.
+    static let flowSpell: Duration = .milliseconds(500)
+
+    /// A pane that never goes quiet can keep the arrival's pong behind megabytes of its output, and
+    /// Ctrl-C has to get through before that. Its screen moves by then, as on any busy pane.
+    private func letFlowThrough() {
+        let socket = ws, sleep = self.sleep
+        Task { [weak self] in
+            var spells = 0, waited = Duration.zero
+            while spells < 2, waited < Self.wakeCap {
+                guard let seen = self?.received else { return }
+                await sleep(Self.flowSpell)
+                waited += Self.flowSpell
+                guard let self, self.ws === socket, self.wakeCheck?.kind == .arrival, self.owesNothing else { return }
+                spells = self.received == seen ? 0 : spells + 1
+            }
+            guard spells == 2, let self, !self.keptFrame else { return }
+            self.wakeCheck = nil
+            self.fence.arrived()
+        }
     }
 
     deinit {
@@ -1001,9 +1037,11 @@ public final class TerminalStream {
     /// handshake, and brings nothing twice.
     private static let wakeCap: Duration = .seconds(60)
 
-    /// The data socket's check at a return to the front.
+    /// The data socket's check, at a return to the front or at an arrival.
     private struct WakeCheck {
-        /// Tells one return's ping from the next one's.
+        enum Kind { case wake, arrival }
+        let kind: Kind
+        /// Tells one ping from the next one's.
         let serial: Int
         /// `received` when it was last looked at.
         var seen: UInt64
@@ -1209,13 +1247,20 @@ public final class TerminalStream {
 
     /// Raises the fence and asks the data socket, on that socket, whether it still works.
     private func checkSocket() {
-        guard !stopped, live, let socket = ws else { return }
-        let myGen = gen
-        wakeSerial += 1
-        let serial = wakeSerial
-        wakeCheck = WakeCheck(serial: serial, seen: received)
+        guard !stopped, live, ws != nil else { return }
         // Until the socket answers, nobody knows what the program wrote meanwhile.
         fence.raise(exact: hasScreen)
+        ask(.wake)
+    }
+
+    /// Pings the data socket. Its pong is the fence's arrival, if the stream owes nothing by then.
+    /// `again`: the pong before had too much in front of it. This one counts whatever it had.
+    private func ask(_ kind: WakeCheck.Kind, again: Bool = false) {
+        guard let socket = ws else { return }
+        let myGen = gen, before = received
+        wakeSerial += 1
+        let serial = wakeSerial
+        wakeCheck = WakeCheck(kind: kind, serial: serial, seen: before)
         Task { [weak self] in
             let answered = (try? await socket.pingBehindMessages()) != nil
             guard let self, self.wakeCheck?.serial == serial else { return }
@@ -1224,10 +1269,16 @@ public final class TerminalStream {
             guard answered else { return self.drop(socket, gen: myGen) }
             // Under a kept frame it is an earlier return's pong, and may be as old as that: the
             // next `wake()` checks anew.
-            if !self.keptFrame { self.arriveIfCurrent() }
+            guard !self.keptFrame, self.owesNothing else { return }
+            if !again, self.received - before > Self.mostBeforePong {
+                self.ask(kind, again: true)
+            } else {
+                self.fence.arrived()
+            }
         }
         // The control connection's verdict decides (`settleCheck()`, `hostDied()`).
-        if !control.awaitsVerdict { judge(after: silence(wakeTimeout)) }
+        guard !control.awaitsVerdict else { return }
+        if kind == .wake { judge(after: silence(wakeTimeout)) } else { judgeArrival() }
     }
 
     /// The silence a checked socket may keep: `plain`, or the connect deadline while a snapshot
@@ -1265,10 +1316,39 @@ public final class TerminalStream {
         }
     }
 
+    /// Drops the socket of an arrival whose pong never comes. It has just worked, and over SSH its pong
+    /// waits behind all that the computer sends on that one connection, so silence alone says nothing.
+    /// Once it has been silent for the connect deadline the control connection is pinged too: a pong
+    /// there, to a ping that left so much later, says that this one is lost.
+    private func judgeArrival() {
+        wakeSerial += 1
+        let mine = wakeSerial, sleep = self.sleep, link = self.link
+        wakeCheck?.wait = mine
+        Task { [weak self] in
+            while true {
+                guard let self, self.wakeCheck?.wait == mine else { return }
+                let seen = self.received
+                await sleep(.seconds(self.control.dataHandshakeWait.seconds))
+                guard self.wakeCheck?.wait == mine else { return }
+                let sample = await link.paceProbe()
+                guard self.wakeCheck?.wait == mine else { return }
+                // No connection to ask: the next one, or its verdict, starts this again.
+                guard sample != .none else {
+                    self.wakeCheck?.wait = nil
+                    return
+                }
+                if sample == .answered, self.received == seen, !self.readingPaused, let socket = self.ws {
+                    self.wakeCheck = nil
+                    return self.drop(socket, gen: self.gen)
+                }
+            }
+        }
+    }
+
     /// The control connection works, so a check that waited for its verdict is judged now.
     private func settleCheck() {
         guard let check = wakeCheck, check.wait == nil else { return }
-        judge(after: silence(wakeGrace))
+        if check.kind == .wake { judge(after: silence(wakeGrace)) } else { judgeArrival() }
     }
 
     /// The host's control socket got no answer (`RexControl.hostDied`): this stream's socket is
@@ -1308,7 +1388,7 @@ public final class TerminalStream {
     /// Goes on reading where `pauseReading()` stopped.
     public func resumeReading() {
         // Its pong could not come while a message was unread.
-        if readingPaused, wakeCheck?.wait != nil { judge(after: silence(wakeTimeout)) }
+        if readingPaused, let check = wakeCheck, check.kind == .wake, check.wait != nil { judge(after: silence(wakeTimeout)) }
         readingPaused = false
         wakeReader()
     }
@@ -1968,11 +2048,13 @@ public final class TerminalStream {
         failedStarts = 0
         attachRetries = 0
         live = true
+        // A check of the socket before says nothing about this one.
+        wakeCheck = nil
         sink?.streamStatus(.live)
         // A resume goes on where it stopped, and a stream without a snapshot was just seeded:
-        // what comes now is new. Unless a snapshot is still to come, or its rest is: its end is
-        // the arrival (`handleSnapshot`), or the read that stands in for it. An owed screen read
-        // runs now, and the fence waits for it.
+        // what the server has kept for it is the last thing it owes. Unless a snapshot is still to
+        // come, or its rest is: its end is that (`handleSnapshot`), or the read that stands in for
+        // it. An owed screen read runs now, and the fence waits for it.
         if owesScreenRead {
             owesScreenRead = false
             readScreenAndRedraw()

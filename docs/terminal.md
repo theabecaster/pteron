@@ -241,11 +241,11 @@ from a program state the user has not seen.
 - **Up**: from `start()` until the first screen, and on every data socket drop, wake, return from
   the park and fresh restart. Raising it while up keeps the same fence.
 - **Down**, only when all hold:
-  1. the stream has arrived: a RESUME's WELCOME with no snapshot and no screen read outstanding,
-     the end of a fresh snapshot (or the screen read that stands in for it), or a wake's pong,
-     whichever of those still out comes last (`TerminalStream.arriveIfCurrent`). A snapshot
-     still coming in has not arrived, whatever else answers: after a drop in the middle of one,
-     the RESUME brings the rest, and its end is the arrival;
+  1. the stream has arrived: the data socket's pong is there, to a ping that left at a RESUME's
+     WELCOME with no snapshot and no screen read outstanding, at the end of a fresh snapshot (or of
+     the screen read that stands in for it), or at a wake (`TerminalStream.arriveIfCurrent`; The
+     arrival's pong, below). A snapshot still coming in has not arrived, whatever else answers:
+     after a drop in the middle of one, the RESUME brings the rest, and its end is what counts;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
@@ -254,6 +254,24 @@ from a program state the user has not seen.
   4. the engine has parsed everything fed (`streamWhenParsed`), and nothing came meanwhile.
 - **A pane that never goes quiet** (`yes`, a build log) would never pass 3, not even for Ctrl-C.
   So 300 ms after 1 and 2 hold, the fence comes down once the engine has parsed what it has.
+- **The arrival's pong.** What the server had still to say can take far longer than 40 ms to come:
+  a 64 KB message of a replay is 11 KB compressed, 110 ms at 780 kbit/s, and what the program wrote
+  during a snapshot is right behind its end. No quiet at this end tells that from an idle pane. Rex
+  answers a ping behind all it has written to the socket, so the pong does.
+  - The ping leaves at the WELCOME, never with the RESUME: Rex 1.0.1 begins the replay 0.5 to 1.2 ms
+    after its WELCOME, and answers a ping that came with the RESUME before it.
+  - A pong with more than 65,536 bytes in front of it is old, as the program wrote on meanwhile: one
+    more ping leaves, and its pong counts. That goes for a wake too.
+  - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
+    a 200 ms one). A warm pane's return asks nothing: its stream ran on.
+  - A pane that never pauses can have megabytes in front of the pong. Once its bytes came in two
+    half seconds in a row the stream has arrived without it, so Ctrl-C gets through.
+  - A socket that stays silent instead is dropped, and a RESUME follows, once the control connection
+    answers a ping that left the connect deadline later. Silence alone is no sign: over SSH the pong
+    waits behind everything the computer sends.
+  - What is left: the program may have written in the last round trip, as for any key typed on that
+    link, or while up to 65,536 bytes came in front of the pong. A ping that takes under about 1 ms
+    can pass the replay; then the 40 ms are the guard.
 - **Keys and pastes while it is up** are held as their encoded bytes, in order.
   - Fence down with nothing received since it went up, over a screen the user saw: the screen was
     exact, and the held bytes go out in order through the one input queue. The common case (an
@@ -264,8 +282,10 @@ from a program state the user has not seen.
     as the fence comes down). That is a program that only redrew, as an agent does for a resize.
     Otherwise they are dropped with one notice: "The pane changed. Nothing was sent." Key bytes
     depend on modes that may have changed, so they never go to another screen.
-  - They live 1 s at most from the first, or until the redraw's cap while the fence waits for our
-    resize's redraw; then they are dropped with "Not sent: the pane was still reconnecting."
+  - They live 1 s at most from the first, 2 s when only the arrival's pong is still out by then
+    (coming back to a parked pane takes a little over 1 s on a 200 ms link), or until the redraw's cap while the
+    fence waits for our resize's redraw; then they are dropped with "Not sent: the pane was still
+    reconnecting."
   - Both notices are neutral (`TerminalStream.onFenceNotice`): nothing failed.
   - After a drop, every later key of the same fence is dropped silently: the rest of a line must
     not arrive alone. At most one notice per fence, none when nothing was typed.

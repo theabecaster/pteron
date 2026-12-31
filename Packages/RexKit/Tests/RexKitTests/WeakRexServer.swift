@@ -8,6 +8,9 @@ import Foundation
 final class WeakRexServer {
     /// How long a client, and a stream, is kept after its connection is lost.
     static let keeps: Double = 60
+    /// From a WELCOME to the first bytes behind it, as Rex 1.0.1 has it (0.5 to 1.2 ms measured). A ping
+    /// that comes with the RESUME is answered in between.
+    static let beforeReplay = 0.001
     /// A data socket that says nothing is ended after this.
     static let silentSocket: Double = 5
 
@@ -26,6 +29,8 @@ final class WeakRexServer {
         var socket: WeakSocket?
         /// Counts its sockets, so an old one's end says nothing about a new one.
         var turn = 0
+        /// The first bytes after the WELCOME have been written: what the program writes goes out behind them.
+        var speaks = false
     }
 
     private let clock: FakeControlClock
@@ -193,7 +198,13 @@ final class WeakRexServer {
         streams[i].token = number()
         let ms = UInt64(Self.keeps * 1000)
         socket.push(Data([0x81] + streams[i].token + [0, 0, 0] + Self.bytes(ms).prefix(4) + Self.bytes(streams[i].nonce)))
-        say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)
+        streams[i].speaks = false
+        let nonce = streams[i].nonce, turn = streams[i].turn
+        clock.after(Self.beforeReplay) { [self] in
+            guard let i = streams.firstIndex(where: { $0.nonce == nonce && $0.turn == turn && $0.socket === socket }) else { return }
+            streams[i].speaks = true
+            say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)
+        }
     }
 
     private func say(_ bytes: ArraySlice<UInt8>, on socket: WeakSocket, cut: Int) {
@@ -209,7 +220,7 @@ final class WeakRexServer {
         for i in streams.indices where streams[i].block == block {
             let out = [UInt8](repeating: 0x2e, count: count)
             streams[i].log += out
-            if let socket = streams[i].socket { say(out[...], on: socket, cut: messageBytes) }
+            if streams[i].speaks, let socket = streams[i].socket { say(out[...], on: socket, cut: messageBytes) }
         }
     }
 }

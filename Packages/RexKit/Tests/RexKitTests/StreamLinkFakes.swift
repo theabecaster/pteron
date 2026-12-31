@@ -442,8 +442,9 @@ final class SleepLog {
         }
     }
 
-    /// The pauses between fresh starts (seconds); the short ones are other waits.
-    var backoffs: [Duration] { asked.filter { $0 >= .seconds(3) } }
+    /// The pauses between fresh starts (seconds); the short ones are other waits, and the connect
+    /// deadline is what an arrival's pong is given.
+    var backoffs: [Duration] { asked.filter { $0 >= .seconds(3) && $0 != .seconds(ReconnectPolicy.standard.connectDeadline) } }
 }
 
 @MainActor

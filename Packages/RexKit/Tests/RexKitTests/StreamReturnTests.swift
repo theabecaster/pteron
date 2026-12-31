@@ -33,9 +33,10 @@ final class StreamReturnTests: XCTestCase {
         logs.append(log)
         streams.append(s)
         s.onActionFailed = { [weak self] in self?.notices.append($0) }
-        link.onOpen = { $0.pingPlan = .held }
         s.start()
         await catchUp(s, link)
+        link.sockets[0].pingPlan = .held
+        link.onOpen = { $0.pingPlan = .held }
         return (s, sink, log)
     }
 
@@ -200,7 +201,7 @@ final class StreamReturnTests: XCTestCase {
         await settle()
         s.controlLate()
         await settle()
-        XCTAssertEqual(link.sockets[0].pings, 1, "its check goes on")
+        XCTAssertEqual(link.sockets[0].pings, 2, "its first screen's and its check's, which goes on")
         link.sockets[0].pong()
         var down = await isDown(s)
         XCTAssertTrue(down)
@@ -211,6 +212,7 @@ final class StreamReturnTests: XCTestCase {
         s.controlLate()
         await settle()
         XCTAssertEqual(link.sockets[1].pings, 0)
+        link.sockets[1].pingPlan = .answer
         link.sockets[1].push(Wire.opening)
         down = await isDown(s)
         XCTAssertTrue(down)
@@ -223,7 +225,7 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertTrue(asked)
         s.controlLate()
         await settle()
-        XCTAssertEqual(link.sockets[1].pings, 0)
+        XCTAssertEqual(link.sockets[1].pings, 1, "its snapshot's end")
         link.release()
         down = await isDown(s)
         XCTAssertTrue(down)
@@ -263,7 +265,7 @@ final class StreamReturnTests: XCTestCase {
         // The return asks again, and that pong is the one that counts.
         s.wake()
         await settle()
-        XCTAssertEqual(link.sockets[0].pings, 2)
+        XCTAssertEqual(link.sockets[0].pings, 3, "one at its first screen, two returns")
         XCTAssertEqual(link.written, [])
         link.sockets[0].pong()
         let sent = await eventually { link.written == ["x"] }
@@ -374,7 +376,12 @@ final class StreamReturnTests: XCTestCase {
         link.held = []
         if link.waitingCount > 0 { link.release() }
         await settle()
-        if dropped { link.sockets[1].push(FakeLink.welcome()) } else { link.sockets[0].pong() }
+        if dropped {
+            link.sockets[1].push(FakeLink.welcome())
+            let asked = await eventually { link.sockets[1].pings == 1 }
+            XCTAssertTrue(asked)
+        }
+        link.sockets.last?.pong()
         let down = await isDown(s)
         XCTAssertTrue(down)
         await settle()

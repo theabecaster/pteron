@@ -14,6 +14,8 @@ final class WeakRig {
         private(set) var snapshotsBegun = 0
         private(set) var snapshotEnds: [Double] = []
         private(set) var fence: [(up: Bool, at: Double)] = []
+        /// The program's output its screen was given.
+        private(set) var fed = 0
 
         init(_ rig: WeakRig, block: String) {
             clock = rig.clock
@@ -34,7 +36,7 @@ final class WeakRig {
             if case .end = part { snapshotEnds.append(clock.now.timeIntervalSinceReferenceDate) }
             return true
         }
-        func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) {}
+        func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) { fed += bytes.count }
         func streamResized(cols: Int, rows: Int, owner: String?) {}
         func streamTheme(_ theme: JSONObject) {}
         func streamExited(code: Int?) {}

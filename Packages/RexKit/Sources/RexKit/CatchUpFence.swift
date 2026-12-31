@@ -13,8 +13,9 @@ import Foundation
 /// the wait for the stream.
 ///
 /// **Down**, when all of these hold:
-/// 1. the stream has arrived (`arrived`): the WELCOME of a resume with no snapshot or screen
-///    read outstanding, the end of a fresh stream's snapshot, or the pong of a wake;
+/// 1. the stream has arrived (`arrived`): the data socket's pong to a ping that left after the
+///    WELCOME of a resume with no snapshot or screen read outstanding, after the end of a fresh
+///    stream's snapshot, or at a wake. It comes behind what the server had written until then;
 /// 2. no fit claim is on its way (`claimPending`);
 /// 3. no byte and no message came for `quiet` (40 ms), or for `resizeQuiet` (60 ms) once our own
 ///    resize came back in the stream, while the program redraws for its new size. When that
@@ -39,8 +40,9 @@ import Foundation
 ///   (`onDropped`, with why: the screen changed, or the stream was not back in time). Bytes
 ///   encoded under the old screen's modes are never sent to a new one.
 ///   A pane that shows nothing yet never sends held keys.
-/// - They live `heldLife` (1 s) at most, counted from the first one, or until the redraw's cap
-///   while the fence waits for a redraw for our resize; then they are dropped the same way.
+/// - They live `heldLife` (1 s) at most, counted from the first one, as long again when only the
+///   arrival's pong is still out (`answerDue`), or until the redraw's cap while the fence waits for
+///   a redraw for our resize; then they are dropped the same way.
 ///   After a drop, every later key of the same fence is dropped too, silently: the rest of a
 ///   line whose start was dropped must not arrive alone.
 ///
@@ -106,6 +108,8 @@ final class CatchUpFence {
     var sameScreen: (@MainActor () -> Bool)?
     /// Input queued before the fence went up waits for it.
     var inputWaits: (@MainActor () -> Bool)?
+    /// The stream is back, and only the answer that says so for certain is still on its way.
+    var answerDue: (@MainActor () -> Bool)?
 
     private(set) var isUp = false
     /// A fit claim is on its way: its resize will change the screen.
@@ -189,8 +193,8 @@ final class CatchUpFence {
         onChange?(true)
     }
 
-    /// The stream has delivered its WELCOME (a resume with nothing outstanding), its snapshot (a
-    /// fresh stream) or its pong (a wake): what comes now is what the program writes now.
+    /// The stream has delivered what it owed, and the pong behind it: what comes now is what the
+    /// program writes now.
     func arrived() {
         guard isUp, !hasArrived else { return }
         hasArrived = true
@@ -360,6 +364,8 @@ final class CatchUpFence {
         let mine = epoch, sleep = self.sleep, life = timing.heldLife
         Task { [weak self] in
             await sleep(life)
+            // One round trip decides about them now.
+            if let self, self.epoch == mine, self.isUp, self.answerDue?() == true { await sleep(life) }
             // While the program redraws for our resize the redraw's cap bounds the wait: the
             // keys go when it is over, if the screen is the same.
             while let self, self.epoch == mine, self.isUp, self.resized, self.ready {
