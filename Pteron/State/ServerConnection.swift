@@ -803,6 +803,7 @@ final class ServerConnection: Identifiable {
             if phase == .idle { show(.connecting) }
         case .failed(let f):
             connectionEnded()
+            lastError = f.message
             let snap = network?.snapshot ?? .unknown
             let p = ConnectionProblem.classify(f, network: snap)
             setupSignals?(.disconnected)
@@ -953,17 +954,9 @@ final class ServerConnection: Identifiable {
         started = true
         // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt.
         tellPath(interfaceChanged: false)
-        Task {
-            // Stopped in the turn that started it: a removed computer must not connect.
-            guard started else { return }
-            do {
-                // Every welcome starts a sync (`controlChanged`).
-                try await control.connect()
-            } catch {
-                // RexControl keeps retrying with backoff.
-                lastError = ConnectionFailure(error).message
-            }
-        }
+        // In this turn: at a launch the first layout of the window comes behind it, and takes long. Every welcome
+        // starts a sync, and RexControl keeps retrying with backoff (`controlChanged`).
+        control.startConnecting()
     }
 
     #if DEBUG

@@ -879,6 +879,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   the path has not been reported by then, every computer starts at once. Nobody waits when there
   is no tab to open, after a return from the background or when the list changes; nothing starts
   in the background. It is one scheduled wait.
+- **A start opens its socket and sends the hello in the caller's turn** (`RexControl.startConnecting`), on every
+  path. At a launch that is the turn of the scene, ahead of the window's first layout (about 0.3 s). What becomes
+  of the attempt `RexControl.state` says; only `connect()` waits for the welcome.
 - **Whatever the user asks of a computer, it does not wait its turn** (`AppModel.startNow`,
   `readEverythingNow`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
   action from the watch, opening one of its panes, Try Again, Reconnect and

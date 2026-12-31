@@ -314,6 +314,15 @@ public final class RexControl {
     /// included, it tries again as `ReconnectPolicy` and the `ReconnectGovernor` allow, until
     /// `disconnect()`. Throws if this first attempt fails; `state` reports the later ones.
     public func connect() async throws {
+        try dial()
+        try await welcome()
+    }
+
+    /// `connect()` for whoever goes by `state` alone: its socket is open and the hello sent when this returns,
+    /// unless nothing may be dialled now.
+    public func startConnecting() { try? dial() }
+
+    private func dial() throws {
         guard transport != nil else {
             let f = ConnectionFailure.invalidAddress(address)
             state = .failed(f)
@@ -331,7 +340,7 @@ public final class RexControl {
             state = .failed(f)
             throw f
         }
-        try await openSocket(.first)
+        try openSocket(.first)
     }
 
     public func disconnect() {
@@ -375,9 +384,9 @@ public final class RexControl {
         transport?.finish(closing: closing)
     }
 
-    /// Opens a socket and waits for the welcome. Every failure goes through `handleDrop`, which
+    /// Opens a socket and sends the hello, in this turn. Every failure goes through `handleDrop`, which
     /// records it and plans the next attempt; the throw only tells the caller.
-    private func openSocket(_ trigger: AttemptTrigger) async throws {
+    private func openSocket(_ trigger: AttemptTrigger) throws {
         guard let transport else { throw ConnectionFailure.invalidAddress(address) }
         // The state is checked here, where the socket is opened, whatever its caller checked.
         // Not after `disconnect()`: an attempt that was let through a moment before it (a tap,
@@ -424,10 +433,14 @@ public final class RexControl {
             throw f
         }
         #endif
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            welcomeWaiter = c
-            startSocket(transport, gen: gen)
-        }
+        // Whoever heard of the attempt may have ended it.
+        guard gen == generation else { throw RexError.local("superseded") }
+        startSocket(transport, gen: gen)
+    }
+
+    /// Waits for the welcome of the attempt this turn began.
+    private func welcome() async throws {
+        try await withCheckedThrowingContinuation { welcomeWaiter = $0 }
     }
 
     /// Makes the socket of generation `gen`, sends the hello on it and sets the deadline for its
@@ -461,7 +474,7 @@ public final class RexControl {
         welcomeDeadline = Task { @MainActor in
             await deadline.run { await self.clock.sleep(seconds: $0) }
             guard !Task.isCancelled else { return }
-            if self.welcomeWaiter != nil, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
+            if self.state == .connecting, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
         }
     }
 
@@ -473,7 +486,7 @@ public final class RexControl {
     /// runs from its start, and it is reported as an attempt. `ReconnectPolicy.kick` allows one
     /// per attempt.
     private func moveAttempt(_ trigger: AttemptTrigger) {
-        guard let transport, wantConnected, state == .connecting, welcomeWaiter != nil, let old = task else { return }
+        guard let transport, wantConnected, state == .connecting, let old = task else { return }
         moved = true
         lastAttempt = clock.now
         onAttempt?(trigger)
@@ -912,7 +925,8 @@ public final class RexControl {
         }
         starting = true
         do {
-            try await openSocket(trigger)
+            try openSocket(trigger)
+            try await welcome()
         } catch {
             // Already handled: `handleDrop` recorded it and planned the next try, if any.
         }
