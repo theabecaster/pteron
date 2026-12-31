@@ -117,8 +117,6 @@ public final class RexControl {
 
     public var onEvent: ((_ seq: Int, _ event: JSONObject) -> Void)?
     public var onStateChange: ((State) -> Void)?
-    /// Called after a dropped connection is re-established (state must be re-read).
-    public var onReconnected: ((_ resumed: Bool) -> Void)?
 
     private var task: (any ControlSocket)?
     /// Makes this connection's sockets, control and data; nil when the address is invalid.
@@ -307,8 +305,7 @@ public final class RexControl {
 
     /// Connects, and keeps the connection while it's wanted: after any failure, the first one
     /// included, it tries again as `ReconnectPolicy` and the `ReconnectGovernor` allow, until
-    /// `disconnect()`. Throws if this first attempt fails; `state` and `onReconnected` report the
-    /// later ones.
+    /// `disconnect()`. Throws if this first attempt fails; `state` reports the later ones.
     public func connect() async throws {
         guard transport != nil else {
             let f = ConnectionFailure.invalidAddress(address)
@@ -896,10 +893,8 @@ public final class RexControl {
             return
         }
         starting = true
-        let hadToken = reconnectToken != nil
         do {
             try await openSocket(trigger)
-            onReconnected?(hadToken)
         } catch {
             // Already handled: `handleDrop` recorded it and planned the next try, if any.
         }
@@ -1273,7 +1268,7 @@ public final class RexControl {
     /// Calls `body` each time the connection becomes connected, the first time and after every
     /// reconnect, until it returns false. This connection is the only thing that retries; what
     /// depends on it (a `TerminalStream`) waits here instead of polling or retrying on its own.
-    /// `body` runs as soon as `state` is `.connected`, before `onReconnected`.
+    /// `body` runs as soon as `state` is `.connected`, after `onStateChange`.
     public func observeConnected(_ body: @escaping @MainActor () -> Bool) {
         connectedObservers.append(body)
     }

@@ -152,6 +152,8 @@ final class FakeRexServer: @unchecked Sendable {
 
     /// False: a data connection is taken and never answered. Set before `start()`.
     var answersData = true
+    /// False: the welcome names no client. Set before `start()`.
+    var namesClient = true
 
     /// The revision the next welcome names: the server was updated or downgraded.
     func play(revision: Int?, serverRevision: Int? = nil) {
@@ -256,6 +258,7 @@ final class FakeRexServer: @unchecked Sendable {
                     "limits": ["max_message_bytes": self.maxMessageBytes] as JSONObject,
                     "client": ["id": "client:test-\(self.clients)", "reconnect_token": "t\(self.clients)"] as JSONObject,
                 ]
+                if !self.namesClient { w["client"] = nil }
                 if let r = self.revision { w["api_revision"] = r }
                 if let r = self.serverRevision { w["api_server_revision"] = r }
                 if let f = self.features { w["features"] = f }
