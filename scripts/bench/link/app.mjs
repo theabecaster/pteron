@@ -37,7 +37,7 @@ async function panes() {
     ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === 'welcome') r(); else if (m.type === 'response') waiting.get(m.id)?.(m.payload); };
   });
   for (const s of (await call('session.list', {})).sessions) {
-    const { view } = await call('session.view', { session_id: s.session_id });
+    const { view } = await call('session.attach', { session_id: s.session_id });
     for (const w of view.windows) { const kinds = w.label.split('-').slice(0, -1); w.layers.flatMap((l) => l.blocks).forEach((b, i) => out.push({ session: s.session_id, window: w.id ?? w.window_id, block: b.id ?? b.block_id, kind: kinds[i], label: s.label })); }
   }
   ws.close(); await direct.close();

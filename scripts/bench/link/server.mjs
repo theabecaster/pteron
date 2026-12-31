@@ -21,8 +21,15 @@ export const LAYOUT = [
   ['zz-link-c', [['shell', 'plain'], ['shell']]],
 ];
 const clean = (folder) => ({ HOME: `${folder}/home`, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', USER: os.userInfo().username, LOGNAME: os.userInfo().username, SHELL: '/bin/zsh', LANG: 'en_US.UTF-8', TMPDIR: `${folder}/tmp` });
+/// Where the user's own server listens. Nothing here may ever name it.
+const DEFAULTS = [`${os.homedir()}/Library/Application Support/rex/server.sock`, process.env.REX_SERVER?.replace(/^unix:\/\//, '')].filter(Boolean).map((p) => decodeURIComponent(p));
+const own = (folder) => {
+  const socket = path.resolve(folder, 'rex.sock'), real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  if (DEFAULTS.some((d) => real(d) === real(socket) || path.dirname(real(d)) === real(path.dirname(socket)))) throw new Error('that is the default Rex server\'s place: refused');
+  return socket;
+};
 export const rex = (folder, ...args) => {
-  const socket = `${folder}/rex.sock`;
+  const socket = own(folder);
   return execFileSync(REX, ['-S', `unix://${socket}`, '--autostart=false', ...args], { env: clean(folder), encoding: 'utf8' });
 };
 
@@ -33,7 +40,7 @@ export function content(folder) {
 
 export async function start(folder, made) {
   folder = path.resolve(folder);
-  const socket = `${folder}/rex.sock`;
+  const socket = own(folder);
   if (Buffer.byteLength(socket) > 100) throw new Error('the folder\'s path is too long for a socket');
   fs.mkdirSync(folder); for (const d of ['home', 'tmp', 'state']) fs.mkdirSync(`${folder}/${d}`, { mode: 0o700 });
   fs.writeFileSync(`${folder}/init.lua`, '');
@@ -63,7 +70,7 @@ export async function start(folder, made) {
 }
 
 export async function stop(folder) {
-  folder = path.resolve(folder);
+  folder = path.resolve(folder); own(folder);
   const pid = Number(fs.readFileSync(`${folder}/pid`, 'utf8'));
   const command = (() => { try { return execFileSync('/bin/ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }); } catch { return ''; } })();
   // Only the server this folder started, by its own address.
