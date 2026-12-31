@@ -13,11 +13,13 @@
 //   switch:<pane>  a pane never opened, from another one, by its `rexduo:` link
 //   back:<pane>    back to it after four other panes, which park it (`mount` says how it came)
 //   return:<s>     back from the background after that many seconds
+//   sample         two cold launches with a saved tab under `sample`, every millisecond for 4 s: the call trees of
+//                  the second are in <out>/launch-<run>.txt. Its times are the sampler's too: not for a table
 //   keys           twelve keys, 0.8 s apart, from the moment the pane is live
 //
 // Only for a simulator made for this and only for that server: `saved`, `switch`, `back` and
 // `return` save it as the app's one computer and let the app open its tabs, as a user's.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { startProxy, clock } from './proxy.mjs';
 const o = {}; for (let i = 2; i < process.argv.length; i += 2) o[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
@@ -56,7 +58,7 @@ sim('spawn', o.sim, 'defaults', 'write', 'com.apple.launchservices.schemeapprova
 const pane = (kind, n = 0) => PANES.filter((p) => p.kind === kind)[n];
 const link = (p) => `rexduo://pane?${new URLSearchParams({ server: ID, session: p.session, window: p.window, block: p.block })}`;
 
-let folder = null;
+let folder = null, out = null;
 const file = () => `${folder}/Documents/perf/link.jsonl`;
 const marks = () => { try { return fs.readFileSync(file(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 /// Waits for a mark at or after `from`; throws after `limit` seconds.
@@ -91,6 +93,12 @@ const SCENARIOS = {
     fresh(true); await settled(); away(); await sleep(Number(seconds) * 1000);
     const t = clock(); sim('launch', o.sim, BUNDLE); await mark('mount', t, 'resumed'); await mark('current', t); await sleep(5000); return t;
   },
+  async sample() {
+    fresh(true); await settled(); quietly('terminate', o.sim, BUNDLE); await sleep(1500);
+    await settled(); quietly('terminate', o.sim, BUNDLE); await sleep(1500);
+    const s = spawn('/usr/bin/sample', ['Pteron', '4', '1', '-wait', '-mayDie', '-file', `${out}`.replace(/3g__.*__/, 'launch-').replace('.json', '.txt')], { stdio: 'ignore' }), ended = new Promise((r) => s.on('exit', r));
+    await sleep(1000); const t = launch(); await mark('metadata', t); await ended; return t;
+  },
   async keys() {
     fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a', '-echoTest', 'link', '-echoStart', '0', '-echoKeys', '12', '-echoEvery', '0.8');
     const f = `${folder}/Documents/perf/link.json`; for (const end = clock() + 60000; !fs.existsSync(f) && clock() < end;) await sleep(250);
@@ -102,7 +110,7 @@ for (const profile of (o.profiles ?? '3g').split(',')) for (let run = 1; run <= 
 // Each round begins with the other app than the round before.
 for (const [path, dir] of run % 2 ? APPS : [...APPS].reverse()) {
   app = path;
-  const [scenario, arg = ''] = one.split(':'), out = `${dir}/${profile}__app-${scenario}${arg && `-${arg}`}__${run}.json`;
+  const [scenario, arg = ''] = one.split(':'); out = `${dir}/${profile}__app-${scenario}${arg && `-${arg}`}__${run}.json`;
   if (fs.existsSync(out)) continue;
   const proxy = await startProxy({ to: socket, listen: PORT, profile, tls: 'charge', deflate: o.deflate !== 'no' });
   const r = { profile, scenario: `app-${scenario}`, pane: arg, run };

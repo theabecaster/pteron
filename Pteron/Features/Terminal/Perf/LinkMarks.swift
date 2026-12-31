@@ -23,6 +23,12 @@ enum LinkMarks {
         writer.write("process", "", (Date().timeIntervalSince1970 - up) * 1000)
     }
 
+    /// When the main thread is done with the turn it is in: `turn`.
+    static func turnEnds() {
+        guard writer != nil else { return }
+        DispatchQueue.main.async { mark("turn") }
+    }
+
     /// Marks come from the main thread and the feed queue; the lines are written on one queue.
     private final class Writer: Sendable {
         private let queue = DispatchQueue(label: "dev.pteron.linkmarks", qos: .utility)
@@ -50,5 +56,6 @@ enum LinkMarks {
     #else
     @inline(__always) static func mark(_ name: StaticString, _ detail: @autoclosure () -> String = "") {}
     @inline(__always) static func process() {}
+    @inline(__always) static func turnEnds() {}
     #endif
 }

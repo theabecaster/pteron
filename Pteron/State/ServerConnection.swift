@@ -690,7 +690,7 @@ final class ServerConnection: Identifiable {
             self?.controlChanged(st)
         }
         control.onRetryScheduled = { reporter?.retryScheduled(after: $0) }
-        control.onAttempt = { reporter?.attempt($0) }
+        control.onAttempt = { LinkMarks.mark("dial"); reporter?.attempt($0) }  // PERF: the mark
         control.onDormant = { reporter?.wentDormant() }
         control.onNote = { reporter?.note($0) }
         control.onReconnected = { [weak self] _ in
@@ -895,6 +895,7 @@ final class ServerConnection: Identifiable {
         Task {
             // Stopped in the turn that started it: a removed computer must not connect.
             guard started else { return }
+            LinkMarks.mark("connect")  // PERF
             do {
                 try await control.connect()
                 lastSeq = 0
