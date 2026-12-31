@@ -119,7 +119,10 @@ a folder you name and deletes it afterwards.
 - `against.sh <worktree> <baseline results>`: another checkout's RexKit against a baseline, one
   command, about 7 minutes. A change to what the app itself asks for (`ServerConnection`) doesn't
   show there: the harness has its own copy of that order.
-- `app.mjs`: the app (a `BENCH` build, as `scripts/bench/run.sh` makes) in a throwaway simulator.
+- `app-job.sh <content folder> <results folder>`: the app itself (a `BENCH` build with `-linkMarks`), in a
+  simulator and against a server made for the batch and deleted after it. `app.mjs` runs the scenarios;
+  with `--against <Pteron.app>` two builds take turns run by run, which a claim under 0.3 s needs,
+  with 7 runs each: some moments have two usual values 0.3 s apart.
 - `compare.mjs <baseline> <new>`: the difference, for either kind of results.
 
 What the proxy models and what it leaves out is at the top of `proxy.mjs`.

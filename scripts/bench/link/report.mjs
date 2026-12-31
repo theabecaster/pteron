@@ -3,14 +3,16 @@
 // and their counts where a moment has more than one usual value.
 // `app` prints app.mjs's results: every mark from the scenario's start, or from the process's for a launch.
 import fs from 'node:fs';
-import { median, groupsText, appMoments } from './stats.mjs';
+import { median, groupsText, appMoments, appStart } from './stats.mjs';
 const [dir, what = 'table', only] = process.argv.slice(2);
 const runs = fs.readdirSync(dir).filter((f) => /^.+__.+__\d+\.json$/.test(f)).map((f) => JSON.parse(fs.readFileSync(`${dir}/${f}`)));
 const groups = new Map();
 for (const r of runs) { const k = `${r.profile}__${r.scenario}-${r.pane}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
 const show = (a) => { a = a.filter((v) => Number.isFinite(v)); return a.length ? `${Math.round(median(a))} (${Math.round(Math.min(...a))} to ${Math.round(Math.max(...a))})${groupsText(a) && `: ${groupsText(a)}`}` : ''; };
-const zero = (r) => (['switch', 'parked'].includes(r.scenario) ? r.marks.asked : r.marks.start);
-const good = (rs) => rs.filter((r) => !r.error && r.marks);
+const zero = (r) => (r.app ? appStart(r) : ['switch', 'parked'].includes(r.scenario) ? r.marks.asked : r.marks.start);
+const good = (rs) => rs.filter((r) => !r.error && (r.marks || r.app));
+// When the screen was there, or the pane was live, from the start: what `middle` sorts by.
+const seen = (r) => { if (!r.app) return (r.marks.ready ?? r.marks.typing) - zero(r); const m = appMoments(r); return m.ready ?? m.current ?? m.welcome; };
 if (what === 'app') {
   console.log('\n| Link, scenario | runs | moments, in ms |\n| --- | --- | --- |');
   for (const [k, rs] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
@@ -36,7 +38,7 @@ if (what === 'table') {
 }
 
 /// The run whose readable screen is the median.
-const middle = (rs) => { const g = good(rs).sort((a, b) => (a.marks.ready ?? a.marks.typing) - zero(a) - (b.marks.ready ?? b.marks.typing) + zero(b)); return g[g.length >> 1]; };
+const middle = (rs) => { const g = good(rs).sort((a, b) => seen(a) - seen(b)); return g[g.length >> 1]; };
 const short = (m) => (m ?? '').replace('com.superlogical.', '');
 
 if (what === 'bytes') {
@@ -79,6 +81,6 @@ if (what === 'waterfall') for (const [k, rs] of sorted) {
   const shown = rows.filter((x) => x.b > 0).sort((a, b) => a.a - b.a || a.b - b.b);
   console.log(`\n**${k.replace('__', ', ')}** (the run with the median screen; bytes down on the link)\n\n\`\`\``);
   for (const x of shown) { const a = Math.max(0, Math.round(x.a / last * W)), b = Math.max(a + 1, Math.round(x.b / last * W)); console.log(`${(x.name + (x.n ? ` ×${x.n}` : '')).padEnd(34)} ${String(Math.round(x.a)).padStart(6)} ${String(Math.round(x.b)).padStart(6)} ${String(x.bytes).padStart(8)} |${' '.repeat(a)}${'█'.repeat(b - a)}`); }
-  const at = Object.entries(r.marks).filter(([m, v]) => v > 1e12 && v >= t0).sort((a, b) => a[1] - b[1]);
+  const at = (r.app ? Object.entries(appMoments(r)).map(([m, v]) => [m, v + t0]) : Object.entries(r.marks)).filter(([, v]) => v > 1e12 && v >= t0).sort((a, b) => a[1] - b[1]);
   console.log(`marks: ${at.map(([m, v]) => `${m} ${Math.round(v - t0)}`).join(', ')}\n\`\`\``);
 }
