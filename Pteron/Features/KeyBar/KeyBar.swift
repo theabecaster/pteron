@@ -160,8 +160,15 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     private(set) var rightCaps: [KeyCap] = []
     /// Every key of the bar, left to right. Internal for tests.
     var allCaps: [KeyCap] { leftCaps + caps + pinnedCaps + rightCaps }
-    /// Ends whatever a finger holds down on the bar (`KeyCap.letGo`).
-    func letGo() { for cap in allCaps { cap.letGo() } }
+    /// Ends whatever a finger holds down on the bar (`KeyCap.letGo`), and a modifier meant for the next
+    /// key. What edits Compose's message goes on: it reaches no program.
+    func letGo() {
+        for cap in allCaps where cap.editsCompose?() != true { cap.letGo() }
+        if ctrl == .once { ctrl = .off }
+        if alt == .once { alt = .off }
+        if cmd == .once { cmd = .off }
+        if shift == .once, !composeEditing { shift = .off }
+    }
     private weak var composeCap: KeyCap?
     private weak var hideCap: KeyCap?
     /// A hairline between the scrolling keys and Return: keys scroll under it.
@@ -617,6 +624,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         cap.onRepeatEnd = { [weak self] in self?.usedModifiers() }
         cap.onDrag = { [weak self] dx, dy in self?.trackpad(dx: dx, dy: dy) }
         cap.onEngage = { [weak self] in self?.trackpadEngaged() }
+        cap.editsCompose = { [weak self] in self?.editsCompose(key) ?? false }
         return cap
     }
 
@@ -626,6 +634,12 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         cap.theme = theme
         cap.onTouchDown = { [weak self] in self?.touchDown("shortcut") }
         cap.onFire = { [weak self] in self?.fire(shortcut: s) }
+        cap.editsCompose = { [weak self] in
+            guard let self else { return false }
+            if let key = s.barKey { return self.editsCompose(key) }
+            if case .text = s.send { return self.composeEditing }
+            return false
+        }
         return cap
     }
 
@@ -921,7 +935,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     /// compose's field has the keyboard, a key that types text or Backspace edits the message.
     private func emit(_ key: String) {
         guard !blocked else { return }
-        if composeEditing, ctrl == .off, alt == .off, cmd == .off {
+        if editsCompose(key) {
             if key == "backspace" { return compose.field.deleteBackward() }
             if let text = Self.composeText(for: key) {
                 return compose.field.insertText(shift != .off ? text.uppercased() : text)
@@ -934,6 +948,13 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         if shift != .off { mods.insert(.shift) }
         let ran = KeyInput.press(barKey: key, mods: mods).map { onShortcut?($0, isRepeat) ?? false } ?? false
         if !ran, !isRepeat { onUnbound() }
+    }
+
+    /// Whether a bar key edits Compose's message now, and goes to no program (`emit`, `fire`).
+    private func editsCompose(_ key: String) -> Bool {
+        guard composeEditing else { return false }
+        if key == "paste" { return UIPasteboard.general.hasStrings }
+        return ctrl == .off && alt == .off && cmd == .off && (key == "backspace" || Self.composeText(for: key) != nil)
     }
 
     /// The text a bar key types, nil for a key that types none (a named key, a control key, a
@@ -1182,6 +1203,8 @@ final class KeyCap: UIControl {
     /// Runs once when the key is held for `holdDelay` with the finger on it; the release then
     /// sends nothing. Nil: holding is a slow tap. Only for a key that doesn't repeat.
     var onHold: (() -> Void)?
+    /// Whether the key edits Compose's message now.
+    var editsCompose: (() -> Bool)?
     var theme: TermTheme = ThemeStore.fallback { didSet { configure() } }
     var modState: KeyBar.ModState = .off { didSet { if modState != oldValue { restyle() } } }
     /// The key's height; the bar sets it (thinner under a short window).
@@ -1510,9 +1533,10 @@ final class KeyCap: UIControl {
         repeatTimer = nil
     }
 
-    /// The finger on the key counts no more: no repeat, no hold, and nothing when it lifts.
+    /// The finger on the key counts no more: no repeat, no hold, no drag, and nothing when it lifts.
     func letGo() {
         stopRepeat()
+        endEngage()
         held = true
         isHighlighted = false
     }
