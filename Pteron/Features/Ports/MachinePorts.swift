@@ -187,6 +187,7 @@ struct PortsSheet: View {
                 appWindow.portsShown = nil
             }
         }
+        .onAppear { server.readNow() }
     }
 }
 

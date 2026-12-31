@@ -90,23 +90,36 @@ final class NamedSessionsTests: XCTestCase {
         await rig.connect()
         XCTAssertEqual(named(rig), [["session:1"], []])
         XCTAssertEqual(rig.server.connectionSerial, 2, "part of the refused call may have taken effect")
+        XCTAssertNil(rig.fake.lastHello?["reconnect_token"], "and the client it took effect for isn't gone on with")
         await rig.server.bootstrap()
         XCTAssertEqual(named(rig), [["session:1"], [], []])
+        rig.fake.onRequest { $0.method == "session.bootstrap" ? .error(code: "internal", status: 500) : nil }
+        await rig.server.bootstrap()
+        XCTAssertEqual(rig.server.control.state, .connected, "a later sync's refusal leaves what shows")
+        XCTAssertNotNil(rig.server.lastError)
     }
 
-    func testASyncThatIsAlwaysRefusedDoesNotLoop() async throws {
+    func testAConnectionThatIsRefusedEverySyncStopsUntilTryAgain() async throws {
         let rig = try await Rig(revision: 18)
         defer { rig.stop() }
         rig.server.savedSessions = { ["session:1"] }
         rig.fake.onRequest { $0.method == "session.bootstrap" ? .error(code: "internal", status: 500) : nil }
         rig.server.start()
-        let twice = await eventually { rig.fake.count("session.bootstrap") == 2 && !rig.server.syncing }
-        XCTAssertTrue(twice)
-        // Longer than the wait before the first retry.
-        try await Task.sleep(for: .seconds(2))
+        let stopped = await eventually { rig.server.control.retryStopped && rig.server.phase != .online }
+        XCTAssertTrue(stopped)
         XCTAssertEqual(named(rig), [["session:1"], []])
-        XCTAssertEqual(rig.server.connectionSerial, 2)
-        XCTAssertNotNil(rig.server.lastError)
+        XCTAssertFalse(rig.server.synced)
+        rig.fake.onRequest { r in
+            switch r.method {
+            case "session.bootstrap": return .result(ServerEventsTests.bootstrap(["session:1"]))
+            case "session.attach": return .result(["view": ServerEventsTests.view("session:1")])
+            default: return nil
+            }
+        }
+        rig.server.retryNow()
+        await rig.settle()
+        XCTAssertEqual(named(rig), [["session:1"], [], []])
+        XCTAssertEqual(rig.server.sessions.map(\.id), ["session:1"])
     }
 
     // MARK: What is heard while a sync is out
@@ -151,31 +164,93 @@ final class NamedSessionsTests: XCTestCase {
         XCTAssertEqual(rig.server.views["session:1"]?.revision, 4)
     }
 
+    func testASessionThePersonMakesDuringASyncStays() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let sync = await syncing(rig)
+        rig.fake.reply("session.create", ["session_id": "session:3"])
+        let made = await rig.server.createSession(label: "new")
+        await sync.value
+        XCTAssertEqual(made, "session:3")
+        XCTAssertEqual(rig.server.sessions.map(\.id), ["session:1", "session:2", "session:3"])
+    }
+
+    // MARK: What is heard while one session or the list is read
+
+    func testAViewOfASessionThatWentIsNotTaken() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        let server = rig.server
+        rig.fake.forget()
+        for m in ["session.view", "session.attach"] { rig.fake.delay(m, seconds: 1) }
+        let reads = [Task { await server.reloadView("session:2") }, Task { await server.attach("session:2") }]
+        let out = await eventually { rig.fake.count("session.view") + rig.fake.count("session.attach") == 2 }
+        XCTAssertTrue(out)
+        rig.fake.send(event: "session_destroyed", ["session_id": "session:2"])
+        for r in reads { await r.value }
+        XCTAssertEqual(server.sessions.map(\.id), ["session:1"])
+        XCTAssertNil(server.views["session:2"])
+    }
+
+    func testAListReadIsOlderThanWhatCameAndWentMeanwhile() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.fake.delay("session.list", seconds: 1)
+        rig.server.reloadSessionList()
+        let out = await eventually { rig.fake.count("session.list") == 1 }
+        XCTAssertTrue(out)
+        rig.fake.send(event: "session_destroyed", ["session_id": "session:2"])
+        rig.fake.send(event: "session_created", ["session": ["session_id": "session:3", "label": "new"] as JSONObject])
+        let read = await eventually { rig.server.sessionListTask == nil && rig.server.views["session:3"] != nil }
+        XCTAssertTrue(read)
+        XCTAssertEqual(rig.server.sessions.map(\.id), ["session:1", "session:3"])
+        XCTAssertEqual(rig.fake.count("session.list"), 1)
+    }
+
     // MARK: Putting the two together
 
     private func view(_ id: String, _ revision: Int) -> SessionView { SessionView(["session_id": id, "revision": revision]) }
 
+    private func entries(_ ids: String...) -> [SessionEntry] { ids.map { SessionEntry(id: $0, label: "") } }
+
     func testTheNewerOfTwoViewsCounts() {
-        var news = SyncNews()
-        news.read(view("a", 5))
-        news.read(view("a", 4))
-        news.read(view("b", 1))
-        let views = news.views(["a": view("a", 3), "b": view("b", 2), "c": view("c", 9)])
+        var news = SessionNews()
+        let asked = news.ask()
+        news.noteRead(view("a", 5))
+        news.noteRead(view("a", 4))
+        news.noteRead(view("b", 1))
+        let views = news.views(["a": view("a", 3), "b": view("b", 2), "c": view("c", 9)], since: asked)
         XCTAssertEqual(views.mapValues(\.revision), ["a": 5, "b": 2, "c": 9])
     }
 
-    func testAnAnswerForASessionThatWentIsNotTaken() {
-        var news = SyncNews()
-        news.went("a")
-        news.read(view("a", 5))
-        XCTAssertEqual(news.views(["a": view("a", 4)]), [:])
-        XCTAssertEqual(news.sessions([SessionEntry(id: "a", label: "")], now: [SessionEntry(id: "a", label: "")]), [])
+    func testAnAnswerForASessionThatWentIsNotTakenAlsoWhenItIsBack() {
+        var news = SessionNews()
+        let asked = news.ask()
+        news.noteRead(view("a", 5))
+        news.noteWent("a")
+        XCTAssertEqual(news.views(["a": view("a", 4)], since: asked), [:])
+        XCTAssertEqual(news.sessions(entries("a"), now: entries("a"), since: asked), [])
+        news.noteCame("a")
+        XCTAssertTrue(news.hasGone("a", since: asked), "a view asked for before is of what closed")
+        XCTAssertEqual(news.sessions([], now: entries("a", "old"), since: asked), entries("a"))
     }
 
-    func testASessionUndoCloseBringsBackStays() {
-        var news = SyncNews()
-        news.went("a")
-        news.came("a")
-        XCTAssertEqual(news.sessions([], now: [SessionEntry(id: "a", label: ""), SessionEntry(id: "old", label: "")]).map(\.id), ["a"])
+    /// Two questions are out: each answer is held against what came after its own question.
+    func testNewsCountsOnlyForWhatWasAskedBeforeIt() {
+        var news = SessionNews()
+        let first = news.ask()
+        news.noteWent("a")
+        let second = news.ask()
+        XCTAssertTrue(news.hasGone("a", since: first))
+        XCTAssertFalse(news.hasGone("a", since: second))
+        news.answered()
+        XCTAssertTrue(news.hasGone("a", since: first), "one is still out")
+        news.answered()
+        XCTAssertFalse(news.hasGone("a", since: first), "nothing is kept")
+        news.noteWent("b")
+        XCTAssertFalse(news.hasGone("b", since: second))
     }
 }

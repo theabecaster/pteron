@@ -76,8 +76,7 @@ final class ServerEventsTests: XCTestCase {
             }
         }
 
-        init(revision: Int?, serverRevision: Int? = nil, creators: FakeRexServer.Reply? = nil, lock: AppLock? = nil,
-             frontHold: FrontHold = FrontHold()) async throws {
+        init(revision: Int?, serverRevision: Int? = nil, creators: FakeRexServer.Reply? = nil, lock: AppLock? = nil) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: serverRevision ?? revision)
             let address = try await fake.start()
             let name = "ServerEventsTests-\(UUID().uuidString)"
@@ -93,7 +92,7 @@ final class ServerEventsTests: XCTestCase {
             policy.jitter = 0
             server = ServerConnection(config: ServerConfig(name: "Desk", url: address), prefs: prefs,
                                       notifier: model.notifier, deviceID: "a1b2c3d4",
-                                      governor: ReconnectGovernor(policy: policy), frontHold: frontHold)
+                                      governor: ReconnectGovernor(policy: policy))
             script(creators: creators ?? .result(ServerEventsTests.creators()))
         }
 

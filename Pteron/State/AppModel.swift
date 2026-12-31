@@ -896,8 +896,8 @@ final class AppModel {
     /// while the path has not been reported. Tests answer for it.
     @ObservationIgnored var launchPathExpensive: @MainActor () -> Bool? = { nil }
 
-    /// The user went for something that may be on any computer (the waiting agent, the palette, the
-    /// sidebar): none waits its turn, and none keeps its reads behind the pane on screen.
+    /// The user went for something that may be on any computer (the waiting agent, the palette, a list
+    /// of agents): none waits its turn, and none keeps its reads behind the panes on screen.
     func readEverythingNow() {
         startAllWaiting()
         for s in servers { s.readNow() }
@@ -909,7 +909,7 @@ final class AppModel {
         leadWait?.cancel()
         lead = nil
         laterTurns = []
-        for id in Array(waitingToStart) { startWaiting(id) }
+        for id in Array(waitingToStart) { startNow(id) }
     }
 
     /// The computer the others wait for, until it has settled or a second has passed.
@@ -960,23 +960,16 @@ final class AppModel {
                 guard !Task.isCancelled, let self else { return }
                 // Nothing starts in the background: the return starts whoever still waits.
                 if self.inBackground { continue }
-                self.startWaiting(t.id)
+                self.startNow(t.id)
             }
         }
     }
 
-    /// Starts a server that waits its turn, now: its turn came, or the app is back from the
-    /// background. Nothing for a server that is not waiting.
-    private func startWaiting(_ id: UUID) {
+    /// Starts a server that waits its turn, now: its turn came, the user opened it, or the app
+    /// is back from the background. Nothing for a server that is not waiting.
+    func startNow(_ id: UUID) {
         guard waitingToStart.remove(id) != nil, let s = server(id) else { return }
         startServer(s)
-    }
-
-    /// The user asked something of this computer: it doesn't wait its turn, and its sync doesn't
-    /// wait for the pane on screen.
-    func startNow(_ id: UUID) {
-        server(id)?.readNow()
-        startWaiting(id)
     }
 
     /// The app's scene is on its way to the screen (its first `.inactive` or `.active` phase):
@@ -1424,7 +1417,7 @@ final class AppModel {
         // An action for a computer that waits its turn at a launch: it waits no longer. Not in
         // the background, where nothing starts: the short connection below serves there. Nor for a
         // notification, whose tap makes one connection and no second beside it.
-        if !inBackground, !fromNotification { startNow(server.id) } else { server.readNow() }
+        if !inBackground, !fromNotification { startNow(server.id) }
         if mayConnect, !inBackground, server.control.state == .connected { return LiveActionChannel(server) }
         // The sample computer: a short connection of its own, inside the app.
         if server.isSample {

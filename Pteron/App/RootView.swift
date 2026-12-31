@@ -157,7 +157,6 @@ struct RootView: View {
             // does, unless another tab was picked.
             .onChange(of: drawerShown) { _, shown in
                 if shown {
-                    model.readEverythingNow()
                     tabUnderDrawer = appWindow.selection
                     if PaneBottom.softwareKeyboard(keyboardHeight - min(composeRoom, keyboardPad)) { panes.setUnderDrawer(true) }
                 } else {
@@ -649,7 +648,6 @@ struct RootView: View {
         Haptic.tap()
         sidebar.resolve(inline: inline)
         sidebar.toggle()
-        if sidebar.open { model.readEverythingNow() }
     }
 
     /// The left-edge swipe brings the sidebar back.
@@ -657,7 +655,6 @@ struct RootView: View {
         guard prefs.navigation == .sidebar else { return }
         Haptic.threshold()
         sidebar.reveal()
-        model.readEverythingNow()
     }
 
     /// Next Agent, and Jump to Waiting (`waitingOnScreen`).

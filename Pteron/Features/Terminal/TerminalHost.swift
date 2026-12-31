@@ -206,12 +206,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
-    /// Whether this pane, on screen, waits for a screen of its stream (`FrontHold`). Nil where the
-    /// pane has no server (a replay).
-    var onArrival: ((FrontHold.Arrival) -> Void)?
-    /// The stream starts anew: it is live before its screen is here.
-    private var startsAnew = false
-
     /// The pane's size with the software keyboard down, from the layout around it; nil when
     /// that isn't known. The grid is fitted to its height while the keyboard covers the pane.
     private var restSize: CGSize?
@@ -2230,7 +2224,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         guard !changingTraits else { return }
         composeSlot.onScreen = isFrontPane
         if window == nil {
-            onArrival?(.lost)
             stopKeyRepeats()
             // Off screen: no new size is claimed for a pane nobody sees. A fold brings it back
             // in a moment; otherwise `stop()` gives the pane back.
@@ -2358,7 +2351,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func park() {
         guard !isParked else { return }
         isParked = true
-        onArrival?(.lost)
         dropPicture()
         runCopy.drop()
         isWarm = false
@@ -2478,7 +2470,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func stop() {
         isParked = false
         isWarm = false
-        onArrival?(.lost)
         dropPicture()
         if away.end() { endAway() }
         loader?.removeFromSuperview()
@@ -2986,7 +2977,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             return false
         case .ready:
             snapshotReady()
-            onArrival?(.arrived)
         case .end(let complete):
             guard complete else {
                 dropPicture()
@@ -2994,7 +2984,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 return true
             }
             snapshotArrived()
-            onArrival?(.arrived)
             // One contiguous copy, made while the parts are freed (`SnapshotBuffer.take`).
             let serial = stream.snapshotSerial
             let taken = term.restoreSnapshot(snapshot.take()) { [weak self] ok in
@@ -3015,7 +3004,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func streamSnapshot(_ text: String) {
         if lastCurrent != nil { changedSinceCurrent = true }
         PerfProbe.active?.seedReceived(text.utf8.count, host: self)  // PERF
-        onArrival?(.arrived)
         term.feed(text: text)
         term.whenParsed { [weak self] in self?.screenArrived() }
         PerfProbe.active?.seedParsed(host: self)  // PERF
@@ -3207,7 +3195,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         windowPanes?.screenNews()
         // A fresh start says the size again, after its snapshot: until then none is known.
         if status == .connecting { serverSizeReported = false }
-        noteArrival(status)
         switch status {
         case .live:
             #if DEBUG || BENCH
@@ -3250,24 +3237,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         case .reconnecting, .failed: showStatus("Reconnecting…", after: Self.statusDelay)
         // RexKit's words are for logs; the pane on screen is the one that closed.
         case .ended: showStatus(Messages.thisPaneClosed)
-        }
-    }
-
-    /// A fresh start is live before its snapshot has come, a RESUME shows what the pane has. A screen
-    /// that comes as text, after a snapshot this phone couldn't take, isn't waited for.
-    private func noteArrival(_ status: TerminalStream.Status) {
-        guard window != nil else { return }
-        switch status {
-        case .connecting:
-            startsAnew = true
-            onArrival?(stream.ghosttySnapshotFailed ? .lost : .awaited)
-        case .reconnecting:
-            startsAnew = false
-            onArrival?(.awaited)
-        case .live:
-            if !startsAnew { onArrival?(.arrived) }
-        case .failed, .ended:
-            onArrival?(.lost)
         }
     }
 

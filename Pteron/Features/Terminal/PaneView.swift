@@ -138,7 +138,6 @@ struct PaneHostView: UIViewRepresentable {
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
         host.changes = PaneChanges(server: server, sessionID: sessionID, blockID: blockID, compose: model?.compose)
         host.ports = PanePorts(server: server, sessionID: sessionID, blockID: blockID)
-        host.onArrival = { [weak server, blockID] in server?.frontHold.note(blockID, $0) }
         host.ports?.typed = { [weak model] text, browser in model?.ports.go(text, from: browser) }
         #if DEBUG
         host.ports?.testModel = model

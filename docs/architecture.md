@@ -866,8 +866,8 @@ badge, no prompt, nothing made or sent until the tap.
 
 ### What a launch and a sync ask of the tunnel
 
-Everything here but the first-read rule and the pane on screen's applies only on an expensive path
-(cellular or a hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
+Everything here but the order of the first reads, the names, the news and the keymap, and what is said of a slow
+link, applies only on an expensive path (cellular or a hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
 Under a VPN such as Tailscale `NWPath.isExpensive` says no on cellular, so the phone's interfaces
 are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired interface leads out.
 
@@ -885,6 +885,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   a new session start that computer in the same turn; an action on a notification starts nothing, and uses the app's
   connection when there is one and its own short one otherwise; the link to whoever waits, the palette and
   a pull to refresh start every computer.
+- **A sync's `session.bootstrap` is the first request of every connection.** It leaves in the turn of the
+  welcome (`ServerConnection.beginSync`, `RexControl.callNow`), ahead of a pane's stream or anything else
+  that waited for the connection (`observeConnected`).
 - **The session on screen is read first**, on every path (`ServerConnection.shownFirst`).
 - **A sync names the sessions the computer had when last seen** (`ServerConnection.sessionsToName`):
   `session.bootstrap` attaches them and answers with their views, so the tabs show one round trip
@@ -894,40 +897,38 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   - Only what the answer lists counts as attached. Every other session of the computer is attached
     at once with a call of its own: new ones, those past the bound, and all of them with a server that
     answers with none.
-  - A server that refuses such a call may have carried out part of it, so the connection is dropped
-    and made again after the usual wait (`RexControl.reconnect(after:)`), and that computer's syncs
-    name nothing for as long as the app runs. A refusal with nothing named ends the sync and
-    keeps the connection.
-- **What is heard during a sync is newer than its answer** (`SyncNews`): a session that went stays
-  gone, one that was made stays, and of two views of a session the one with the higher revision
-  shows. When the order changed meanwhile the list is read once more.
-- **On a slow link a sync's other reads wait for the first screen of the pane on screen**
-  (`FrontHold`). Slow is one word, `RexControl.linkIsSlow`: an expensive path, or a server that took
-  100 ms or longer to answer the hello, until a call is answered faster; a sync asks it once, when
-  its answer is in. The sync then makes the calls the tabs need (`session.attach` for the sessions its answer lacks)
-  and shows them (`synced`). The creators' list, the panes' metadata and ports, the hosts, the
-  version, whoami and the keymap wait, so none of them stands in front of the pane's ticket and its
-  snapshot.
-  - It waits only for a pane on screen whose stream has no current screen on this connection
-    (`TerminalHost.onArrival`), or, for half a second, for the pane of a tab that comes on screen
-    in this turn, as at a launch. With no such pane, on the sample computer, and for a pane whose
-    screen comes as text because this phone couldn't take its snapshot, there is no wait.
-  - It ends with the pane's snapshot at READY, a RESUME's welcome or the screen as text; when the
-    pane fails, closes or leaves the screen; when the connection drops; in the background; when
-    another sync is asked for (a pull to refresh); after 3 s; and when the person goes for anything
-    else (`ServerConnection.readNow`): another tab or pane, the palette, the sidebar or the session
-    popover, Jump to Waiting, a link, a notification or an action from the watch. Asked for before
-    the wait began, there is none.
-  - Then the reads go in the order they are missed: the panes on screen, every other pane's
-    statuses, titles and processes, the creators' list, the ports, then hosts, version and whoami
-    together, then the keymap. Nothing is marked as read before it was, so what a lost
-    connection cut off is read by the next one's sync. One connection waits once.
-  - A fast link keeps the order it had: the creators' list first, hosts, version and whoami one
-    after the other, and no wait.
+  - A server that refuses such a call may have carried out part of it, so the connection is closed and made
+    again after the usual wait, as a new client without the token (`RexControl.startOver`), and that
+    computer's syncs name nothing for as long as the app runs. When the first sync of a connection is refused
+    with nothing named, the connection is given up until Try Again. A later sync's refusal keeps the connection
+    and what shows.
+- **What is heard while a question is out is newer than its answer** (`SessionNews`, for a sync, a list
+  and one session's view): a session that went stays gone, one that came stays, and of two views of a
+  session the one with the higher revision shows. When the order changed during a sync the list is read once more.
+- **On a slow link a sync's other reads wait for the first screens of the panes on screen**
+  (`ServerConnection.firstScreens`). Slow is one word, `RexControl.linkIsSlow`: an expensive path, or a
+  server that took 100 ms or longer to answer the hello, or the ping after a change of route, until a call
+  is answered faster. The sync first makes the calls the tabs need (`session.attach` for the sessions its answer
+  lacks) and shows them (`synced`). The creators' list, the panes' metadata and ports, the hosts, the version,
+  whoami and the keymap wait, so none of them stands in front of a pane's ticket and its snapshot.
+  - A pane's stream says whether its first screen is owed (`TerminalStream.owesFirstScreen`): from a fresh
+    start until READY or the screen as text, also over a RESUME that goes on with that snapshot, and not after a
+    RESUME over a screen that is there. While no pane is up, as right after the tabs came in, the sync waits half
+    a second for one. A connection's syncs wait 3 s in all. The sample computer's don't wait.
+  - The wait ends early when the person goes for what shows the reads (`ServerConnection.readNow`): the
+    palette, the sidebar, the agents, the ports, the session popover, Jump to Waiting, Next Agent and a pull to
+    refresh. Asked for before the wait, there is none. Another tab or pane is no reason: it is then the one on
+    screen. It also ends when the link turns out to be fast.
+  - When the connection or the foreground is lost, or another sync is asked for, the waiting one sends nothing
+    more: the next connection's sync, the return's or the other one reads everything.
+  - Then the reads go in the order they are missed: the panes' metadata, the creators' list, the ports, then
+    hosts, version and whoami together, then the keymap. What closed during the wait isn't read.
+  - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
+    after the other.
 - **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when
   the sync's answer names the process and the file (`server_status.config.hash`) of the last whole
   read, asked by the same client at the same revision. The client counts because the server keeps
-  the actions the app declares with this call by client. A server without a file is always asked.
+  the actions the app declares with this call by client. A server without a file, or one that named no client, is always asked.
 - **On cellular a sync's reads go four at a time** (`CallGate`, `ServerConnection.syncCalls`,
   `ReconnectPolicy.syncCalls`): one `session.attach` for each session the sync's answer lacks, then `program_status`,
   `title` and `process` for each pane on screen, `program_status` for every other pane, their

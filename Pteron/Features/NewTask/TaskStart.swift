@@ -43,7 +43,7 @@ extension ServerConnection {
         }
         guard let session, let window = made?.str("window_id"),
               let block = (made?["block_ids"] as? [Any])?.first as? String else { throw RexError.local("no tab in the answer") }
-        if !sessions.contains(where: { $0.id == session }) { sessions.append(SessionEntry(id: session, label: "")) }
+        sessionCame(session, label: "")
         return StartedTask(session: session, window: window, block: block)
     }
 
@@ -54,8 +54,7 @@ extension ServerConnection {
             if views[made.session] == nil { await attach(made.session) }
             if views[made.session]?.window(made.window) != nil { return true }
             do {
-                let r = try await control.call("session.view", ["session_id": made.session])
-                let view = SessionView(r.obj("view") ?? r)
+                let view = try await readView(made.session)
                 guard view.window(made.window) != nil else { return false }
                 // Without the attach its panes could show nothing.
                 guard views[made.session] != nil else { return nil }

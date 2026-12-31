@@ -465,7 +465,7 @@ final class KeymapStore {
     @ObservationIgnored private var instance: String?
     /// The client and the revision of the last read: the server keeps the actions it was told
     /// (`client.keymap`) by client.
-    @ObservationIgnored private var readAs: (client: String?, revision: Int)?
+    @ObservationIgnored private var readAs: (client: String, revision: Int)?
     @ObservationIgnored private var loading = false
     /// A read was asked for while one was out.
     @ObservationIgnored private var changedMeanwhile = false
@@ -562,10 +562,10 @@ final class KeymapStore {
 
     /// Reads again unless the server, as a sync's answer names it (`server_status`), still has what
     /// the last read brought: the same process, the same file, asked by the same client at the same
-    /// revision. A server without a file, or that names neither, is always read.
+    /// revision. A server without a file, or one that names no process or no client, is always read.
     func load(ifNot process: String?, hash newHash: String?) async {
         if isCurrent, let process, !process.isEmpty, let newHash, !newHash.isEmpty, process == instance, newHash == hash,
-           let readAs, readAs == (control.clientID, control.negotiatedRevision) { return }
+           let readAs, readAs.client == control.clientID, readAs.revision == control.negotiatedRevision { return }
         await load()
     }
 
@@ -590,7 +590,7 @@ final class KeymapStore {
             let c = r.obj("config")
             hash = c?.str("hash")
             instance = c?.str("instance_id")
-            readAs = (control.clientID, control.negotiatedRevision)
+            readAs = control.clientID.map { ($0, control.negotiatedRevision) }
             luaActions = LuaAction.list(in: r)
             apply(Self.bindings(in: r))
             isCurrent = !changedMeanwhile
