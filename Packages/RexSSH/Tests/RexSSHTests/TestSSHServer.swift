@@ -13,6 +13,9 @@ final class TestSSHServer: @unchecked Sendable {
     enum Socket: Sendable {
         /// A server on 127.0.0.1, as Rex's socket would be.
         case port(Int)
+        /// A server on a Unix socket of this Mac. `hidesOffer`: the request for the upgrade gets
+        /// there without its offer to take compressed messages.
+        case unix(String, hidesOffer: Bool = false)
         /// Called with everything received so far, until it returns something, which is sent.
         /// Then comes `then`.
         case script(@Sendable (Data) -> Data?, then: Then = .nothing)
@@ -25,6 +28,9 @@ final class TestSSHServer: @unchecked Sendable {
         /// Says that nothing more comes, and then nothing at all, not even that the channel is
         /// closed when the client closes it.
         case endsItsSide
+        /// Called with everything that came after what it answered first, until it returns
+        /// something. That is sent, and `cuts` closes the channel behind it.
+        case hears(@Sendable (Data) -> (Data, cuts: Bool)?)
     }
 
     struct Offer: Equatable {
@@ -193,15 +199,27 @@ final class TestSSHServer: @unchecked Sendable {
             }
             if !held { go.succeed(()) }
             return go.futureResult.flatMap { child.setOption(.autoRead, value: false) }.flatMapThrowing {
-                try child.pipeline.syncOperations.addHandlers([SSHBytes(), Script(script, then: then)])
+                let sender = Script(script, then: then) { n in self.lock.withLock { self._sentToClient += n } }
+                try child.pipeline.syncOperations.addHandlers([SSHBytes(), sender])
             }
-        case .port(let port):
-            return ClientBootstrap(group: child.eventLoop)
-                .channelOption(.autoRead, value: false)
-                .connect(host: "127.0.0.1", port: port)
+        case .port, .unix:
+            let bootstrap = ClientBootstrap(group: child.eventLoop).channelOption(.autoRead, value: false)
+            let connected: EventLoopFuture<any Channel>, hidesOffer: Bool
+            switch socket {
+            case .unix(let path, let hides): (connected, hidesOffer) = (bootstrap.connect(unixDomainSocketPath: path), hides)
+            case .port(let port): (connected, hidesOffer) = (bootstrap.connect(host: "127.0.0.1", port: port), false)
+            case .script: return child.eventLoop.makeFailedFuture(NoSuchSocket())
+            }
+            return connected
                 .flatMap { target in
                     child.setOption(.autoRead, value: false).flatMapThrowing {
                         let (a, b) = Glue.pair()
+                        if hidesOffer {
+                            // A header nobody knows, in the first bytes and as long as it was.
+                            a.changesFirst = { b in
+                                ByteBuffer(string: String(buffer: b).replacingOccurrences(of: "Sec-WebSocket-Extensions:", with: "X-Hidden-From-The-Server:"))
+                            }
+                        }
                         b.passed = { n in self.passed(n, child.parent!) }
                         try child.pipeline.syncOperations.addHandlers([SSHBytes(), a])
                         try target.pipeline.syncOperations.addHandler(b)
@@ -213,18 +231,33 @@ final class TestSSHServer: @unchecked Sendable {
 
     /// Bytes for the client went out on `connection`: new keys when it is time.
     private func passed(_ n: Int, _ connection: any Channel) {
+        lock.withLock { _sentToClient += n }
         guard rekeyEvery > 0 else { return }
         let due = lock.withLock {
             sent += n
             return sent >= rekeyEvery
         }
-        guard due, let ssh = try? connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self) else { return }
+        if due { renewKeys(connection) }
+    }
+
+    /// Asks for new keys on the newest connection, now.
+    func rekey() {
+        guard let connection = lock.withLock({ connections.last }) else { return }
+        connection.eventLoop.execute { self.renewKeys(connection) }
+    }
+
+    private func renewKeys(_ connection: any Channel) {
+        guard let ssh = try? connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self) else { return }
         // The library's test-only call stops the process in any state but this one.
         let state = Mirror(reflecting: ssh).children.first { $0.label == "stateMachine" }?.value as? SSHConnectionStateMachine
         guard state?.isActive == true, (try? ssh._rekey()) != nil else { return }
         lock.withLock { sent = 0; _rekeys += 1 }
     }
     private var sent = 0
+    private var _sentToClient = 0
+    /// The bytes that servers and scripts sent through the channels to the client. A script's count
+    /// once the channel's window took them.
+    var sentToClient: Int { lock.withLock { _sentToClient } }
 
     private struct Judge: NIOSSHServerUserAuthenticationDelegate {
         let server: TestSSHServer
@@ -323,11 +356,14 @@ private final class Script: ChannelInboundHandler {
     typealias OutboundOut = ByteBuffer
     private let script: @Sendable (Data) -> Data?
     private let then: TestSSHServer.Then
+    private let passed: @Sendable (Int) -> Void
     private var got = Data()
     private var answered = false
-    init(_ script: @escaping @Sendable (Data) -> Data?, then: TestSSHServer.Then) {
+    private var heard = false
+    init(_ script: @escaping @Sendable (Data) -> Data?, then: TestSSHServer.Then, passed: @escaping @Sendable (Int) -> Void) {
         self.script = script
         self.then = then
+        self.passed = passed
     }
 
     func channelActive(context: ChannelHandlerContext) {
@@ -336,15 +372,36 @@ private final class Script: ChannelInboundHandler {
     }
 
     func channelReadComplete(context: ChannelHandlerContext) {
-        if !answered || then == .nothing { context.read() }
+        switch then {
+        case .nothing, .hears: context.read()
+        case .readsNoMore, .endsItsSide: if !answered { context.read() }
+        }
+    }
+
+    /// In pieces, so that `passed` says how far the client let it come.
+    private func send(_ out: Data, _ context: ChannelHandlerContext) {
+        var left = ByteBuffer(bytes: out)
+        while let piece = left.readSlice(length: min(left.readableBytes, 16_384)), piece.readableBytes > 0 {
+            let (passed, n) = (passed, piece.readableBytes)
+            context.write(wrapOutboundOut(piece)).whenSuccess { passed(n) }
+        }
+        context.flush()
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         got.append(contentsOf: unwrapInboundIn(data).readableBytesView)
-        guard !answered, let out = script(got) else { return }
+        if answered {
+            guard !heard, case .hears(let hears) = then, let (out, cuts) = hears(got) else { return }
+            heard = true
+            send(out, context)
+            if cuts { context.close(promise: nil) }
+            return
+        }
+        guard let out = script(got) else { return }
         answered = true
-        context.writeAndFlush(wrapOutboundOut(ByteBuffer(bytes: out)), promise: nil)
-        guard then == .endsItsSide else { return }
+        got = Data()
+        send(out, context)
+        guard case .endsItsSide = then else { return }
         context.close(mode: .output, promise: nil)
         context.channel.parent?.setOption(.autoRead, value: false).whenFailure { _ in }
     }
@@ -360,6 +417,7 @@ final class Glue: ChannelDuplexHandler {
     private var context: ChannelHandlerContext?
     private var wantsRead = false
     var passed: ((Int) -> Void)?
+    var changesFirst: ((ByteBuffer) -> ByteBuffer)?
 
     static func pair() -> (Glue, Glue) {
         let a = Glue(), b = Glue()
@@ -386,7 +444,8 @@ final class Glue: ChannelDuplexHandler {
     func channelActive(context: ChannelHandlerContext) { context.read(); context.fireChannelActive() }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        let bytes = unwrapInboundIn(data)
+        var bytes = unwrapInboundIn(data)
+        if let change = changesFirst { (bytes, changesFirst) = (change(bytes), nil) }
         guard let other = partner?.context else { return }
         other.write(wrapOutboundOut(bytes), promise: nil)
         passed?(bytes.readableBytes)
