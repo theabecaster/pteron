@@ -726,6 +726,7 @@ final class ServerConnection: Identifiable {
         if st != .connected { prompts.onDropped?() }
         switch st {
         case .connected:
+            LinkMarks.mark("welcome")  // PERF
             connectionSerial += 1
             agentsWentStale()
             // Nothing reads the bars back, and reports from before may be stale.
@@ -1265,6 +1266,7 @@ final class ServerConnection: Identifiable {
         }
         do {
             let r = try await control.call("session.bootstrap", ["event_scope": "all", "attach_session_ids": [String]()])
+            LinkMarks.mark("bootstrap")  // PERF
             if let st = r.obj("server_status"), let ts = st.obj("tailscale") {
                 hostName = ts.str("dns_name")
             }
@@ -1328,6 +1330,7 @@ final class ServerConnection: Identifiable {
             // Sessions and tabs are in: the app can show them while metadata loads.
             if !synced, control.state == .connected {
                 synced = true
+                LinkMarks.mark("tabs")  // PERF
                 firstSynced?()
                 recovering = false
             }
@@ -1343,6 +1346,7 @@ final class ServerConnection: Identifiable {
                 identity = ServerIdentity(status: r.obj("server_status"), version: nil, whoami: who, sessions: nil, clients: nil)
             }
             await keymap.load()
+            LinkMarks.mark("metadata")  // PERF
             lastError = nil
             // `stale`: the app may have left, or a gap shown, while this was read.
             if stale == agentsStale, !syncAgain, control.state == .connected { wholeRead = connection }
@@ -1395,6 +1399,7 @@ final class ServerConnection: Identifiable {
                 return
             }
             self.capabilities.creatorsLoaded(r, serial: serial)
+            LinkMarks.mark("creators")  // PERF
             if let catalog = self.capabilities.catalog { self.keymap.know(catalog) }
             // The panes' ports are read once the server is known to list them.
             self.refreshPortRows()

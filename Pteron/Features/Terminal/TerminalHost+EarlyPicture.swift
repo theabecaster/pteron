@@ -94,6 +94,7 @@ extension TerminalHost {
     /// The snapshot arriving now is past its READY record.
     func snapshotReady() {
         early.ready = (snapshot.count, stream.snapshotSerial)
+        LinkMarks.mark("ready", stream.blockID)  // PERF
         let work = DispatchWorkItem { [weak self] in self?.makePicture() }
         early.work = work
         DispatchQueue.main.asyncAfter(deadline: .now() + early.delay, execute: work)
@@ -152,6 +153,7 @@ extension TerminalHost {
         early.view = view
         insertSubview(view, belowSubview: statusLabel)
         layoutPicture()
+        LinkMarks.mark("picture", stream.blockID)  // PERF
         letGoOfKeys()
         // The keys typed so far were typed at another screen, and none is typed at this one.
         stream.screenCovered()

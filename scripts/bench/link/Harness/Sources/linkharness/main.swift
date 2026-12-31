@@ -8,6 +8,9 @@
 //   parked  launch on the pane, park it, wait, come back to it
 //   key     launch on `shell`; one key as soon as keys go, while the sync runs, then ten at rest
 //
+// LINK_TRY=creators,panes : what an order costs. `creators` asks for `block_creator.list`, `panes` for
+// every pane's title, status and process, only once the open pane has its screen. Not what the app does.
+//
 // It differs from the app: nothing is drawn (READY counts when its bytes were read), no fit claim,
 // `client.keymap` is asked without the app's list of actions, and there is one computer.
 import Foundation
@@ -70,7 +73,7 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
         mark("welcome")
         let r = try await control.call("session.bootstrap", ["event_scope": "all", "attach_session_ids": [String]()])
         mark("bootstrap")
-        creators = Task { _ = try? await control.call("block_creator.list"); mark("creators") }
+        creators = Task { if later("creators") { await screen() }; _ = try? await control.call("block_creator.list"); mark("creators") }
         let ids = (r.obj("attach_all")?.arr("sessions") ?? []).compactMap { $0.str("session_id") }
         var views: [String: SessionView] = [:]
         await withTaskGroup(of: SessionView?.self) { g in
@@ -85,6 +88,7 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
             }
         }
         rest = Task {
+            if later("panes") { await screen() }
             await withTaskGroup(of: Void.self) { g in
                 for p in panes { for m in ["program_status", "title", "process"] { g.addTask { await self.read(p, m) } } }
             }
@@ -97,6 +101,11 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
             mark("metadata")
         }
     }
+
+    let tries = Set((ProcessInfo.processInfo.environment["LINK_TRY"] ?? "").split(separator: ",").map(String.init))
+    func later(_ what: String) -> Bool { tries.contains(what) }
+    /// Waits until the first pane opened has its screen.
+    func screen() async { while keep.first?.ready == nil { try? await Task.sleep(for: .milliseconds(5)) } }
 
     func view(_ id: String) async -> SessionView? {
         guard let r = try? await control.call("session.attach", ["session_id": id]), let v = r.obj("view") else { return nil }
