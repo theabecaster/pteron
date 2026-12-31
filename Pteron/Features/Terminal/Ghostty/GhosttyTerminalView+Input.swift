@@ -552,11 +552,17 @@ extension GhosttyTerminalView {
         isFirstResponder && window != nil && UIApplication.shared.applicationState == .active
     }
 
-    /// Keys that are down now were not typed at the screen that comes: their release says nothing.
-    func forgetKeysDown() {
+    /// Another screen comes than the one that was typed at: nothing begun there goes on. A key that is down
+    /// says nothing as it comes up, a drag of the space bar moves nothing more, and a composition goes.
+    /// The keyboard is told, also where nothing was typed yet, which ends dictation.
+    func letGoOfTyping() {
         stopKeyRepeat()
         inputState.pending = nil
         inputState.down.removeAll()
+        inputState.floatingCursor = nil
+        // With the keyboard elsewhere (Compose's field) nobody is told.
+        guard isFirstResponder else { return inputState.document.reset() }
+        editInputDocument { $0.reset() }
     }
 
     func stopKeyRepeat() {

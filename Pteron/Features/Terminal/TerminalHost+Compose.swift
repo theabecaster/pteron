@@ -62,10 +62,11 @@ extension TerminalHost {
         files?.drafts.poke()
     }
 
-    /// ↑ is off while a message can't go: an early picture shows, or the stream catches up. It comes on
-    /// again by itself, and sends nothing by itself.
+    /// ↑ is off while a message can't go: the pane closed, an early picture shows, or the stream isn't
+    /// live or catches up. It comes on again by itself, and sends nothing by itself.
     func composeWaits() {
-        keyBar.compose.waiting = early.view != nil || stream.isFenced ? Self.reconnectingText : nil
+        keyBar.compose.waiting = paneClosed ? Messages.thisPaneClosed
+            : showsPicture || !stream.isLive || stream.isFenced ? Self.reconnectingText : nil
     }
 
     /// A tap on the capsule of the draft's files.
@@ -230,7 +231,8 @@ extension TerminalHost {
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees as they tap.
         let stamp = stampNow(), seen = stamp.program
-        guard stamp.input.connected, early.view == nil else { return Self.refused(draft, Messages.stillReconnecting) }
+        guard !paneClosed else { return Self.refused(draft, Messages.thisPaneClosed) }
+        guard stamp.input.connected, !showsPicture else { return Self.refused(draft, Messages.stillReconnecting) }
         let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision

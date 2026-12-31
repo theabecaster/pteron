@@ -4,35 +4,39 @@ import UIKit
 /// The early picture: on a slow connection a pane shows its newest screen, as one still image, while
 /// the long history behind it still arrives (docs/terminal.md, Start).
 ///
-/// A snapshot's first part, through READY, holds the screen. From there on the pane looks every
-/// `delay` how much of the rest has come. Once it is little, the link is slow: the first part is drawn
-/// off the main thread (`SnapshotPicture`) and laid over the pane. It is only a picture: the terminal
-/// under it, its restore and its scrollback are as without one, and nothing typed while it shows is
-/// kept or sent (`TerminalStream.screenCovered`). It goes in the turn the stream's fence comes down:
-/// the live screen is drawn under it by then, since the engine's catch-up hold ends as the picture
-/// comes and the fence waits for a quiet stream.
+/// A snapshot's first part, through READY, holds the screen. Where the rest is slow to come, the first
+/// part is drawn off the main thread (`SnapshotPicture`) and laid over the pane that is in use. It is
+/// only a picture: the terminal under it, its restore and its scrollback are as without one, and nothing
+/// done at it reaches a program (`TerminalStream.screenCovered`, `TerminalHost.refusesUnseen`). In the
+/// turn the stream's fence comes down the pane is live again, and the image goes with the first frame
+/// drawn after that.
 ///
 /// On a good link all of it is one timer, cancelled at the snapshot's end.
 @MainActor
 final class EarlyPicture {
-    /// How long after READY the pane looks at what has come since, and how long after that look again.
-    static let delay: TimeInterval = 0.25
-    /// More than this since READY or the last look: the link is fast, and the rest will be here soon.
-    /// Counted as unpacked, so 1 MB/s. 3G brings half of that.
-    static let fastBytes = 256 << 10
-    /// A look that comes this much too late says nothing about the link: the main thread was busy, and
-    /// what has come may still wait for it.
-    static let late: TimeInterval = 0.1
     /// The longest READY part that is copied and decoded for a picture (133 KB is the most seen).
     static let limit = 1 << 20
+    /// How long the image waits for the frame that takes its place.
+    static let longestSwap: TimeInterval = 1
 
-    /// The snapshot arriving now is past READY: its bytes up to there, and which one it is
-    /// (`TerminalStream.snapshotSerial`). There is one try for each.
+    /// Whether the link to the pane's computer is slow: at once if it is, never if it is not. Nil while
+    /// nobody knows: what comes after READY decides (`HistoryPace`).
+    var linkIsSlow: () -> Bool? = { nil }
+    /// The app's one picture (`TerminalHostPool`).
+    var turn = EarlyPictureTurn()
+
+    /// READY came for the snapshot arriving now. The filter may say it twice.
+    var readyCame = false
+    /// Until its one try is used up: the snapshot's bytes up to READY, and which one it is
+    /// (`TerminalStream.snapshotSerial`).
     var ready: (count: Int, serial: Int)?
+    fileprivate var pace: HistoryPace?
     var work: DispatchWorkItem?
     var job: SnapshotPicture.Job?
     /// The picture on show.
     fileprivate(set) var view: EarlyPictureView?
+    /// The image of a picture that is over, until the live screen is drawn under it.
+    fileprivate(set) var leaving: EarlyPictureView?
     /// The pane's touches, as long as UIKit keeps them. One that is down belongs to the screen it
     /// began on: a picture laid over it would let it open or select what is no longer seen.
     let touches = NSHashTable<UITouch>.weakObjects()
@@ -40,9 +44,10 @@ final class EarlyPicture {
     /// "Loading history…", waiting to show.
     var chip: DispatchWorkItem?
 
-    // Tests shorten these and put a maker of their own here.
-    var delay = EarlyPicture.delay
+    // Tests put their own here.
     var chipDelay: TimeInterval = 2.5
+    var now: () -> TimeInterval = { CACurrentMediaTime() }
+    var later: (TimeInterval, DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) }
     var make: (SnapshotPicture.Request, SnapshotPicture.Job, @escaping @MainActor (SnapshotPicture.Picture?) -> Void) -> Void = {
         SnapshotPicture.make($0, $1, done: $2)
     }
@@ -57,11 +62,60 @@ final class EarlyPicture {
     deinit { job?.cancel() }
 }
 
+/// The app's one early picture: an image can take 48 MB.
+@MainActor
+final class EarlyPictureTurn {
+    private weak var holder: TerminalHost?
+
+    /// `host` makes one: another pane's goes, on show or on its way.
+    func take(_ host: TerminalHost) {
+        if holder !== host { holder?.dropPicture() }
+        holder = host
+    }
+}
+
+/// Whether the history behind a snapshot's screen is slow to come, by what came of it since READY.
+///
+/// Counted as unpacked, and that says little about a link: a colored transcript on 3G brings 384 KB a
+/// second, from 85. So it decides only where the link isn't known, over all the time since READY: a
+/// quiet moment after a fast start is not slow, nor is a fast link that the panes of a split share.
+struct HistoryPace {
+    /// The first look after READY: before that a new connection is still speeding up.
+    static let first: TimeInterval = 0.5
+    static let again: TimeInterval = 0.25
+    /// A look that comes this much too late says nothing about the link: the main thread was busy, and
+    /// what has come may still wait for it.
+    static let late: TimeInterval = 0.1
+    /// Less than this in a second is slow.
+    static let slowBytes = 512 << 10
+
+    private let began: TimeInterval
+    private let count: Int
+    private(set) var next: TimeInterval
+
+    /// READY at `now`, as byte `count`.
+    init(at now: TimeInterval, count: Int) {
+        began = now
+        self.count = count
+        next = now + Self.first
+    }
+
+    /// The look that was due at `next`, with `total` bytes here.
+    mutating func isSlow(at now: TimeInterval, total: Int) -> Bool {
+        let late = now - next > Self.late
+        next = now + Self.again
+        return !late && Double(total - count) < Double(Self.slowBytes) * (now - began)
+    }
+}
+
 /// The picture over its pane: opaque over all of it, so neither the loader nor an old screen shows or
 /// is touched beside a small one.
 final class EarlyPictureView: UIView {
     /// The pane's width the picture was made for.
     let paneWidth: CGFloat
+    /// The pane had a screen as the picture came: the person can go back to it. What the terminal gets
+    /// under the picture is none they saw.
+    let coversScreen: Bool
     /// A touch on it ended: a tap (true) or a drag.
     var onTouch: ((Bool) -> Void)?
     /// Where the finger came down; nil once it moved too far for a tap.
@@ -69,9 +123,10 @@ final class EarlyPictureView: UIView {
     private let picture: SnapshotPicture.Picture
     let imageView: UIImageView
 
-    init(_ picture: SnapshotPicture.Picture, paneWidth: CGFloat, background: UIColor) {
+    init(_ picture: SnapshotPicture.Picture, paneWidth: CGFloat, coversScreen: Bool, background: UIColor) {
         self.picture = picture
         self.paneWidth = paneWidth
+        self.coversScreen = coversScreen
         imageView = UIImageView(image: picture.image)
         super.init(frame: .zero)
         backgroundColor = background
@@ -105,23 +160,32 @@ final class EarlyPictureView: UIView {
 }
 
 extension TerminalHost {
-    /// The snapshot arriving now is past its READY record.
+    /// The snapshot arriving now is past its READY record. There is one try for each.
     func snapshotReady() {
+        guard !early.readyCame else { return }
+        early.readyCame = true
         early.ready = (snapshot.count, stream.snapshotSerial)
-        lookLater()
+        early.pace = HistoryPace(at: early.now(), count: snapshot.count)
+        lookForPicture(slow: false)
     }
 
-    /// Makes the picture `early.delay` from now, or looks again after as long if the link is fast.
-    private func lookLater() {
-        let count = snapshot.count, due = CACurrentMediaTime() + early.delay
+    /// Makes the picture if the link is slow and the pane is the one in use, else looks again later. Only
+    /// a link that is known to be good ends it here. `slow`: the pane's own answer, where nobody knows.
+    private func lookForPicture(slow own: Bool) {
+        early.work = nil
+        let slow = early.linkIsSlow()
+        guard slow != false, let next = early.pace?.next else { return }
+        if slow ?? own, isInUse { return makePicture() }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let late = CACurrentMediaTime() - due > EarlyPicture.late
-            if late || self.snapshot.count - count > EarlyPicture.fastBytes { self.lookLater() } else { self.makePicture() }
+            self.lookForPicture(slow: self.early.pace?.isSlow(at: self.early.now(), total: self.snapshot.count) ?? false)
         }
         early.work = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + early.delay, execute: work)
+        early.later(next - early.now(), work)
     }
+
+    /// The one pane the person has in front of them, of all windows.
+    private var isInUse: Bool { isActive && !otherWindowInUse }
 
     /// The snapshot is here whole: no picture is made any more. One on show stays until the live
     /// screen is there.
@@ -136,11 +200,21 @@ extension TerminalHost {
     /// A picture lies over the pane, laid out. Every end of one makes this false in the same turn.
     var showsPicture: Bool { early.view != nil }
 
+    /// The one gate for what reaches the pane's program, or its terminal on the computer: a paste, a file, a
+    /// key's action, Clear. What the person sees is not the live screen but an early picture or the
+    /// tab's saved text, so nothing goes, and a notice says so. (Typed bytes end in the stream's fence,
+    /// `TerminalStream.screenCovered`.) What only moves panes and tabs doesn't ask.
+    func refusesUnseen() -> Bool {
+        guard underSaved || showsPicture else { return false }
+        Notice.shared.show(Messages.stillReconnecting, style: .neutral)
+        return true
+    }
+
     /// Asked before the picture is made, and again before it shows. The tab's saved text forbids none: it
     /// goes for the picture (`SavedTabs`).
     private var mayCover: Bool {
         guard let ready = early.ready, early.view == nil, ready.count <= EarlyPicture.limit, ready.serial == stream.snapshotSerial,
-              stream.isLive, stream.isFenced else { return false }
+              stream.isLive, stream.isFenced, isInUse else { return false }
         guard window != nil, bounds.width > 20, bounds.height > 20, !isParked, !isWarm, !covered, !appLocked, !isAway,
               UIApplication.shared.applicationState != .background else { return false }
         // VoiceOver can't read a picture, and nobody's reading is covered.
@@ -149,8 +223,8 @@ extension TerminalHost {
     }
 
     private func makePicture() {
-        early.work = nil
         guard mayCover, let ready = early.ready else { return }
+        early.turn.take(self)
         let metrics = term.atlas.metrics, width = bounds.width
         let request = SnapshotPicture.Request(bytes: snapshot.prefix(ready.count), colors: GhosttyTerminalView.colors(theme), face: face,
                                               fontSize: fontSize, scale: term.displayScale,
@@ -167,7 +241,8 @@ extension TerminalHost {
     }
 
     private func show(_ picture: SnapshotPicture.Picture) {
-        let view = EarlyPictureView(picture, paneWidth: bounds.width, background: theme.uiBG)
+        removeLeaving()
+        let view = EarlyPictureView(picture, paneWidth: bounds.width, coversScreen: hasScreen, background: theme.uiBG)
         view.onTouch = { [weak self] tap in
             guard let self else { return }
             let active = self.isActive
@@ -180,13 +255,11 @@ extension TerminalHost {
         composeWaits()
         insertSubview(view, belowSubview: statusLabel)
         layoutPicture()
+        // It fades as the live screen comes, and that would show once the picture is gone.
+        loader?.isHidden = true
         letGoOfKeys()
         // The keys typed so far were typed at another screen, and none is typed at this one.
         stream.screenCovered()
-        // The live screen is drawn from here on, unseen, so that it is there when the picture goes: no
-        // frame is kept, for the catch-up or for an app that was away.
-        if away.caughtUp(inBackground: false) { endAway() }
-        term.setCatchingUp(true, hold: false)
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         if transientStatus == Self.reconnectingText { hideStatus() }
@@ -198,26 +271,57 @@ extension TerminalHost {
     }
 
     /// The one end of a picture, on show or on its way. No other one is made for its snapshot.
-    func dropPicture() {
+    /// `live`: the pane is live again, and its image stays until that screen is drawn.
+    func dropPicture(live: Bool = false) {
         snapshotArrived()
+        removeLeaving()
         guard let view = early.view else { return }
         early.view = nil
         composeWaits()
         early.chip?.cancel()
         early.chip = nil
-        view.removeFromSuperview()
+        if live, hasScreen {
+            leave(view)
+        } else {
+            view.removeFromSuperview()
+            loader?.isHidden = false
+        }
         letGoOfKeys()
         if statusChipText == Self.loadingHistory { hideStatus() }
         if !statusLabel.isHidden { layoutStatus() }
         if stream.isFenced, hasScreen { scheduleFenceStatus() }
     }
 
-    /// A key held down across the picture's coming or going, on a keyboard or the key bar, would go
-    /// on into another screen than the one it was pressed at.
+    /// `view` covers the pane until a frame of the live screen is drawn, and takes no touch meanwhile.
+    private func leave(_ view: EarlyPictureView) {
+        view.isUserInteractionEnabled = false
+        early.leaving = view
+        let gone: @MainActor () -> Void = { [weak self, weak view] in
+            guard let self, let view, self.early.leaving === view else { return }
+            self.removeLeaving()
+        }
+        // In the next turn: the engine's hold ends in this one, and a frame before that shows the old screen.
+        DispatchQueue.main.async { [weak self] in self?.term.afterNextFrame(gone) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + EarlyPicture.longestSwap) { gone() }
+    }
+
+    private func removeLeaving() {
+        early.leaving?.removeFromSuperview()
+        early.leaving = nil
+    }
+
+    /// What the person was in the middle of as the picture came or goes was meant for another screen than
+    /// the one that follows: a key held down, on a keyboard or the key bar, a modifier for the next key, a
+    /// composition, dictation, a drag of the space bar or the trackpad key. Compose's field goes on.
     private func letGoOfKeys() {
         stopKeyRepeats()
-        term.forgetKeysDown()
+        term.letGoOfTyping()
         keyBar.letGo()
+    }
+
+    /// VoiceOver was turned on or off.
+    @objc func voiceOverChanged() {
+        if voiceOver() { dropPicture() }
     }
 
     private static let loadingHistory = "Loading history…"
@@ -245,17 +349,17 @@ extension TerminalHost {
         }
     }
 
-    /// Something the user asked for reads the screen under the picture: an old one is shown again.
-    /// False on a pane that has none yet: the picture stays, and there is nothing to read.
+    /// Something the user asked for reads the screen under the picture: the one that was there is shown
+    /// again. False on a pane that had none: the picture stays, and there is nothing to read.
     func uncoverOldScreen() -> Bool {
-        guard early.view != nil else { return true }
-        guard hasScreen else { return false }
+        guard let view = early.view else { return true }
+        guard view.coversScreen else { return false }
         dropPicture()
         return true
     }
 
     func layoutPicture() {
-        guard let view = early.view else { return }
+        guard let view = early.view ?? early.leaving else { return }
         // Another width is another picture.
         guard view.paneWidth == bounds.width else { return dropPicture() }
         view.place(in: bounds, covered: sheetCover)

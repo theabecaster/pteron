@@ -141,6 +141,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 self.stream.whenCurrent(body)
             }
             files?.isBehind = { [weak self] in self.map { $0.underSaved || $0.early.view != nil } ?? false }
+            files?.refusesUnseen = { [weak self] in self?.refusesUnseen() ?? false }
             files?.isParked = { [weak self] in self?.stream.isParked ?? true }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
@@ -649,6 +650,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(fitHoldDeferralCleared(_:)),
                                                name: FitHoldDeferral.cleared, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(voiceOverChanged),
+                                               name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
         // The program's focus follows the app coming to the front and leaving it (`PaneFront`).
         NotificationCenter.default.addObserver(self, selector: #selector(appBecameActive),
                                                name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -1310,8 +1313,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Read once: the program may switch screens before a page turns.
         let alternate = term.core.input.modes.alternateScreen
         if action.types(onAlternateScreen: alternate) {
-            // Under the saved text nobody sees what a late answer would type.
-            if underSaved { return Notice.shared.show(Messages.stillReconnecting, style: .neutral) }
+            if refusesUnseen() { return }
             if messageGoesFirst { return Notice.shared.show(Messages.actionBeforeMessage, style: .neutral) }
         }
         guard !readsScreen(action) || uncoverOldScreen() else { return }
@@ -1412,6 +1414,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                         run: ServerRun, skipped: @escaping @MainActor (Int) -> Void) {
         used()
         picked()
+        guard !refusesUnseen() else { return run.ended(false) }
         guard !messageGoesFirst else {
             Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
             return run.ended(false)
@@ -2968,6 +2971,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         switch part {
         case .begin:
             dropPicture()
+            early.readyCame = false
             snapshot.reset()
         case .bytes(let b):
             // Past the phone's limit the snapshot is refused and freed; the stream falls back
@@ -3113,7 +3117,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             fencesRaised += 1
             noteNotCurrent()
         } else {
-            dropPicture()
+            dropPicture(live: true)
             // A pane that parks or stops lets its fence go too, and is no more current for it.
             if !stoppingStream { noteCurrent() }
         }
@@ -3193,6 +3197,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         PerfProbe.active?.status(status, host: self)  // PERF
         if case .ended = status { paneClosed = true } else { paneClosed = false }
         if status != .live { dropPicture() }
+        composeWaits()
         windowPanes?.screenNews()
         // A fresh start says the size again, after its snapshot: until then none is known.
         if status == .connecting { serverSizeReported = false }
@@ -3373,9 +3378,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Nothing is pasted into a pane whose saved text or early picture shows, nor before a message
     /// that is being saved, and a notice says so.
     private func refusesPaste() -> Bool {
-        let why = underSaved || early.view != nil ? Messages.stillReconnecting : messageGoesFirst ? Messages.messageGoesFirst : nil
-        if let why { Notice.shared.show(why, style: .neutral) }
-        return why != nil
+        if refusesUnseen() { return true }
+        if messageGoesFirst { Notice.shared.show(Messages.messageGoesFirst, style: .neutral) }
+        return messageGoesFirst
     }
 
     /// Text the person was asked about, as a paste. It is one message like Compose's: it goes only
@@ -3411,6 +3416,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func changed(since stamp: PaneStamp) -> String? {
         let now = inputStamp()
         guard now.connected else { return Messages.stillReconnecting }
+        guard !paneClosed else { return Messages.thisPaneClosed }
         guard now == stamp.input, early.view == nil, !covered, !term.takesNothing else { return Messages.paneChanged }
         return stamp.program.flatMap { files?.refusal($0, withFiles: false) }
     }
