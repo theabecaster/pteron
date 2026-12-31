@@ -189,7 +189,8 @@ socket to a host whose control connection has no welcome; it waits on
 - **A ticket refused with `conflict`** right after a reconnect (the app hasn't attached the session
   again yet) waits for that attach and asks again the moment it is answered
   (`TerminalStream.awaitAttach`, `AttachWaits`), not every 250 ms. `RexControl` learns of an
-  attach from the answer to its own `session.attach` or `session.bootstrap`; a new client is
+  attach from the answer to its own `session.attach` or `session.bootstrap`, which lists the
+  sessions it attached; a new client is
   attached to nothing.
   - The wait only waits: nothing is opened or asked until the ticket, which goes through the
     usual gate. The refused start's early socket stays open while young enough and takes the

@@ -104,11 +104,12 @@ final class AttachWaits {
         for (_, w) in all { w.done(false) }
     }
 
-    /// The sessions a call's answer says are attached now, by the call's method and payload.
-    nonisolated static func attaches(method: String, payload: JSONObject?) -> [String] {
+    /// The sessions attached now that a call was answered. A bootstrap's are those its answer names: the
+    /// server skips a session it doesn't have, and an older one may attach none.
+    nonisolated static func attaches(method: String, payload: JSONObject?, answer: JSONObject?) -> [String] {
         switch method {
         case "session.attach": return payload?.str("session_id").map { [$0] } ?? []
-        case "session.bootstrap": return (payload?["attach_session_ids"] as? [Any])?.compactMap { $0 as? String } ?? []
+        case "session.bootstrap": return answer?.arr("attached_sessions").compactMap { $0.obj("session")?.str("session_id") } ?? []
         default: return []
         }
     }

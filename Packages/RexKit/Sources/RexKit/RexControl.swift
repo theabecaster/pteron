@@ -216,6 +216,7 @@ public final class RexControl {
     /// place that says so; whoever orders its calls by it asks once where they start.
     public var linkIsSlow: Bool { pathExpensive || answeredSlowly }
     static let slowAnswer: TimeInterval = 0.1
+    nonisolated static let protocolName = "rex.control.v1"
     private var answeredSlowly = false
     /// When the socket had taken the hello: it does once it is open, so its setup doesn't count.
     private var helloTaken: Date?
@@ -349,6 +350,13 @@ public final class RexControl {
         failAll(RexError.local("disconnected"))
         resumeWelcome(throwing: RexError.local("disconnected"))
         state = .idle
+    }
+
+    /// The server refused a call after which this connection can't be used (`session.bootstrap`): it is
+    /// dropped and made again as after any drop, with the policy's waits.
+    public func reconnect(after refusal: RexError) {
+        guard state == .connected else { return }
+        handleDrop(gen: generation, failure: ConnectionFailure(refusal, closeCode: URLSessionWebSocketTask.CloseCode.normalClosure.rawValue))
     }
 
     /// Disconnects for good and releases what the sockets ran on (`RexTransport.finish`). For a
@@ -1294,8 +1302,16 @@ public final class RexControl {
 
     private func handle(_ m: JSONObject) {
         guard let type = m.str("type") else { return }
+        // Nothing counts before the welcome, and there is one.
+        guard (state == .connected) != (type == "welcome") else { return }
         switch type {
         case "welcome":
+            // Another protocol under this address: none of what it says is taken over.
+            if let other = m.str("protocol"), other != Self.protocolName {
+                let code = URLSessionWebSocketTask.CloseCode.protocolError.rawValue
+                return handleDrop(gen: generation, failure: ConnectionFailure(
+                    domain: ConnectionFailure.rexDomain, code: code, message: "The server speaks \(other), not \(Self.protocolName).", closeCode: code))
+            }
             // Before the new token and ID are taken: was a client to be continued, and is it gone?
             let sentToken = reconnectToken != nil
             let resumed = m["resumed"] as? Bool
@@ -1385,7 +1401,7 @@ public final class RexControl {
             send(method, payload, on: t) { c.resume(with: $0) }
         }
         // The server attached a session on this connection: a stream that waited for it goes on.
-        let attached = AttachWaits.attaches(method: method, payload: payload)
+        let attached = AttachWaits.attaches(method: method, payload: payload, answer: reply.value as? JSONObject)
         if !attached.isEmpty, generation == self.generation { attachWaits.attach(attached) }
         if !delay.isZero { try? await Task.sleep(for: delay.oneWay) }
         return reply.value

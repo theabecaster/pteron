@@ -19,7 +19,8 @@ app relies on; update it when you use a new method or event.
   server continued the client (same ID, attachments and streams), false or left out when it
   started a new one with a new ID (the token was unknown or expired). The app counts the new
   clients (`RexControl.clientGeneration`): a pane's stream opened under an earlier client is not
-  resumed (docs/terminal.md, Reconnect).
+  resumed (docs/terminal.md, Reconnect). A welcome that names another `protocol` is a failed
+  attempt, nothing of it is kept, and nothing that comes before the welcome counts.
 - The app pings when nothing came in for a while and on each return to the foreground; a missed
   pong is a drop. On a drop, or a failed first connect, it reconnects with the token, then
   resyncs, since events may have been missed. Deadlines and waits are `ReconnectPolicy`'s
