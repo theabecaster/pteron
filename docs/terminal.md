@@ -239,7 +239,8 @@ behind the program can't be taken back. `CatchUpFence` (RexKit, one per stream) 
 from a program state the user has not seen.
 
 - **Up**: from `start()` until the first screen, and on every data socket drop, wake, return from
-  the park and fresh restart. Raising it while up keeps the same fence.
+  the park and fresh restart; and as something is typed without a control connection (After a lost
+  control connection, below). Raising it while up keeps the same fence.
 - **Down**, only when all hold:
   1. the stream has arrived: the data socket's pong is there, to a ping that left at a RESUME's
      WELCOME with no snapshot and no screen read outstanding, at the end of a fresh snapshot (or of
@@ -263,33 +264,42 @@ from a program state the user has not seen.
   - Each boundary (a wake, a WELCOME, the end of a snapshot or a screen read, a control connection that is
     back) asks anew, and only a ping that left after the last one counts (`TerminalStream.ask`). An older
     ping's pong says no more than that the socket lives.
-  - A pong that took over 300 ms with output in front of it is old, as the program wrote on meanwhile:
-    another ping leaves, twice at most, and then the pong counts.
+  - A pong with output in front of it that took over 300 ms more than the link's round trip is old, as the
+    program wrote on meanwhile: another ping leaves, twice at most, and then the pong counts. The round
+    trip is that of the stream's last pong with nothing in front of it; before the first, all of the time counts.
   - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
-    a 200 ms one), and one more behind a replay that takes over 300 ms. A warm pane's return asks
+    a 200 ms one), and one more behind an old pong. A warm pane's return asks
     nothing: its stream ran on.
   - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
-    the pong, so once a second has gone by since the last boundary, and output came, Ctrl-C goes
-    (`TerminalStream.floods`). What was typed before it is dropped, with the notice. A long replay looks
-    the same, so nothing else goes: it may end in a question. The form of Ctrl-C in a keyboard mode
-    (`CSI u`) waits as well, as another program may not read it.
+    the pong, so once the check is a second old, output came and the control connection is up, Ctrl-C goes
+    (`TerminalStream.floods`), pressed once or many times. What else was typed before it is dropped, with
+    the notice. A long replay looks the same, so nothing else goes: it may end in a question.
+    - It is known in each form the app writes it in (`InterruptKey`): `03`, `CSI 99;5u` with its event
+      types, Caps Lock, Num Lock and other layouts, and `CSI 27;5;99~`. Not with Shift, Alt or Command, nor in a
+      paste or a message from Compose, whatever that holds.
+    - Its release (`CSI 99;5:3u`) shares its press's fate: it goes right behind one that passed, is held with one
+      that is held, and is left out when that was dropped.
   - **A socket that stays silent** is dropped, and a RESUME follows, once it brought nothing for the connect
-    deadline and the control connection then answers a ping. Silence alone is no sign: panes that share a
-    slow link can each have a message of 65,536 bytes under way, of which nothing shows before it is whole,
-    and over SSH the pong waits behind everything the computer sends (those bytes count as life). At
-    a return the shorter waits above hold. A check takes 60 s at most, whatever comes.
+    deadline twice in a row and the control connection then answers a ping. Silence alone is no sign: panes
+    that share a slow link can each have a message of 65,536 bytes under way, of which nothing shows before it
+    is whole. Over SSH the pong waits behind everything the computer sends, and those bytes count as life, at
+    a return as well, whose shorter waits above hold until the stream has shown that the socket works. A
+    check takes 60 s at most, whatever comes and however often it is asked again.
   - What is left: the program may have written in the last round trip, as for any key typed on that
     link, or in the 300 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
     that takes under about 1 ms can pass the replay; then the 40 ms are the guard, and a replay that
     begins later than that is not covered.
 - **After a lost control connection** that goes on with the same client, the data socket has to answer
-  a ping behind its messages before anything leaves (`TerminalStream.askUnseen`): it may be cut or
-  stalled as well, and the stream hears of that only after it has read what came before. Within
-  100 ms the fence stays down and nothing shows. After that, or at once while the pane's reading is
-  paused (backpressure), the fence goes up, and that same ping's pong lowers it.
-  - Meanwhile everything waits: typed keys, reports, actions, forwarded keys, `sendOnce` and a file send.
-  - What was typed without a connection, or during that wait, goes only if nothing came since. Otherwise it
-    is dropped with "The pane changed. Nothing was sent.", as behind the fence.
+  a ping behind its messages before anything leaves: it may be cut or stalled as well, and the stream
+  hears of that only after it has read what came before.
+  - A pane that nobody types into shows no fence for it.
+  - The first thing typed without a connection, or before that answer, raises the fence
+    (`TerminalStream.fenceIfUnsure`). So the screen of that moment is the one to compare with, and all that is
+    typed goes once, in order, if that is the screen in the end; else it is dropped with "The pane
+    changed. Nothing was sent.". It waits as long as the connection is away: nothing expires.
+  - Where nothing came at all, the answer lowers the fence at once, with no quiet behind it: 5 ms on a 5 ms link.
+  - Reports, forwarded keys, actions and `sendOnce` are refused until the answer, as behind the fence. A file
+    send waits for it, and for the screen to show what came in front of it.
 - **Keys and pastes while it is up** are held as their encoded bytes, in order.
   - Fence down with nothing received since it went up, over a screen the user saw: the screen was
     exact, and the held bytes go out in order through the one input queue. The common case (an
@@ -300,7 +310,7 @@ from a program state the user has not seen.
     as the fence comes down). That is a program that only redrew, as an agent does for a resize.
     Otherwise they are dropped with one notice: "The pane changed. Nothing was sent." Key bytes
     depend on modes that may have changed, so they never go to another screen.
-  - They live 1 s from the first, 2 s when only the arrival's pong is still out by then (coming back to a
+  - Unless they wait for the control connection, they live 1 s from the first, 2 s when only the arrival's pong is still out by then (coming back to a
     parked pane takes a little over 1 s on a 200 ms link). Once the pong is there the fence's own cap
     bounds the wait, 300 ms, or the redraw's while it waits for our resize's redraw: no key dies in the
     quiet. Then they are dropped with "Not sent: the pane was still reconnecting."
@@ -310,10 +320,10 @@ from a program state the user has not seen.
   - A pane that shows nothing yet has no screen to type at: keys before its first screen are
     dropped ("Not sent: the pane was still reconnecting."). Keys typed during a fresh start go
     only if its snapshot restores the screen they were typed at.
-- **Input still queued when it goes up** (typed offline, or behind a request that is out) waits
-  in the queue: sent if the screen was exact, dropped with the notice otherwise. With keys held as
-  well, both are judged as one: sent in the order typed, or both dropped, so a Return never
-  arrives without its line under "Nothing was sent". A request that had left is never sent again.
+- **Input still queued when it goes up** (behind a request that is out, or never taken by a connection
+  that broke) waits in the queue and is judged with the held keys as one: all sent in the order typed,
+  or all dropped, so a Return never arrives without its line under "Nothing was sent". A request that
+  had left is never sent again.
 - **Under a picture** (`screenCovered`; Start, The early picture) the keys held so far are dropped,
   with the notice, and nothing more is held or sent until the fence is down, also when the picture
   goes first and even if the screen comes back the same.
@@ -817,14 +827,13 @@ call's response before you send the second").
   emoji, a flag, a letter with its accents or CR LF); a single cluster too long for a write is
   cut between scalars (`WriteChunks`). Only the last piece acknowledges its input for predicted
   echo. A connection lost mid-paste drops the rest, as for any write.
-- **Held while offline.** Without a control connection nothing is sent; the queue waits. When
-  `RexControl` is back it goes out in order once the stream has caught up, only if the screen it
-  was typed at is still exact (The catch-up fence); otherwise it is dropped with the fence's
-  notice.
+- **Held while offline.** Without a control connection nothing is sent; what is typed waits behind
+  the fence. When `RexControl` is back it goes out in order once the stream has caught up, only over
+  the screen it was typed at (The catch-up fence); otherwise it is dropped with the fence's notice.
 - **Nothing leaves behind the fence.** The queue is not pumped while the fence is up.
 - **Never sent twice.** A request that fails:
   - never left this client (no connection, or the socket didn't take it; `RexError.neverSent`):
-    it stays first in the queue and goes when the connection is back;
+    it stays first in the queue and is judged as what is typed offline;
   - was refused by the server (the pane closed): dropped;
   - was sent and the connection broke before the answer: nobody knows whether it ran. Sending
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with

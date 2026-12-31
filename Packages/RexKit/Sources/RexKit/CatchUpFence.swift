@@ -10,7 +10,8 @@ import Foundation
 /// exact.
 ///
 /// **Up** (`raise`): the stream raises it; raising it again while it is up changes nothing but
-/// the wait for the stream.
+/// the wait for the stream. It also goes up as something is typed without a connection, or before
+/// the data socket has answered for one that was lost (`lasting`).
 ///
 /// **Down**, when all of these hold:
 /// 1. the stream has arrived (`arrived`): the data socket's pong to a ping that left after the
@@ -23,6 +24,8 @@ import Foundation
 ///    user saw, the quiet before the redraw's first byte is `redrawStart` (700 ms): an agent lays
 ///    out its whole transcript before it reprints it, and a key must not land in that reprint;
 /// 4. the sink has parsed everything it was given (`drained`), and nothing came meanwhile.
+///
+/// 3 is left out for a stream that never left its socket and brought nothing (`arrived(still:)`).
 ///
 /// A program that never pauses would keep 3 from ever holding, and the pane could not be typed
 /// into at all. So `cap` (300 ms) after 1 and 2 hold, the fence comes down once the sink has
@@ -40,8 +43,8 @@ import Foundation
 ///   (`onDropped`, with why: the screen changed, or the stream was not back in time). Bytes
 ///   encoded under the old screen's modes are never sent to a new one.
 ///   A pane that shows nothing yet never sends held keys.
-/// - They live `heldLife` (1 s) from the first one, and as long again when only the arrival's pong
-///   is still out then (`answerDue`). Once the stream has arrived, the fence's own cap (or the
+/// - Behind a `lasting` fence they wait as long as it takes. Else they live `heldLife` (1 s) from the
+///   first one, and as long again when only the arrival's pong is still out then (`answerDue`). Once the stream has arrived, the fence's own cap (or the
 ///   redraw's) bounds the wait: no key is dropped in the quiet behind a pong that came in time.
 ///   Else they are dropped the same way.
 ///   After a drop, every later key of the same fence is dropped too, silently: the rest of a
@@ -51,15 +54,13 @@ import Foundation
 /// the history behind it arrives. Keys held so far are dropped, and nothing is held or sent until
 /// the fence is down, whatever the screen comes back as.
 ///
-/// **Input queued before the fence went up** and not yet sent (typed without a connection, or
-/// behind a request that is out) waits for it too, in the stream's queue: sent when the fence
-/// comes down over an exact screen, dropped with the same notice otherwise (`onStale`). With
-/// keys held as well, both are judged as one: sent in the order they were typed, or both dropped.
+/// **Input queued before the fence went up** and not yet sent (behind a request that is out, or never
+/// taken by a connection that broke) waits for it too, in the stream's queue, and is judged with the
+/// held keys as one: all of it goes, in the order it was typed, or all is dropped (`onStale`).
 ///
 /// **After a kept frame** (`mustCompare`): the host kept a frame on show while the app was away and
-/// the stream ran on, so an exact fence says nothing about it. Held and queued input then goes
-/// only if the screen is still that frame. Anything that came since the fence went up is judged as
-/// above: it is no matter of the frame, and queued input alone is dropped for it.
+/// the stream ran on, so an exact fence says nothing about it. Input then goes only if the screen
+/// is still that frame.
 ///
 /// **Ctrl-C** alone may pass it (`yieldToInterrupt`): the stream says when.
 ///
@@ -126,6 +127,8 @@ final class CatchUpFence {
     /// The fence went up over a screen the user saw: keys are held even after output came, and
     /// go if the screen comes back the same (`sameScreen`).
     private var overScreen = false
+    /// Nothing was lost but the control connection: held keys don't expire.
+    private var lasting = false
     /// An exact screen is not enough: it has to be the frame that was kept on show (`mustCompare`).
     private var comparesFrame = false
     /// Our own resize came back in the stream since the fence went up.
@@ -134,7 +137,7 @@ final class CatchUpFence {
     private var resized = false
     /// Output came since that resize: the redraw has begun.
     private var redrawing = false
-    private var held: [UInt8] = []
+    private(set) var held: [UInt8] = []
     /// Something was dropped during this fence: nothing more is held, and the user was told.
     private var dropped = false
     /// Another screen covers the one keys were typed at (`screenCovered`): nothing more is held or
@@ -171,8 +174,9 @@ final class CatchUpFence {
     // MARK: The stream's side
 
     /// The screen may be behind from now on. `exact`: the user saw a screen, and it may still
-    /// be the program's (false for a pane that shows nothing yet).
-    func raise(exact: Bool) {
+    /// be the program's (false for a pane that shows nothing yet). `lasting`: what is typed waits for
+    /// the control connection, however long that takes.
+    func raise(exact: Bool, lasting: Bool = false) {
         if isUp {
             // Still the same fence: the stream is on its way again.
             hasArrived = false
@@ -185,6 +189,7 @@ final class CatchUpFence {
         hasArrived = false
         self.exact = exact
         overScreen = exact
+        self.lasting = lasting
         comparesFrame = false
         echoed = false
         resized = false
@@ -199,11 +204,13 @@ final class CatchUpFence {
     }
 
     /// The stream has delivered what it owed, and the pong behind it: what comes now is what the
-    /// program writes now.
-    func arrived() {
+    /// program writes now. `still`: on the socket it had all along, and nothing came in front of that
+    /// pong, so there is no replay to wait for.
+    func arrived(still: Bool = false) {
         guard isUp, !hasArrived else { return }
         hasArrived = true
         noteActivity()
+        if still, exact, ready { lowerWhenDrained(epoch: epoch, activity: activity) }
     }
 
     /// A message came, or something the stream can't say more of: the screen may no longer be
@@ -310,7 +317,7 @@ final class CatchUpFence {
             return true
         }
         held.append(contentsOf: bytes)
-        armExpiry()
+        if !lasting { armExpiry() }
         return true
     }
 
@@ -343,6 +350,9 @@ final class CatchUpFence {
     /// Input was lost, and what waits behind it is dropped already.
     func countLoss() { losses += 1 }
 
+    /// Something waits for `proven` (`whenDown`).
+    var isAwaited: Bool { !waiters.isEmpty }
+
     /// Runs `body` now if the screen is current, else when the fence comes down or the socket has
     /// answered with the fence still down (`proven`). Never if the stream is stopped or parked first.
     func whenDown(_ body: @escaping @MainActor () -> Void) {
@@ -358,12 +368,17 @@ final class CatchUpFence {
         for body in waiting { body() }
     }
 
-    /// Ctrl-C is about to pass. What was typed before it doesn't go, neither ahead of it nor after it,
-    /// and the user is told. False where no input may go: over no screen, or under a picture.
-    func yieldToInterrupt() -> Bool {
-        guard isUp, overScreen, !covered else { return false }
-        if !held.isEmpty || inputWaits?() == true { drop() }
-        return true
+    /// Whether Ctrl-C may pass: not over no screen, nor under a picture.
+    var letsInterrupt: Bool { isUp && overScreen && !covered }
+
+    /// Ctrl-C passes. What was typed before it doesn't go, neither ahead of it nor after it, and the user
+    /// is told. `queued`: some of that waits in the stream's queue. `interrupts`: what is held is Ctrl-C as
+    /// well, and is given back to go with it.
+    func yieldToInterrupt(queued: Bool, interrupts: Bool) -> [UInt8] {
+        let first = interrupts ? held : []
+        if interrupts { held.removeAll() }
+        if queued || !held.isEmpty { drop() }
+        return first
     }
 
     private func discardHeld() {
@@ -467,19 +482,14 @@ final class CatchUpFence {
     }
 
     private func lower() {
-        if comparesFrame, exact, !dropped, !held.isEmpty || inputWaits?() == true, sameScreen?() != true {
-            exact = false
-            overScreen = false
-            changedSince = true
-        }
+        // What waits in the queue was typed before the held keys: both go, in that order, or neither,
+        // so a later key never arrives without the ones before it. Over a screen that changed they go if
+        // it came back the same: a program that redrew, for a new size or for the one it had, shows
+        // what the user typed at.
         let keys = held
-        // Over a screen that changed, the keys go only if it came back the same: a program that
-        // redrew for a new size, or for the size it had, shows what the user typed at.
-        let same = !keys.isEmpty && !exact && overScreen && !dropped && !covered && (sameScreen?() ?? false)
-        // What waits in the queue was typed before the held keys: both go, in that order, or
-        // neither, so a later key never arrives without the ones before it.
-        let send = (exact || same) && !dropped && !covered
-        if !send {
+        if !keys.isEmpty || inputWaits?() == true,
+           dropped || covered || !overScreen || (!exact || comparesFrame) && sameScreen?() != true {
+            if comparesFrame { changedSince = true }
             if !keys.isEmpty { drop() }
             // The stream says there that input is lost (`dropHeld`), which is no notice yet.
             let told = dropped
@@ -488,7 +498,7 @@ final class CatchUpFence {
                 onDropped?(changedSince ? .changed : .waiting)
             }
         }
-        if !send { held.removeAll() }
+        let send = !held.isEmpty
         epoch += 1
         isUp = false
         let lost = losses, mine = epoch
@@ -496,7 +506,7 @@ final class CatchUpFence {
         // What went first as the fence came down may have ended in part. These were typed behind it, and
         // are gone by now (`dropHeld`), unless another fence went up in between.
         if epoch == mine { held.removeAll() }
-        if send, !keys.isEmpty { if losses == lost { onFlush?(keys) } else if epoch != mine { onDiscarded?() } }
+        if send { if losses == lost { onFlush?(keys) } else if epoch != mine { onDiscarded?() } }
         proven()
     }
 }

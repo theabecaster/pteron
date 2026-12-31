@@ -191,7 +191,8 @@ final class WeakFenceTests: XCTestCase {
                 }
                 let begins = rig.time - 1
                 var asked: Double? { rig.sockets(of: rig.pane).last?.pings.last { $0.sent > begins }?.sent }
-                await rig.until(60, step: 0.01) { asked != nil && rig.pane.stream.isFenced }
+                // After a lost connection the fence goes up as the key is typed.
+                await rig.until(60, step: 0.01) { asked != nil && (after == .reconnect || rig.pane.stream.isFenced) }
                 let first = asked ?? 0
                 rig.pane.stream.send(text: "\u{3}")
                 await rig.clock.advance(by: 0.6)
@@ -303,7 +304,7 @@ final class WeakFenceTests: XCTestCase {
 
     /// The data socket was never touched. A question came after the Return was typed: before the control
     /// connection was back, or in front of the pong. Without one the Return goes.
-    func testAReturnTypedOfflineGoesOnlyIfNothingCameSince() async {
+    func testAReturnTypedOfflineGoesOnlyIfNothingCameSince() async throws {
         enum Question: CaseIterable { case none, offline, behindTheWelcome }
         for shape in [LinkShape.near, .threeG] {
             for question in Question.allCases {
@@ -320,24 +321,34 @@ final class WeakFenceTests: XCTestCase {
                 await rig.clock.advance(by: 3)
                 XCTAssertEqual(typed(rig), question == .none ? ["\r"] : [], what)
                 XCTAssertEqual(rig.sockets(of: rig.pane).last?.pings.filter { $0.sent > 10 }.count, 1, "\(what): one ping")
-                XCTAssertEqual(rig.pane.fence.count - fences, shape.roundTrip < 0.1 ? 0 : 2, "\(what): no flicker on a good link")
+                XCTAssertEqual(rig.pane.fence.count - fences, 2, "\(what): one fence, from the Return on")
                 XCTAssertFalse(rig.pane.stream.isFenced, what)
+                if question == .none {
+                    let ping = try XCTUnwrap(rig.sockets(of: rig.pane).last?.pings.last), down = try XCTUnwrap(rig.pane.fence.last)
+                    XCTAssertLessThan(down.at - ping.sent, shape.roundTrip + 0.002, "\(what): one round trip and no quiet")
+                }
                 await rig.stop()
             }
         }
     }
 
-    /// Four panes share a slow link, and each has a whole message in front of its pong: more than five
+    /// Four panes share a slow link, and each has a whole message in front of its pong: more than ten
     /// seconds, in which a socket shows nothing. None is given up.
     func testPanesThatShareASlowLinkKeepTheirSockets() async {
         for kind in Self.kinds {
-            let rig = WeakRig(kind, LinkShape(oneWay: LinkShape.threeG.oneWay, rate: LinkShape.threeG.rate / 2))
+            let rig = WeakRig(kind, LinkShape(oneWay: LinkShape.threeG.oneWay, rate: LinkShape.threeG.rate / 4))
             await rig.start(history: 1000, panes: 4)
             rig.server.messageBytes = WeakRexServer.mostInAMessage
             let sockets = rig.transport.panes.count
             await reconnect(rig)
+            let t0 = rig.time
             for i in 1...4 { rig.server.write(WeakRexServer.mostInAMessage, in: "block:\(i)") }
+            await rig.until(ReconnectPolicy.standard.connectDeadline + 0.3, step: 0.05) { false }
+            if kind == .sockets {
+                XCTAssertEqual(rig.panes.map(\.fed), [0, 0, 0, 0], "all were silent for one whole wait")
+            }
             await rig.until(30, step: 0.05) { rig.panes.allSatisfy { $0.fed == WeakRexServer.mostInAMessage && !$0.stream.isFenced } }
+            XCTAssertGreaterThan(rig.time - t0, ReconnectPolicy.standard.connectDeadline, "\(kind)")
             for pane in rig.panes {
                 XCTAssertEqual(pane.fed, WeakRexServer.mostInAMessage, "\(kind)")
                 XCTAssertFalse(pane.stream.isFenced, "\(kind)")
@@ -348,22 +359,23 @@ final class WeakFenceTests: XCTestCase {
         }
     }
 
-    /// Over SSH the pong of one pane waits behind another pane's snapshot. The connection's own bytes say
-    /// that it lives, so the control connection isn't asked.
-    func testAPongBehindAnotherPanesSnapshotAsksTheControlConnectionNothing() async {
+    /// Over SSH the pong of a pane that comes back waits behind another pane's snapshot, far longer than a
+    /// return's patience. The connection's own bytes say that it lives.
+    func testAPongBehindAnotherPanesSnapshotIsWaitedFor() async throws {
         let rig = WeakRig(.channels, .weak)
         await rig.start(history: 1000, panes: 2)
-        rig.server.snapshotBytes = 300_000
+        rig.server.snapshotBytes = 240_000
         rig.panes[1].stream.restart()
-        await rig.until(20) { rig.server.snapshots == 3 }
-        rig.pane.stream.park()
-        rig.pane.stream.unpark()
+        await rig.until(20, step: 0.01) { rig.server.snapshots == 3 }
         let sockets = rig.transport.panes.count
-        await rig.until(30, step: 0.01) { rig.server.resumes == 1 }
-        let asked = rig.transport.controls.reduce(0) { $0 + $1.pings.count }
-        await rig.clock.advance(by: 25)
-        XCTAssertLessThanOrEqual(rig.transport.controls.reduce(0) { $0 + $1.pings.count } - asked, 1, "the keepalive's")
-        XCTAssertLessThanOrEqual(rig.transport.panes.count, sockets + 1)
+        rig.pane.stream.wake()
+        let socket = try XCTUnwrap(rig.sockets(of: rig.pane).last)
+        await rig.until(60, step: 0.05) { !rig.pane.stream.isFenced }
+        let ping = try XCTUnwrap(socket.pings.last)
+        XCTAssertGreaterThan(try XCTUnwrap(ping.pong) - ping.sent, 20)
+        XCTAssertFalse(rig.pane.stream.isFenced)
+        XCTAssertFalse(socket.isOver)
+        XCTAssertEqual(rig.transport.panes.count, sockets)
         await rig.stop()
     }
 }
