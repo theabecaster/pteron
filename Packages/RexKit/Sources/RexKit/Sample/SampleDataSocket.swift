@@ -11,6 +11,7 @@ final class SampleDataSocket: StreamSocket {
     private weak var world: SampleWorld?
     private var inbox: [Result<Data?, Error>] = []
     private var waiter: CheckedContinuation<Data?, Error>?
+    private var pongs = HeldPongs()
     private var handshaken = false
     private(set) var closed = false
     private(set) var closeCode = 0
@@ -42,7 +43,12 @@ final class SampleDataSocket: StreamSocket {
     }
 
     func receive() async throws -> Data? {
-        if !inbox.isEmpty { return try inbox.removeFirst().get() }
+        pongs.asked()
+        if !inbox.isEmpty {
+            let next = inbox.removeFirst()
+            pongs.took(next)
+            return try next.get()
+        }
         if closed { throw URLError(.networkConnectionLost) }
         return try await withCheckedThrowingContinuation { waiter = $0 }
     }
@@ -52,6 +58,12 @@ final class SampleDataSocket: StreamSocket {
 
     func ping() async throws {
         if closed { throw URLError(.networkConnectionLost) }
+    }
+
+    func pingBehindMessages() async throws {
+        try await ping()
+        guard waiter == nil else { return }
+        try await withCheckedThrowingContinuation { pongs.hold($0, behind: inbox.count) }
     }
 
     // MARK: The sample's side
@@ -109,6 +121,7 @@ final class SampleDataSocket: StreamSocket {
         let wasOpen = !closed, was = pane
         closed = true
         inbox = []
+        pongs.fail(URLError(.cancelled))
         pane = nil
         if let w = waiter {
             waiter = nil
