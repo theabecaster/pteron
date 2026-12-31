@@ -128,4 +128,25 @@ final class WeakFenceTests: XCTestCase {
         XCTAssertEqual(writes(rig), [], "the Return was typed too long ago")
         await rig.stop()
     }
+
+    // MARK: A control connection that was lost and goes on
+
+    /// Over HTTPS the data socket has a connection of its own. It is stalled as well, and what the
+    /// program wrote meanwhile is stuck in it.
+    func testAReturnTypedOfflineWaitsForAStalledDataSocket() async {
+        let rig = WeakRig(.sockets, .good)
+        await rig.start(history: 1000)
+        rig.sockets(of: rig.pane)[0].flow.down.isStuck = true
+        rig.server.write(500, in: "block:1")
+        rig.transport.controls[0].push(close: 1001)
+        await rig.until(5, step: 0.01) { rig.control.state != .connected }
+        rig.pane.stream.send(text: "\r")
+        await rig.until(30, step: 0.01) { rig.control.state == .connected }
+        XCTAssertEqual(rig.server.welcomes.last?.resumed, true)
+        await rig.until(60) { rig.pane.fed == 500 && !rig.pane.stream.isFenced }
+        XCTAssertEqual(rig.pane.fed, 500)
+        await rig.clock.advance(by: 5)
+        XCTAssertEqual(writes(rig), [])
+        await rig.stop()
+    }
 }

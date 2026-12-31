@@ -299,6 +299,92 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(link.written, [])
     }
 
+    /// A paused pane has not read what the program asks now, nor that its socket ended behind it. The
+    /// control connection goes on with the same client before it reads again.
+    func testAReturnTypedOfflineWaitsForAPausedPane() async {
+        for ended in [false, true] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            s.pauseReading()
+            // One message is still taken: it was being waited for.
+            link.sockets[0].push([0x61])
+            await settle()
+            link.sockets[0].push([0x62])
+            if ended { link.sockets[0].drop() }
+            link.disconnect()
+            s.send(text: "\r")
+            link.connect()
+            await settle()
+            XCTAssertEqual(link.written, [], "socket ended: \(ended)")
+            XCTAssertTrue(s.isFenced)
+            s.resumeReading()
+            if !ended {
+                await settle()
+                link.sockets[0].pong()
+            } else {
+                let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].pings == 1 }
+                XCTAssertTrue(resumed)
+                link.sockets[1].pong()
+            }
+            let down = await isDown(s)
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(sink.fed, 2)
+            XCTAssertEqual(link.written, [], "socket ended: \(ended)")
+            XCTAssertEqual(notices, [.paneChanged])
+        }
+    }
+
+    /// Only the control connection was lost: the pane goes on, no fence rises, and what was typed goes
+    /// once its socket has answered, though the program writes all the while.
+    func testAHealthyPaneKeepsWhatWasTypedOfflineAndShowsNoFence() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        log.held.insert(TerminalStream.proofWait)
+        let fences = sink.fence.count
+        link.disconnect()
+        s.send(text: "x")
+        link.sockets[0].push([0x61])
+        link.connect()
+        await settle()
+        XCTAssertEqual(link.written, [])
+        link.sockets[0].push([0x62])
+        await settle()
+        link.sockets[0].pong()
+        let sent = await eventually { link.written == ["x"] }
+        XCTAssertTrue(sent)
+        log.release(TerminalStream.proofWait)
+        await settle()
+        XCTAssertEqual(sink.fence.count, fences)
+        XCTAssertEqual(link.written, ["x"])
+        XCTAssertEqual(notices, [])
+    }
+
+    /// One that takes longer than that is fenced, and its answer lowers the fence.
+    func testAPaneThatAnswersLateIsFencedMeanwhile() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        log.held.insert(TerminalStream.proofWait)
+        link.disconnect()
+        s.send(text: "x")
+        link.connect()
+        await settle()
+        XCTAssertFalse(s.isFenced)
+        log.release(TerminalStream.proofWait)
+        let up = await eventually { s.isFenced }
+        XCTAssertTrue(up)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        // The first ping's, then the check's.
+        link.sockets[0].pong()
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        link.sockets[0].pong()
+        let sent = await eventually { link.written == ["x"] }
+        XCTAssertTrue(sent)
+    }
+
     /// The control connection was replaced before it gave its verdict, by one that goes on with the
     /// same client or by one with a new one.
     func testAFreshWelcomeSettlesACheckThatWaitedForTheVerdict() async {

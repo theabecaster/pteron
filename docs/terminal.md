@@ -272,6 +272,11 @@ from a program state the user has not seen.
   - What is left: the program may have written in the last round trip, as for any key typed on that
     link, or while up to 65,536 bytes came in front of the pong. A ping that takes under about 1 ms
     can pass the replay; then the 40 ms are the guard.
+- **After a lost control connection** that goes on with the same client, the data socket has to answer
+  a ping behind its messages before anything queued leaves (`TerminalStream.proveCurrent`): it may be
+  cut or stalled as well, and the stream hears of that only after it has read what came before. Within
+  100 ms the fence stays down and nothing shows. After that, or at once while the pane's reading is
+  paused (backpressure), the fence goes up as for a wake.
 - **Keys and pastes while it is up** are held as their encoded bytes, in order.
   - Fence down with nothing received since it went up, over a screen the user saw: the screen was
     exact, and the held bytes go out in order through the one input queue. The common case (an

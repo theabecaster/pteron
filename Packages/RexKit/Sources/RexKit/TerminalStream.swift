@@ -1250,6 +1250,7 @@ public final class TerminalStream {
         guard !stopped, live, ws != nil else { return }
         // Until the socket answers, nobody knows what the program wrote meanwhile.
         fence.raise(exact: hasScreen)
+        proof = nil
         ask(.wake)
     }
 
@@ -1421,6 +1422,7 @@ public final class TerminalStream {
         } else {
             // The connection that owed a verdict on the return is gone, and this one is the verdict.
             settleCheck()
+            proveCurrent()
         }
         if waitingForControl, !stopped {
             waitingForControl = false
@@ -1432,6 +1434,44 @@ public final class TerminalStream {
         }
         pump()
     }
+
+    /// What cut the control connection may have cut or stalled the data socket too, and the stream
+    /// hears of that only once it has read all that came before. So nothing queued goes until this
+    /// socket has answered behind its messages.
+    ///
+    /// On a good link that is over in a few milliseconds: the input waits in the queue, and neither the
+    /// fence nor anything on the screen moves. The fence goes up when the answer takes longer than
+    /// `proofWait`, and at once for a pane that is known to be behind: its reading is paused.
+    private func proveCurrent() {
+        guard !stopped, owesNothing, wakeCheck == nil, let socket = ws else { return }
+        guard !fence.isUp, !readingPaused else { return checkSocket() }
+        proofSerial += 1
+        let mine = proofSerial, before = received, sleep = self.sleep
+        proof = mine
+        Task { [weak self] in
+            let answered = (try? await socket.pingBehindMessages()) != nil
+            guard let self, self.proof == mine else { return }
+            if answered, !self.readingPaused, self.received - before <= Self.mostBeforePong {
+                self.proof = nil
+                self.pump()
+            } else {
+                // Behind, or dead: then this check's own ping fails, and the drop follows.
+                self.checkSocket()
+            }
+        }
+        Task { [weak self] in
+            await sleep(Self.proofWait)
+            guard let self, self.proof == mine else { return }
+            self.proof = nil
+            self.checkSocket()
+        }
+    }
+
+    /// The proof that input waits for (`proveCurrent`). Nil when none does.
+    private var proof: Int?
+    private var proofSerial = 0
+    /// How long a data socket may take to answer before the fence goes up for it.
+    static let proofWait: Duration = .milliseconds(100)
 
     /// Back in the foreground, the control connection that was up answered its ping: a stream
     /// that waited for that verdict goes on. Not a reconnect: no call was lost and nothing is
@@ -2050,6 +2090,7 @@ public final class TerminalStream {
         live = true
         // A check of the socket before says nothing about this one.
         wakeCheck = nil
+        proof = nil
         sink?.streamStatus(.live)
         // A resume goes on where it stopped, and a stream without a snapshot was just seeded:
         // what the server has kept for it is the last thing it owes. Unless a snapshot is still to
@@ -2552,7 +2593,8 @@ public final class TerminalStream {
     /// starts, and its end goes through `finished`.
     private func pump() {
         // Nothing leaves while the screen may be behind: the queue waits for the fence.
-        guard !inFlight, !stopped, !inputQueue.isEmpty, link.isConnected, !fence.isUp else { return }
+        // So it does for a data socket that has to prove itself first (`proveCurrent`).
+        guard !inFlight, !stopped, !inputQueue.isEmpty, link.isConnected, !fence.isUp, proof == nil else { return }
         if let message = inputQueue.first?.message, !message.isWanted {
             dropFirst(message)
             // From the top: whoever heard that it ended may have sent something.

@@ -52,6 +52,8 @@ final class WakeLoopTests: XCTestCase {
             let back = await eventually {
                 sink.statuses.last == .live && !stream.waitingForControl
                     && link.sockets.count == before + (keeps ? 0 : 1)
+                    // A new one's own ping, behind its welcome, is not the next round's.
+                    && (keeps || link.sockets.last!.pings == 1)
             }
             XCTAssertTrue(back, "round \(round): the stream did not come back \(sink.statuses.suffix(3)) wait=\(stream.waitingForControl) sockets=\(link.sockets.count) before=\(before)")
             if !back { break }
