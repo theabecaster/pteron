@@ -983,6 +983,39 @@ final class BrowserKeyboardTests: XCTestCase {
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host))")
     }
 
+    /// None is picked for an early picture, and none is typed at a screen that came under the browser.
+    func testAPathPickedForAnotherScreenIsNotInserted() async throws {
+        hardware = false
+        let (_, files) = makeHost()
+        defer { Notice.shared.dismiss() }
+        var picture = true, screen = 1, inserted: [String] = []
+        files.refusesUnseen = { picture }
+        files.screen = { screen }
+        files.insertText = { inserted.append($0) }
+        files.insertAfterQuestion = nil
+        files.confirmInsert = { _, _, answer in answer(true) }
+        XCTAssertFalse(files.browse(.insert))
+        XCTAssertTrue(files.browse(.browse), "folders can be read meanwhile")
+        let up = try await eventually(after: trace.giveBack) {
+            guard let sheet = self.window.rootViewController?.presentedViewController, files.browserModel != nil else { return false }
+            return !sheet.isBeingPresented && sheet.transitionCoordinator == nil
+        }
+        XCTAssertTrue(up)
+        files.browserModel?.onInsert("/tmp/zz")
+        XCTAssertEqual(files.browser?.isBeingDismissed, false, "it stays")
+        (picture, screen) = (false, 2)
+        files.browserModel?.onInsert("/tmp/zz")
+        XCTAssertEqual(Notice.shared.message, Messages.paneChanged)
+        let gone = try await eventually(after: trace.giveBack) { files.browser == nil && self.window.rootViewController?.presentedViewController == nil }
+        XCTAssertTrue(gone)
+        XCTAssertEqual(inserted, [])
+        files.insert(path: "/tmp/zz", cwd: nil, home: "")
+        XCTAssertEqual(inserted.count, 1)
+        picture = true
+        files.insert(path: "/tmp/zz", cwd: nil, home: "")
+        XCTAssertEqual(inserted.count, 1, "not asked about either")
+    }
+
     func testAQuietKeyboardComesBackQuiet() async throws {
         hardware = true
         let (host, files) = makeHost()

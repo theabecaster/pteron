@@ -42,6 +42,7 @@ struct ComposeTests {
             writes.end = ended
         }
         host.inputStamp = { writes.stamp }
+        host.isCurrent = { true }
         let spy = Spy()
         host.term.engineDelegate = spy
         return (host, writes, spy)
@@ -649,6 +650,8 @@ struct ComposeTests {
         host.stream.start()
         defer { host.stream.stop() }
         #expect(host.stream.isFenced)
+        // As a fence that goes up between the tap and the write.
+        host.isCurrent = { true }
         host.inputStamp = { [stream = host.stream] in
             var stamp = stream.inputStamp
             stamp.connected = true

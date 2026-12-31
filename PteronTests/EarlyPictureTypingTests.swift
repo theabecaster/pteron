@@ -8,6 +8,7 @@ import XCTest
 final class EarlyPictureTypingTests: XCTestCase {
     private var window: UIWindow!
     private var trace: KeyboardTrace!
+    private var setup: KeyBarSetup?
 
     override func setUp() async throws {
         trace = KeyboardTrace()
@@ -16,10 +17,13 @@ final class EarlyPictureTypingTests: XCTestCase {
         window.rootViewController = UIViewController()
         window.makeKeyAndVisible()
         try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
+        setup = Prefs.shared.keyBarSetup
+        Prefs.shared.keyBarSetup = .standard
     }
 
     override func tearDown() async throws {
         trace.stop()
+        if let setup { Prefs.shared.keyBarSetup = setup }
         // UIKit keeps the last responder, and its pane with it, until another takes the keyboard.
         let scratch = UITextField()
         window.rootViewController?.view.addSubview(scratch)
@@ -33,6 +37,7 @@ final class EarlyPictureTypingTests: XCTestCase {
         window = nil
     }
 
+    @MainActor
     private struct Pane {
         let host: TerminalHost
         let stream: TerminalStream
@@ -126,7 +131,9 @@ final class EarlyPictureTypingTests: XCTestCase {
 
     func testAModifierForTheNextKeyIsNotForTheNextScreens() async throws {
         for key in ["ctrl", "alt", "shift", "cmd"] {
-            try await acrossThePicture(key, begins: { $0.host.keyBar.fire(key) }, goesOn: { _ in })
+            try await acrossThePicture(key, begins: { $0.host.keyBar.fire(key) }, goesOn: {
+                XCTAssertEqual($0.host.keyBar.shift, .off, "only the bar's own keys read it")
+            })
         }
     }
 
@@ -140,6 +147,91 @@ final class EarlyPictureTypingTests: XCTestCase {
         XCTAssertEqual(p.host.keyBar.ctrl, .locked)
         p.host.term.insertText("c")
         await wait("the key") { p.written == ["\u{3}"] }
+    }
+
+    /// UIKit goes on typing a key until it comes up.
+    func testAKeyHeldOnAKeyboardRepeatsAtNoOtherScreen() async throws {
+        let keys: [(name: String, usage: UIKeyboardHIDUsage, text: String, types: @MainActor (GhosttyTerminalView) -> Void)] = [
+            ("a letter", .keyboardA, "a", { $0.insertText("a") }), ("Return", .keyboardReturnOrEnter, "\r", { $0.insertText("\n") }),
+            ("Delete", .keyboardDeleteOrBackspace, "\u{8}", { $0.deleteBackward() }),
+        ]
+        for key in keys {
+            try await acrossThePicture(key.name, begins: {
+                XCTAssertFalse($0.host.term.hardwareKeyDown(usage: key.usage.rawValue, flags: [], characters: key.text,
+                                                            charactersIgnoringModifiers: key.text))
+                key.types($0.host.term)
+            }, goesOn: {
+                for _ in 0..<3 { key.types($0.host.term) }
+            })
+        }
+        // The same letter counts again once its key came up.
+        let p = try await pane(), usage = UIKeyboardHIDUsage.keyboardA.rawValue
+        _ = p.host.term.hardwareKeyDown(usage: usage, flags: [], characters: "a", charactersIgnoringModifiers: "a")
+        cover(p)
+        await uncover(p)
+        p.host.term.insertText("a")
+        p.host.term.hardwareKeyUp(usage: usage)
+        XCTAssertFalse(p.stream.hasPendingInput)
+        p.host.term.insertText("a")
+        await wait("the letter") { !p.written.isEmpty && !p.stream.hasPendingInput }
+        XCTAssertEqual(p.written, ["a"])
+    }
+
+    /// What was said to the screen before can come late, and dictation that begins at the live one counts.
+    func testDictationNeverEndsAtAnotherScreen() async throws {
+        func dictates(_ p: Pane) {
+            p.host.term.inputState.layoutLanguage = "dictation"
+            NotificationCenter.default.post(name: UITextInputMode.currentInputModeDidChangeNotification, object: nil)
+        }
+        try await acrossThePicture("dictation", begins: {
+            dictates($0)
+            $0.host.term.insertDictationResult([Phrase("said")])
+        }, goesOn: {
+            $0.host.term.insertDictationResult([Phrase("late")])
+            $0.host.term.insertText("later")
+            $0.host.term.replace(GhosttyTextRange(NSRange(location: 0, length: 0)), withText: "latest")
+            $0.host.term.inputState.layoutLanguage = "en-US"
+        })
+        let p = try await pane()
+        cover(p)
+        await uncover(p)
+        dictates(p)
+        p.host.term.insertDictationResult([Phrase("new")])
+        await wait("the words") { !p.written.isEmpty && !p.stream.hasPendingInput }
+        XCTAssertEqual(p.written.joined(), "new")
+    }
+
+    /// The palette closes, and runs what was picked in it a turn later: by then the live screen can be there.
+    func testAnActionPickedOverThePictureDoesNotRunAtTheLiveScreen() async throws {
+        let p = try await pane()
+        let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "EarlyPictureTypingTests-\(UUID().uuidString)")))
+        let app = AppModel(prefs: prefs, connect: false), front = app.front
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                      prefs: prefs, notifier: app.notifier, deviceID: "a1b2c3d4")
+        app.servers.append(server)
+        server.sessions = [SessionEntry(id: "work", label: "work")]
+        server.views["work"] = CloseNextTests.view("work", ["w1"])
+        server.phase = .online
+        server.synced = true
+        front.select(server, session: "work", window: "w1")
+        let panes = WindowPanes(), key = TerminalHostPool.Key(server: server.id, session: "work", block: "bw1")
+        front.panes = panes
+        app.pool.add(p.host, for: key)
+        panes.take(p.host, key: key)
+        defer { withExtendedLifetime(panes) {}; Notice.shared.dismiss() }
+        cover(p)
+        front.palette.open(.anything, target: GoToTarget(serverID: server.id, sessionID: "work", windowID: "w1", blockID: "bw1"))
+        let row = try XCTUnwrap(front.goTo?.runs.first { if case .pane(.sendKey) = $0.value { true } else { false } }?.key)
+        Notice.shared.dismiss()
+        front.palette.run(row)
+        XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+        // The fence comes down in the same turn.
+        p.stream.fence.reset()
+        XCTAssertFalse(p.host.showsPicture)
+        for _ in 0..<3 { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
+        p.host.term.insertText("c")
+        await wait("the next key") { !p.written.isEmpty && !p.stream.hasPendingInput }
+        XCTAssertEqual(p.written, ["c"])
     }
 
     /// Dictation ends when the keyboard is told that the text changed, also where none came yet.
@@ -190,6 +282,42 @@ final class EarlyPictureTypingTests: XCTestCase {
         })
     }
 
+    /// The finger that dragged is still down as the person taps a modifier at the live screen.
+    func testAnOldFingerThatLiftsLeavesANewModifierAlone() async throws {
+        let p = try await pane(), arrows = try XCTUnwrap(p.host.keyBar.rightCaps.first), finger = Finger()
+        cover(p)
+        _ = arrows.beginTracking(finger, with: nil)
+        finger.at.x += 60
+        _ = arrows.continueTracking(finger, with: nil)
+        await uncover(p)
+        p.host.keyBar.fire("ctrl")
+        arrows.endTracking(finger, with: nil)
+        XCTAssertEqual(p.host.keyBar.ctrl, .once)
+    }
+
+    /// Compose closes under the finger, at the live screen as after a picture.
+    func testAKeyThatBeganInTheMessageNeverEndsInTheProgram() async throws {
+        for under in [false, true] {
+            let p = try await pane(), bar = p.host.keyBar
+            if under { cover(p) }
+            p.host.openCompose()
+            try await eventually(after: trace.giveBack) { p.host.composeHoldsKeyboard }
+            try XCTSkipUnless(p.host.composeHoldsKeyboard, "the test host gave compose no keyboard")
+            let character = try XCTUnwrap(bar.caps.first { $0.key == "shortcut" && $0.editsCompose?() == true }), finger = Finger()
+            _ = character.beginTracking(finger, with: nil)
+            if under { await uncover(p) }
+            p.host.closeCompose()
+            await wait("the terminal's keyboard") { p.host.term.isFirstResponder }
+            character.endTracking(finger, with: nil)
+            p.host.term.insertText("c")
+            await wait("the next key") { !p.written.isEmpty && !p.stream.hasPendingInput }
+            XCTAssertEqual(p.written, ["c"])
+            XCTAssertEqual(p.host.composeSlot.text, "")
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
     /// Compose is written while the picture shows. Its keys go on over the change, a key that is the program's
     /// doesn't, and the message goes once, when the person sends it.
     func testAMessageWrittenAtThePictureIsSentOnceFromTheLiveScreen() async throws {
@@ -200,7 +328,12 @@ final class EarlyPictureTypingTests: XCTestCase {
         try XCTSkipUnless(p.host.composeHoldsKeyboard, "the test host gave compose no keyboard")
         field.insertText("fix ")
         field.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
-        let character = try XCTUnwrap(bar.caps.first { $0.key == "shortcut" }), enter = try XCTUnwrap(bar.pinnedCaps.last), finger = Finger()
+        Notice.shared.dismiss()
+        p.host.sendCompose()
+        XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+        XCTAssertNotNil(field.markedTextRange, "refused before the message is touched")
+        Notice.shared.dismiss()
+        let character = try XCTUnwrap(bar.caps.first { $0.key == "shortcut" && $0.editsCompose?() == true }), enter = try XCTUnwrap(bar.pinnedCaps.last), finger = Finger()
         _ = character.beginTracking(finger, with: nil)
         _ = enter.beginTracking(finger, with: nil)
         bar.fire("shift")

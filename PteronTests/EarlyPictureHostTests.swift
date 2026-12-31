@@ -83,6 +83,11 @@ final class EarlyPictureHostTests: XCTestCase {
         host.voiceOver = { false }
         host.hardwareKeyboard = { false }
         host.isActive = true
+        host.inputStamp = {
+            var stamp = stream.inputStamp
+            stamp.connected = true
+            return stamp
+        }
         host.early.linkIsSlow = { false }
         host.early.chipDelay = 0.05
         host.early.make = { maker.asked.append(($0, $1, $2)) }
@@ -257,16 +262,71 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertTrue(a.host.showsPicture)
 
         a.host.isActive = false
-        b.host.isActive = true
+        XCTAssertFalse(a.host.showsPicture, "it goes with the use, whatever the next pane has")
         b.host.setOtherWindowInUse(true)
+        b.host.isActive = true
         clock.pass(1)
         XCTAssertEqual(b.maker.asked.count, 0, "nor in the window in use")
         b.host.setOtherWindowInUse(false)
-        clock.pass(0.25)
+        clock.pass(0)
         XCTAssertEqual(b.maker.asked.count, 1, "it gets one now")
-        XCTAssertFalse(a.host.showsPicture, "and the other goes")
         b.maker.answer()
         XCTAssertTrue(b.host.showsPicture)
+        // Two that both take themselves for the one in use, for a moment.
+        let c = try await pane()
+        c.host.early.turn = turn
+        begin(c)
+        XCTAssertFalse(b.host.showsPicture)
+        c.maker.answer()
+        c.host.setOtherWindowInUse(true)
+        XCTAssertFalse(c.host.showsPicture)
+    }
+
+    /// A look at a pane nobody sees doesn't count, and no timer waits for it: the look comes as the pane is
+    /// seen, while its history still arrives.
+    func testAPaneThatWasNotSeenHasItsLookOnceItIs() async throws {
+        let ways: [(String, @MainActor (TerminalHost) -> Void, @MainActor (TerminalHost) -> Void)] = [
+            ("locked", { $0.setLocked(true) }, { $0.setLocked(false) }), ("board", { $0.setCovered(true) }, { $0.setCovered(false) }),
+            ("off screen", { $0.removeFromSuperview() }, { [window] in window?.addSubview($0) }),
+            ("warm", { $0.warm(); $0.removeFromSuperview() }, { [window] in window?.addSubview($0) }),
+        ]
+        for (name, hide, show) in ways {
+            for (slow, ended) in [(true, false), (nil, false), (true, true)] as [(Bool?, Bool)] {
+                let p = try await pane(slow: slow), clock = Clock(p.host)
+                hide(p.host)
+                begin(p)
+                clock.pass(5)
+                XCTAssertEqual([p.maker.asked.count, clock.looks], [0, 0], name)
+                if ended { end(p) }
+                show(p.host)
+                clock.pass(0)
+                XCTAssertEqual(p.maker.asked.count, slow == true && !ended ? 1 : 0, "\(name): at once where the link is known")
+                clock.pass(0.25)
+                XCTAssertEqual(p.maker.asked.count, ended ? 0 : 1, name)
+                if !ended {
+                    p.maker.answer()
+                    XCTAssertTrue(p.host.showsPicture, name)
+                }
+                p.host.stop()
+                p.host.removeFromSuperview()
+            }
+        }
+    }
+
+    /// A launch behind Face ID, with the tab's saved text under it.
+    func testThePictureComesAsTheAppIsUnlockedOverTheSavedText() async throws {
+        let p = try await pane(), clock = Clock(p.host), t = try underSavedText(p)
+        defer { withExtendedLifetime(t.panes) {} }
+        p.host.setLocked(true)
+        begin(p)
+        clock.pass(5)
+        XCTAssertEqual(p.maker.asked.count, 0)
+        p.host.setLocked(false)
+        clock.pass(0)
+        XCTAssertEqual(p.maker.asked.count, 1)
+        p.maker.answer()
+        XCTAssertTrue(p.host.showsPicture)
+        p.host.evict()
     }
 
     func testNoneForAReaderOrVoiceOverOrACoveredPane() async throws {
@@ -294,11 +354,6 @@ final class EarlyPictureHostTests: XCTestCase {
                                       notifier: app.notifier, deviceID: "a1b2c3d4")
         let files = PaneFiles(server: server, sessionID: "s", blockID: "b")
         host.files = files
-        host.inputStamp = { [stream = p.stream] in
-            var stamp = stream.inputStamp
-            stamp.connected = true
-            return stamp
-        }
         var asked = 0, written = 0
         host.confirmPaste = { _, _ in asked += 1 }
         host.composeWrite = { _, _, _, _ in written += 1 }
@@ -320,7 +375,8 @@ final class EarlyPictureHostTests: XCTestCase {
             { host.performFromPalette(.sendKey(KeyChord(mods: .ctrl, key: "c"))) }, { host.performFromPalette(.paste) },
             { host.runFromPalette("com.superlogical.terminal.reset", args: nil, title: "Reset", run: ServerRun(left: {}, ended: { ran = $0 }),
                                   skipped: { _ in }) },
-            { XCTAssertTrue(files.refusesUnseen()) }, { XCTAssertTrue(host.refusesUnseen()) },
+            { host.performFromPalette(.server("com.superlogical.terminal.clear", nil)) },
+            { host.performFromPalette(.files(.insertFile)) }, { host.performFromPalette(.files(.insertPath)) },
         ]
         for act in acts {
             Notice.shared.dismiss()
@@ -334,7 +390,7 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual(commands, [.nextTab], "what only moves tabs and panes stays")
         XCTAssertEqual([asked, written], [0, 0])
         XCTAssertFalse(host.underSaved)
-        XCTAssertTrue(files.isBehind(), "a file sent now would be typed by the computer")
+        XCTAssertTrue(files.refusesUnseen() && files.isBehind(), "a file sent now would be typed by the computer")
         host.dropPicture()
         XCTAssertTrue(p.stream.isFenced)
         XCTAssertFalse(files.isBehind(), "the fence alone ends no upload")
@@ -377,11 +433,6 @@ final class EarlyPictureHostTests: XCTestCase {
         for (old, dropped) in [(false, false), (false, true), (true, false), (true, true)] {
             let p = try await pane(old: old), t = try underSavedText(p), window = t.app.front
             defer { withExtendedLifetime(t.panes) {} }
-            p.host.inputStamp = { [stream = p.stream] in
-                var stamp = stream.inputStamp
-                stamp.connected = true
-                return stamp
-            }
             let before = p.host.stampNow()
             begin(p)
             let asked = await eventually { p.maker.asked.count == 1 }
@@ -594,11 +645,6 @@ final class EarlyPictureHostTests: XCTestCase {
     /// A question that was open when the picture came, and one asked under it, answered at any time.
     func testNothingConfirmedAcrossItIsWritten() async throws {
         let p = try await pane(old: true)
-        p.host.inputStamp = { [stream = p.stream] in
-            var stamp = stream.inputStamp
-            stamp.connected = true
-            return stamp
-        }
         let before = p.host.stampNow()
         XCTAssertNil(p.host.changed(since: before))
         begin(p)
@@ -644,17 +690,21 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertTrue(term.inputState.down.isEmpty, "no release without its press")
         // The key bar's: a tap whose finger was down as the picture came or went.
         let cap = KeyCap(key: "enter", kind: .normal)
-        var fired = 0
+        var fired = 0, screen = 1
         cap.onFire = { fired += 1 }
+        cap.screen = { screen }
         cap.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         let finger = UITouch()
         _ = cap.beginTracking(finger, with: nil)
         cap.endTracking(finger, with: nil)
         XCTAssertEqual(fired, 1)
         _ = cap.beginTracking(finger, with: nil)
-        cap.letGo()
+        screen = 2
         cap.endTracking(finger, with: nil)
         XCTAssertEqual(fired, 1)
+        _ = cap.beginTracking(finger, with: nil)
+        cap.endTracking(finger, with: nil)
+        XCTAssertEqual(fired, 2)
     }
 
     func testNoTouchReachesThePaneUnderIt() async throws {
@@ -740,10 +790,8 @@ final class EarlyPictureHostTests: XCTestCase {
 
     func testATapOnAPaneWithNoScreenYetBringsTheKeyboardAndKeepsThePicture() async throws {
         window.makeKeyAndVisible()
-        for (old, active, drag, brings) in [(false, true, 0, true), (false, true, 40, false), (false, false, 0, false),
-                                            (true, true, 0, false)] as [(Bool, Bool, CGFloat, Bool)] {
-            let p = try await covered(old: old), name = "old \(old), active \(active), drag \(drag)"
-            p.host.isActive = active
+        for (old, drag, brings) in [(false, 0, true), (false, 40, false), (true, 0, false)] as [(Bool, CGFloat, Bool)] {
+            let p = try await covered(old: old), name = "old \(old), drag \(drag)"
             var focused = 0
             p.host.onFocus = { focused += 1 }
             touch(p, drag: drag)
@@ -766,6 +814,7 @@ final class EarlyPictureHostTests: XCTestCase {
     func testComposeStaysOpenOverTheSwapAndSendWaitsForTheLiveScreen() async throws {
         let p = try await covered(), host = p.host, field = host.keyBar.compose.field, send = try sendButton(p)
         var written = 0
+        let connected = host.inputStamp
         host.composeWrite = { _, _, _, _ in written += 1 }
         host.toggleCompose()
         field.text = "fix the tests"
@@ -799,6 +848,18 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertFalse(host.showsPicture)
         stays("live")
         waits(false, "live")
+
+        // The control connection goes and comes, and the pane's own data goes on.
+        host.inputStamp = { [stream = p.stream] in stream.inputStamp }
+        host.composeWaits()
+        waits(true, "no connection")
+        host.sendCompose()
+        stays("sent without a connection")
+        XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+        Notice.shared.dismiss()
+        host.inputStamp = connected
+        host.controlCameBack()
+        waits(false, "connected again")
 
         let redraw = Array("\u{1b}[H\u{1b}[2Jall new".utf8)
         redraw.withUnsafeBufferPointer { host.streamFeed($0) }
@@ -911,9 +972,12 @@ final class EarlyPictureHostTests: XCTestCase {
     // MARK: The change to the live screen
 
     /// Input is the live pane's from the fence on, and the image stays until that screen is drawn.
-    func testTheImageGoesWithTheFirstLiveFrame() async throws {
+    func testTheImageGoesOnceTheFirstLiveFrameHasShown() async throws {
         for old in [false, true] {
-            let p = try await covered(old: old), image = try XCTUnwrap(p.host.early.view)
+            // Its clock stands still: the longest wait for a frame never ends here.
+            let p = try await covered(old: old), clock = Clock(p.host), image = try XCTUnwrap(p.host.early.view)
+            var frames: [@MainActor () -> Void] = []
+            p.host.early.afterFrame = { frames.append($1) }
             end(p)
             let parsed = await eventually { p.host.hasScreen }
             XCTAssertTrue(parsed)
@@ -926,9 +990,41 @@ final class EarlyPictureHostTests: XCTestCase {
                 XCTAssertTrue(p.host.gestureRecognizer(UITapGestureRecognizer(), shouldReceive: UITouch()))
             }
             p.stream.fence.arrived()
-            let gone = await eventually { atTheFall && image.superview == nil }
-            XCTAssertTrue(gone)
+            let drawn = await eventually { atTheFall && frames.count == 1 }
+            XCTAssertTrue(drawn)
+            frames[0]()
+            XCTAssertTrue(image.superview === p.host, "the first frame is with the GPU, and on the glass by the next")
+            XCTAssertEqual(frames.count, 2)
+            frames[1]()
+            XCTAssertNil(image.superview)
             XCTAssertNil(p.host.early.leaving)
+            clock.pass(1)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    func testThePanesOwnFramesLetTheImageGo() async throws {
+        let p = try await covered(), clock = Clock(p.host), image = try XCTUnwrap(p.host.early.view)
+        await finish(p)
+        let gone = await eventually { image.superview == nil }
+        XCTAssertTrue(gone)
+        withExtendedLifetime(clock) {}
+    }
+
+    /// A pane that draws nothing: the image goes after a while. One that is gone before the frame asks for none.
+    func testTheImageWaitsForNoFrameForEver() async throws {
+        for dropped in [false, true] {
+            let p = try await covered(old: true), clock = Clock(p.host), image = try XCTUnwrap(p.host.early.view)
+            var asked = 0
+            p.host.early.afterFrame = { _, _ in asked += 1 }
+            p.host.dropPicture(live: true)
+            if dropped { p.host.dropPicture() }
+            await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+            XCTAssertEqual(asked, dropped ? 0 : 1)
+            XCTAssertEqual(image.superview == nil, dropped)
+            clock.pass(EarlyPicture.longestSwap)
+            XCTAssertNil(image.superview)
             p.host.stop()
             p.host.removeFromSuperview()
         }

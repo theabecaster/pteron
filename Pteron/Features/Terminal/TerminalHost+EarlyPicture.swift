@@ -11,7 +11,8 @@ import UIKit
 /// turn the stream's fence comes down the pane is live again, and the image goes with the first frame
 /// drawn after that.
 ///
-/// On a good link all of it is one timer, cancelled at the snapshot's end.
+/// On a link known to be good there is not even a timer. Where nobody knows the link, one runs from READY
+/// to the snapshot's end, for the pane in use.
 @MainActor
 final class EarlyPicture {
     /// The longest READY part that is copied and decoded for a picture (133 KB is the most seen).
@@ -48,6 +49,7 @@ final class EarlyPicture {
     var chipDelay: TimeInterval = 2.5
     var now: () -> TimeInterval = { CACurrentMediaTime() }
     var later: (TimeInterval, DispatchWorkItem) -> Void = { DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1) }
+    var afterFrame: (GhosttyTerminalView, @escaping @MainActor () -> Void) -> Void = { $0.afterNextFrame($1) }
     var make: (SnapshotPicture.Request, SnapshotPicture.Job, @escaping @MainActor (SnapshotPicture.Picture?) -> Void) -> Void = {
         SnapshotPicture.make($0, $1, done: $2)
     }
@@ -169,23 +171,42 @@ extension TerminalHost {
         lookForPicture(slow: false)
     }
 
-    /// Makes the picture if the link is slow and the pane is the one in use, else looks again later. Only
-    /// a link that is known to be good ends it here. `slow`: the pane's own answer, where nobody knows.
+    /// Makes the picture if the link is slow, else looks again later. Never on a link that is known to be
+    /// good, and not while the pane isn't in use (`pictureFollowsUse`). `slow`: the pane's own answer, where
+    /// nobody knows.
     private func lookForPicture(slow own: Bool) {
         early.work = nil
         let slow = early.linkIsSlow()
-        guard slow != false, let next = early.pace?.next else { return }
-        if slow ?? own, isInUse { return makePicture() }
+        guard slow != false, isInUse, let next = early.pace?.next else { return }
+        if slow ?? own { return makePicture() }
+        lookForPicture(after: next - early.now())
+    }
+
+    private func lookForPicture(after delay: TimeInterval) {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lookForPicture(slow: self.early.pace?.isSlow(at: self.early.now(), total: self.snapshot.count) ?? false)
         }
         early.work = work
-        early.later(next - early.now(), work)
+        early.later(delay, work)
     }
 
-    /// The one pane the person has in front of them, of all windows.
-    private var isInUse: Bool { isActive && !otherWindowInUse }
+    /// The one pane the person has in front of them, of all windows, seen and not only on its way to it.
+    private var isInUse: Bool {
+        isActive && !otherWindowInUse && window != nil && !isParked && !isWarm && !covered && !appLocked && !isAway
+            && UIApplication.shared.applicationState != .background
+    }
+
+    /// The pane may have come into use, or gone out of it. Its picture goes with that. A snapshot that still
+    /// arrives has its look once the pane is in use, in the next turn, when the pane has its place.
+    func pictureFollowsUse() {
+        guard early.ready != nil || early.view != nil || early.leaving != nil else { return }
+        if !isInUse {
+            if early.job != nil || early.view != nil || early.leaving != nil { dropPicture() }
+        } else if early.ready != nil, early.work == nil, early.job == nil, early.view == nil, early.linkIsSlow() != false {
+            lookForPicture(after: 0)
+        }
+    }
 
     /// The snapshot is here whole: no picture is made any more. One on show stays until the live
     /// screen is there.
@@ -210,20 +231,26 @@ extension TerminalHost {
         return true
     }
 
+    /// The same for an action, by whether it acts on the program.
+    func refuses(_ action: AppAction) -> Bool {
+        let acts = if case .files(let c) = action { c != .browse } else {
+            action.types(onAlternateScreen: term.core.input.modes.alternateScreen)
+        }
+        return acts && refusesUnseen()
+    }
+
     /// Asked before the picture is made, and again before it shows. The tab's saved text forbids none: it
     /// goes for the picture (`SavedTabs`).
     private var mayCover: Bool {
         guard let ready = early.ready, early.view == nil, ready.count <= EarlyPicture.limit, ready.serial == stream.snapshotSerial,
-              stream.isLive, stream.isFenced, isInUse else { return false }
-        guard window != nil, bounds.width > 20, bounds.height > 20, !isParked, !isWarm, !covered, !appLocked, !isAway,
-              UIApplication.shared.applicationState != .background else { return false }
+              stream.isLive, stream.isFenced, isInUse, bounds.width > 20, bounds.height > 20 else { return false }
         // VoiceOver can't read a picture, and nobody's reading is covered.
         return !voiceOver() && !isScrolledBack && !(term.builtScroller?.userMoving ?? false) && !selecting && !term.hasActiveSelection && !findOpen
             && !early.touchIsDown
     }
 
     private func makePicture() {
-        guard mayCover, let ready = early.ready else { return }
+        guard mayCover, let ready = early.ready else { return early.ready = nil }
         early.turn.take(self)
         let metrics = term.atlas.metrics, width = bounds.width
         let request = SnapshotPicture.Request(bytes: snapshot.prefix(ready.count), colors: GhosttyTerminalView.colors(theme), face: face,
@@ -235,7 +262,7 @@ extension TerminalHost {
             // Another job, or none: this one's snapshot, theme or font is gone.
             guard let self, self.early.job === job else { return }
             self.early.job = nil
-            guard let picture, self.mayCover, self.bounds.width == width else { return }
+            guard let picture, self.mayCover, self.bounds.width == width else { return self.early.ready = nil }
             self.show(picture)
         }
     }
@@ -245,11 +272,10 @@ extension TerminalHost {
         let view = EarlyPictureView(picture, paneWidth: bounds.width, coversScreen: hasScreen, background: theme.uiBG)
         view.onTouch = { [weak self] tap in
             guard let self else { return }
-            let active = self.isActive
             self.onFocus?()
-            // With no screen to uncover the picture stays, and a tap on the active pane brings the
-            // keyboard and its key bar as on a live one: Compose is there. No key goes anywhere.
-            if !self.uncoverOldScreen(), tap, active { self.showKeyboard() }
+            // With no screen to uncover the picture stays, and a tap brings the keyboard and its key bar
+            // as on a live pane: Compose is there. No key goes anywhere.
+            if !self.uncoverOldScreen(), tap { self.showKeyboard() }
         }
         early.view = view
         composeWaits()
@@ -292,7 +318,9 @@ extension TerminalHost {
         if stream.isFenced, hasScreen { scheduleFenceStatus() }
     }
 
-    /// `view` covers the pane until a frame of the live screen is drawn, and takes no touch meanwhile.
+    /// `view` covers the pane until a frame of the live screen is on the glass, and takes no touch
+    /// meanwhile. The renderer says when a frame is handed to the GPU, not when it shows. It begins at most
+    /// one in a refresh of the screen, so by the second the first has been shown.
     private func leave(_ view: EarlyPictureView) {
         view.isUserInteractionEnabled = false
         early.leaving = view
@@ -301,8 +329,14 @@ extension TerminalHost {
             self.removeLeaving()
         }
         // In the next turn: the engine's hold ends in this one, and a frame before that shows the old screen.
-        DispatchQueue.main.async { [weak self] in self?.term.afterNextFrame(gone) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + EarlyPicture.longestSwap) { gone() }
+        DispatchQueue.main.async { [weak self, weak view] in
+            guard let self, let view, self.early.leaving === view else { return }
+            self.early.afterFrame(self.term) { [weak self, weak view] in
+                guard let self, let view, self.early.leaving === view else { return }
+                self.early.afterFrame(self.term, gone)
+            }
+        }
+        early.later(EarlyPicture.longestSwap, DispatchWorkItem { gone() })
     }
 
     private func removeLeaving() {
@@ -312,7 +346,8 @@ extension TerminalHost {
 
     /// What the person was in the middle of as the picture came or goes was meant for another screen than
     /// the one that follows: a key held down, on a keyboard or the key bar, a modifier for the next key, a
-    /// composition, dictation, a drag of the space bar or the trackpad key. Compose's field goes on.
+    /// composition, dictation, a drag of the space bar. Each keeps the number of the screen it began at
+    /// (`GhosttyInputState.screens`), as the touches on the key bar do. Compose's field goes on.
     private func letGoOfKeys() {
         stopKeyRepeats()
         term.letGoOfTyping()

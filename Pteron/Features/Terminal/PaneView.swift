@@ -221,6 +221,7 @@ struct PaneHostView: UIViewRepresentable {
         host.handleStrips = handleStrips
         // After a reconnect the server is asked again whether it takes files.
         if server.phase == .online { host.refreshFiles() }
+        host.composeWaits()
         let crease = division.flatMap { $0.isVertical ? $0.frame.offsetBy(dx: rootOrigin.x, dy: rootOrigin.y) : nil }
         host.setKeyBarSurroundings(barColumn: barColumn, crease: crease)
     }

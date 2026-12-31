@@ -376,6 +376,14 @@ final class GhosttyInputState {
     /// It is also where dictation shows ("dictation"; `GhosttyPlainInsertion`).
     /// Nil: the view's input mode says. Tests set it.
     var layoutLanguage: String?
+    /// Which screen the hands type at: goes up as an early picture comes over the pane and as it goes
+    /// (`GhosttyTerminalView.letGoOfTyping`). What began at one screen never ends at another.
+    var screens = 0
+    /// The text of the hardware keys that were down as the screen changed, by HID usage: UIKit goes on
+    /// repeating the one it types.
+    var heldOver: [Int: String] = [:]
+    /// The screen that was last typed at, or that dictation began at.
+    var freshAt = 0
     /// Last point of a space-bar trackpad drag.
     var floatingCursor: CGPoint?
     /// True while `insertDictationResult` puts its text in.
@@ -439,6 +447,7 @@ extension GhosttyTerminalView: UITextInput {
 
     func replace(_ range: UITextRange, withText text: String) {
         guard let r = nsRange(range), !document.isComposing else { return }
+        if isDictating, isLeftOver(text, dictated: true) { return editInputDocument { _ in } }
         // Not made: a replacement of text the shadow no longer holds (it was reset since the
         // keyboard read it), where what stands on the program's line is unknown; and, while the
         // keyboard corrects, a correction of a path, a flag or a shell command

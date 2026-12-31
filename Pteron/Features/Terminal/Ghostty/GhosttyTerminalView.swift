@@ -251,8 +251,12 @@ final class GhosttyTerminalView: UIView {
 
     @objc private func contrastChanged() { renderer.setIncreaseContrast(UIAccessibility.isDarkerSystemColorsEnabled) }
 
-    /// The keyboard changed its input mode (a language, dictation): what was read of it is old.
-    @objc private func inputModeChanged() { inputState.modeLanguage = nil }
+    /// The keyboard changed its input mode (a language, dictation): what was read of it is old. Dictation
+    /// that begins now is for the screen on show.
+    @objc private func inputModeChanged() {
+        inputState.modeLanguage = nil
+        if inputState.freshAt != inputState.screens, isDictating { inputState.freshAt = inputState.screens }
+    }
 
     /// The one teardown: the host keeps a pane's view while the pane may come back on screen
     /// (`TerminalHostPool`) and lets go of it when the pane is closed.

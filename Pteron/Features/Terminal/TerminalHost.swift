@@ -142,6 +142,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             }
             files?.isBehind = { [weak self] in self.map { $0.underSaved || $0.early.view != nil } ?? false }
             files?.refusesUnseen = { [weak self] in self?.refusesUnseen() ?? false }
+            files?.screen = { [weak self] in self?.term.inputState.screens ?? 0 }
             files?.isParked = { [weak self] in self?.stream.isParked ?? true }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
@@ -328,6 +329,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
     /// The stream's moment (`stampNow`). Tests put their own here.
     lazy var inputStamp: () -> InputStamp = { [stream] in stream.inputStamp }
+    /// The stream shows the program as it is now. Tests put their own here.
+    lazy var isCurrent: () -> Bool = { [stream] in stream.isLive && !stream.isFenced }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
     private var userActs = 0 { didSet { used() } }
@@ -1312,9 +1315,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         used()
         // Read once: the program may switch screens before a page turns.
         let alternate = term.core.input.modes.alternateScreen
-        if action.types(onAlternateScreen: alternate) {
-            if refusesUnseen() { return }
-            if messageGoesFirst { return Notice.shared.show(Messages.actionBeforeMessage, style: .neutral) }
+        if refuses(action) { return }
+        if action.types(onAlternateScreen: alternate), messageGoesFirst {
+            return Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
         }
         guard !readsScreen(action) || uncoverOldScreen() else { return }
         switch action {
@@ -1489,6 +1492,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.setProgramFocus(front)
         if came { onCameToFront?() }
         composeSlot.onScreen = isFrontPane
+        pictureFollowsUse()
         if inView != toldInView {
             toldInView.toggle()
             onInView?(toldInView)
@@ -1744,6 +1748,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func setLocked(_ on: Bool) {
         appLocked = on
         lockMoved()
+        pictureFollowsUse()
     }
 
     /// The tab's saved text came over the pane, or went (`WindowPanes.setUnderSaved`). The pane is
@@ -1870,7 +1875,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func setCovered(_ c: Bool, softwareKeyboard: Bool = false) {
         guard c != covered else { return }
         covered = c
-        if c { dropPicture() }
         refreshProgramFocus()
         uncoverRelayout?.cancel()
         uncoverRelayout = nil
@@ -1996,9 +2000,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     @objc private func didBackground() {
         // It left with its window.
         guard !windowAway else { return }
-        // First of all: no GPU work of a picture may follow.
-        dropPicture()
         backgroundedAt = CACurrentMediaTime()
+        // First of all: no GPU work of a picture may follow.
+        pictureFollowsUse()
         leftAt = Date()
         quietUntil = .infinity
         // Said when the app left the front; again here for a background that came without it.
@@ -2387,7 +2391,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func warm() {
         guard !isWarm, !isParked else { return }
         isWarm = true
-        dropPicture()
+        pictureFollowsUse()
         if away.end() { endAway() }
         term.core.dropFrameEcho()
         keptBytes = term.core.memoryBytes
@@ -2829,6 +2833,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// up (`checkFit`). Nothing is asked of the computer here.
     func controlCameBack() {
         welcomes += 1
+        composeWaits()
         if sizing == .fit, tenure.holds { scheduleFitCheck() }
     }
 

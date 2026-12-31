@@ -179,6 +179,7 @@ extension GhosttyTerminalView {
             stopKeyRepeat()
             inputState.pending = nil
             inputState.down.removeAll()
+            typesAfresh()
             inputState.modeLanguage = nil
             focusChanged(false)
         }
@@ -320,6 +321,12 @@ extension GhosttyTerminalView {
     /// key (`GhosttyPlainInsertion`) is sent at once, with nothing else asked.
     func insertText(_ text: String) {
         guard !takesNothing else { return }
+        let dictated = isDictating
+        if isLeftOver(text, dictated: dictated) {
+            // Told that its text isn't there, the keyboard ends the dictation.
+            if dictated { editInputDocument { _ in } }
+            return
+        }
         if takeCommandKey(text) { return }
         if text == "\n" {
             // Return ends the line: nothing on it is edited any more.
@@ -327,7 +334,6 @@ extension GhosttyTerminalView {
             return sendKeyboardText(text)
         }
         let before = GhosttyPlainInsertion(before: inputState.document)
-        let dictated = isDictating
         let edit = inputState.document.insert(text, dictated: dictated)
         if before.holds(text, edit: edit, after: inputState.document, dictation: dictated) {
             return sendKeyboardText(text)
@@ -342,6 +348,19 @@ extension GhosttyTerminalView {
             return sendEdit(edit)
         }
         sendKeyboardText(text)
+    }
+
+    /// Text that belongs to the screen before (`letGoOfTyping`): a key that was down then and still repeats,
+    /// or what was said to that screen. Anything else that is typed shows that the hands are at this one.
+    func isLeftOver(_ text: String, dictated: Bool) -> Bool {
+        if inputState.heldOver.values.contains(text) { return true }
+        if !dictated { typesAfresh() }
+        return inputState.freshAt != inputState.screens
+    }
+
+    private func typesAfresh() {
+        inputState.heldOver.removeAll()
+        inputState.freshAt = inputState.screens
     }
 
     /// Dictation is known to be putting text in: its own call, or the keyboard is in its
@@ -392,7 +411,7 @@ extension GhosttyTerminalView {
     }
 
     func deleteBackward() {
-        guard !takesNothing else { return }
+        guard !takesNothing, !isLeftOver("\u{7f}", dictated: false) else { return }
         if takeCommandKey("\u{7f}") { return }
         // The keyboard's own edit: it is not told.
         let edit = inputState.document.deleteBackward()
@@ -480,6 +499,8 @@ extension GhosttyTerminalView {
                                              charactersIgnoringModifiers: charactersIgnoringModifiers,
                                              layoutLanguage: inputState.layoutLanguage ?? textInputMode?.primaryLanguage)
         let composing = inputState.document.isComposing
+        // Another key ends the repeat of the one before; a modifier doesn't.
+        if case .modifier = route {} else { typesAfresh() }
         switch route {
         case .system:
             return false
@@ -524,6 +545,7 @@ extension GhosttyTerminalView {
 
     func hardwareKeyUp(usage: Int) {
         inputState.keyRepeat.released(usage: usage)
+        inputState.heldOver[usage] = nil
         if inputState.pending?.usage == usage { inputState.pending = nil }
         guard var k = inputState.down.removeValue(forKey: usage) else { return }
         // Empty unless the program asked the Kitty protocol for release events.
@@ -553,10 +575,19 @@ extension GhosttyTerminalView {
     }
 
     /// Another screen comes than the one that was typed at: nothing begun there goes on. A key that is down
-    /// says nothing as it comes up, a drag of the space bar moves nothing more, and a composition goes.
-    /// The keyboard is told, also where nothing was typed yet, which ends dictation.
+    /// says nothing as it comes up and repeats no more, a drag of the space bar moves nothing more, and a
+    /// composition goes. The keyboard is told, also where nothing was typed yet, which ends dictation; what
+    /// was said comes too late then (`isLeftOver`).
     func letGoOfTyping() {
+        inputState.screens += 1
         stopKeyRepeat()
+        var held = inputState.down
+        if let pending = inputState.pending { held[pending.usage] = pending.key }
+        // With Control or Option a key is encoded, and repeats here.
+        for (usage, key) in held where key.mods & (GhosttyInputKey.ctrl | GhosttyInputKey.alt) == 0 {
+            let text = key.key == GHOSTTY_KEY_ENTER.rawValue ? "\n" : key.key == GHOSTTY_KEY_BACKSPACE.rawValue ? "\u{7f}" : key.text
+            if !text.isEmpty { inputState.heldOver[usage] = text }
+        }
         inputState.pending = nil
         inputState.down.removeAll()
         inputState.floatingCursor = nil

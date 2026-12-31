@@ -160,10 +160,9 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     private(set) var rightCaps: [KeyCap] = []
     /// Every key of the bar, left to right. Internal for tests.
     var allCaps: [KeyCap] { leftCaps + caps + pinnedCaps + rightCaps }
-    /// Ends whatever a finger holds down on the bar (`KeyCap.letGo`), and a modifier meant for the next
-    /// key. What edits Compose's message goes on: it reaches no program.
+    /// Another screen comes under the hands: a modifier meant for the next key goes, unless that key edits
+    /// Compose's message. (A finger that is down on a key: `KeyCap.counts`.)
     func letGo() {
-        for cap in allCaps where cap.editsCompose?() != true { cap.letGo() }
         if ctrl == .once { ctrl = .off }
         if alt == .once { alt = .off }
         if cmd == .once { cmd = .off }
@@ -625,6 +624,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         cap.onDrag = { [weak self] dx, dy in self?.trackpad(dx: dx, dy: dy) }
         cap.onEngage = { [weak self] in self?.trackpadEngaged() }
         cap.editsCompose = { [weak self] in self?.editsCompose(key) ?? false }
+        cap.screen = { [weak self] in self?.terminal?.inputState.screens ?? 0 }
         return cap
     }
 
@@ -640,6 +640,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
             if case .text = s.send { return self.composeEditing }
             return false
         }
+        cap.screen = { [weak self] in self?.terminal?.inputState.screens ?? 0 }
         return cap
     }
 
@@ -1205,6 +1206,8 @@ final class KeyCap: UIControl {
     var onHold: (() -> Void)?
     /// Whether the key edits Compose's message now.
     var editsCompose: (() -> Bool)?
+    /// Which screen the bar types at (`GhosttyInputState.screens`).
+    var screen: (() -> Int)?
     var theme: TermTheme = ThemeStore.fallback { didSet { configure() } }
     var modState: KeyBar.ModState = .off { didSet { if modState != oldValue { restyle() } } }
     /// The key's height; the bar sets it (thinner under a short window).
@@ -1235,6 +1238,11 @@ final class KeyCap: UIControl {
     private var repeatTimer: Timer?
     private var repeated = false
     private var held = false
+    /// Where the touch began: in Compose's message, or at which screen.
+    private var began = (inMessage: false, screen: 0)
+    /// The finger's key still goes where it was meant to: one that came down in the message edits the message,
+    /// any other types at the screen it came down over. Else the touch does nothing more.
+    private var counts: Bool { began.inMessage ? editsCompose?() == true : began.screen == screen?() ?? 0 }
     private var anchor: CGPoint = .zero
     private var dragged = false
     /// The trackpad key's touch: whether it has taken the drag yet. Set by tracking; internal for tests.
@@ -1389,6 +1397,7 @@ final class KeyCap: UIControl {
         repeated = false
         held = false
         dragged = false
+        began = (editsCompose?() ?? false, screen?() ?? 0)
         anchor = touch.location(in: self)
         // Among scrolling keys a sideways swipe scrolls; in its own capsule any drag is the trackpad's.
         if kind == .trackpad {
@@ -1407,6 +1416,10 @@ final class KeyCap: UIControl {
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         if kind == .trackpad {
+            guard counts else {
+                endEngage()
+                return true
+            }
             let p = touch.location(in: self)
             if var e = engage, !e.engaged {
                 let now = e.move(to: p, at: CACurrentMediaTime())
@@ -1447,7 +1460,7 @@ final class KeyCap: UIControl {
 
     private func engageTick() {
         repeatTimer = nil
-        guard isTracking, var e = engage else { return }
+        guard isTracking, counts, var e = engage else { return }
         let now = e.hold(at: CACurrentMediaTime())
         engage = e
         if now { engaged() }
@@ -1466,6 +1479,7 @@ final class KeyCap: UIControl {
         let inside = touch.map { bounds.insetBy(dx: -24, dy: -24).contains($0.location(in: self)) } ?? false
         isHighlighted = false
         endEngage()
+        guard counts else { return }
         if kind == .trackpad {
             if dragged { onFire?() }
         } else if repeated {
@@ -1479,6 +1493,7 @@ final class KeyCap: UIControl {
         stopRepeat()
         isHighlighted = false
         endEngage()
+        guard counts else { return }
         if repeated { onRepeatEnd?() }
         if kind == .trackpad, dragged { onFire?() }
     }
@@ -1511,7 +1526,7 @@ final class KeyCap: UIControl {
     /// Held long enough, with the finger still on the key (`isHighlighted`, as for a tap).
     private func holdTick() {
         repeatTimer = nil
-        guard isTracking, isHighlighted else { return }
+        guard isTracking, isHighlighted, counts else { return }
         held = true
         onHold?()
     }
@@ -1519,7 +1534,7 @@ final class KeyCap: UIControl {
     private var repeatCount = 0
 
     private func repeatTick() {
-        guard isTracking else { stopRepeat(); return }
+        guard isTracking, counts else { stopRepeat(); return }
         if !repeated { repeatCount = 0 }
         repeated = true
         repeatCount += 1
@@ -1531,14 +1546,6 @@ final class KeyCap: UIControl {
     private func stopRepeat() {
         repeatTimer?.invalidate()
         repeatTimer = nil
-    }
-
-    /// The finger on the key counts no more: no repeat, no hold, no drag, and nothing when it lifts.
-    func letGo() {
-        stopRepeat()
-        endEngage()
-        held = true
-        isHighlighted = false
     }
 
     override func accessibilityActivate() -> Bool {

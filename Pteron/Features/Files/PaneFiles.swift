@@ -101,6 +101,8 @@ final class PaneFiles {
     /// True, and the person is told, while they see something else than the pane's live screen: nothing
     /// is picked, pasted or dropped for it now (`TerminalHost.refusesUnseen`).
     var refusesUnseen: () -> Bool = { false }
+    /// Which screen the person has in front of them (`GhosttyInputState.screens`).
+    var screen: () -> Int = { 0 }
     /// The pane is parked: it has no fence to wait for, and nobody sees what a send would type.
     var isParked: () -> Bool = { false }
     /// How long a send waits for that before it is given up, and the wait itself (tests skip it).
@@ -828,8 +830,9 @@ final class PaneFiles {
     @discardableResult
     func browse(_ mode: BrowserModel.Mode, at start: String = "") -> Bool {
         guard support.listDir == true, browser == nil, let view, var top = view.window?.rootViewController else { return false }
+        if mode == .insert, refusesUnseen() { return false }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        let prefs = server.prefs
+        let prefs = server.prefs, opened = screen()
         let handBack = lendKeyboard?(), place = PanePlace(of: view)
         var source: any DirSource = lister
         #if DEBUG
@@ -867,8 +870,10 @@ final class PaneFiles {
             self.opener.exportFolder(path, machine: self.machineName, to: .files, over: self.view)
         }
         model.onClose = { [weak sheet] in sheet?.dismiss(animated: true) }
-        model.onInsert = { [weak sheet] path in
-            insert = path
+        model.onInsert = { [weak self, weak sheet] path in
+            guard let self, !self.refusesUnseen() else { return }
+            // Another screen came under the browser: the person sees it before anything is typed there.
+            if self.screen() == opened { insert = path } else { Notice.shared.show(Messages.paneChanged, style: .neutral) }
             sheet?.dismiss(animated: true)
         }
         sheet.onGone = { [weak self, weak model] in
@@ -887,7 +892,7 @@ final class PaneFiles {
     /// for text is asked about first.
     func insert(path: String, cwd: String?, home: String) {
         let decision = insertDecision
-        guard decision.offered, support.listDir == true else { return }
+        guard decision.offered, support.listDir == true, !refusesUnseen() else { return }
         switch PathInsert.text(for: path, cwd: cwd, home: home, quoting: decision.quoting) {
         case .failure(let refusal):
             Notice.shared.show(refusal.message)
