@@ -260,23 +260,36 @@ from a program state the user has not seen.
   answers a ping behind all it has written to the socket, so the pong does.
   - The ping leaves at the WELCOME, never with the RESUME: Rex 1.0.1 begins the replay 0.5 to 1.2 ms
     after its WELCOME, and answers a ping that came with the RESUME before it.
-  - A pong with more than 65,536 bytes in front of it is old, as the program wrote on meanwhile: one
-    more ping leaves, and its pong counts. That goes for a wake too.
+  - Each boundary (a wake, a WELCOME, the end of a snapshot or a screen read, a control connection that is
+    back) asks anew, and only a ping that left after the last one counts (`TerminalStream.ask`). An older
+    ping's pong says no more than that the socket lives.
+  - A pong that took over 300 ms with output in front of it is old, as the program wrote on meanwhile:
+    another ping leaves, twice at most, and then the pong counts.
   - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
-    a 200 ms one). A warm pane's return asks nothing: its stream ran on.
-  - A pane that never pauses can have megabytes in front of the pong. Once its bytes came in two
-    half seconds in a row the stream has arrived without it, so Ctrl-C gets through.
-  - A socket that stays silent instead is dropped, and a RESUME follows, once the control connection
-    answers a ping that left the connect deadline later. Silence alone is no sign: over SSH the pong
-    waits behind everything the computer sends.
+    a 200 ms one), and one more behind a replay that takes over 300 ms. A warm pane's return asks
+    nothing: its stream ran on.
+  - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
+    the pong, so once a second has gone by since the last boundary, and output came, Ctrl-C goes
+    (`TerminalStream.floods`). What was typed before it is dropped, with the notice. A long replay looks
+    the same, so nothing else goes: it may end in a question. The form of Ctrl-C in a keyboard mode
+    (`CSI u`) waits as well, as another program may not read it.
+  - **A socket that stays silent** is dropped, and a RESUME follows, once it brought nothing for the connect
+    deadline and the control connection then answers a ping. Silence alone is no sign: panes that share a
+    slow link can each have a message of 65,536 bytes under way, of which nothing shows before it is whole,
+    and over SSH the pong waits behind everything the computer sends (those bytes count as life). At
+    a return the shorter waits above hold. A check takes 60 s at most, whatever comes.
   - What is left: the program may have written in the last round trip, as for any key typed on that
-    link, or while up to 65,536 bytes came in front of the pong. A ping that takes under about 1 ms
-    can pass the replay; then the 40 ms are the guard.
+    link, or in the 300 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
+    that takes under about 1 ms can pass the replay; then the 40 ms are the guard, and a replay that
+    begins later than that is not covered.
 - **After a lost control connection** that goes on with the same client, the data socket has to answer
-  a ping behind its messages before anything queued leaves (`TerminalStream.proveCurrent`): it may be
-  cut or stalled as well, and the stream hears of that only after it has read what came before. Within
+  a ping behind its messages before anything leaves (`TerminalStream.askUnseen`): it may be cut or
+  stalled as well, and the stream hears of that only after it has read what came before. Within
   100 ms the fence stays down and nothing shows. After that, or at once while the pane's reading is
-  paused (backpressure), the fence goes up as for a wake.
+  paused (backpressure), the fence goes up, and that same ping's pong lowers it.
+  - Meanwhile everything waits: typed keys, reports, actions, forwarded keys, `sendOnce` and a file send.
+  - What was typed without a connection, or during that wait, goes only if nothing came since. Otherwise it
+    is dropped with "The pane changed. Nothing was sent.", as behind the fence.
 - **Keys and pastes while it is up** are held as their encoded bytes, in order.
   - Fence down with nothing received since it went up, over a screen the user saw: the screen was
     exact, and the held bytes go out in order through the one input queue. The common case (an
@@ -287,10 +300,10 @@ from a program state the user has not seen.
     as the fence comes down). That is a program that only redrew, as an agent does for a resize.
     Otherwise they are dropped with one notice: "The pane changed. Nothing was sent." Key bytes
     depend on modes that may have changed, so they never go to another screen.
-  - They live 1 s at most from the first, 2 s when only the arrival's pong is still out by then
-    (coming back to a parked pane takes a little over 1 s on a 200 ms link), or until the redraw's cap while the
-    fence waits for our resize's redraw; then they are dropped with "Not sent: the pane was still
-    reconnecting."
+  - They live 1 s from the first, 2 s when only the arrival's pong is still out by then (coming back to a
+    parked pane takes a little over 1 s on a 200 ms link). Once the pong is there the fence's own cap
+    bounds the wait, 300 ms, or the redraw's while it waits for our resize's redraw: no key dies in the
+    quiet. Then they are dropped with "Not sent: the pane was still reconnecting."
   - Both notices are neutral (`TerminalStream.onFenceNotice`): nothing failed.
   - After a drop, every later key of the same fence is dropped silently: the rest of a line must
     not arrive alone. At most one notice per fence, none when nothing was typed.
@@ -437,7 +450,8 @@ is not a cold start.
 - **Parking** (`TerminalHost.park`, 0.5 s after the pane left its window, since a fold moves a
   pane within that): the host, its terminal, and the stream's resume token, byte count and place
   stay. The data socket is dropped without a status 1000 close (the server keeps the stream 60
-  s), the input queue is dropped, the drawables are freed, find closes, and no timer or ping
+  s), held and queued input is dropped (typed keys with "Not sent: the pane was still
+  reconnecting."), the drawables are freed, find closes, and no timer or ping
   runs: no CPU, no network.
 - **The 0.5 s wait holds the host** (`TerminalHost.scheduleStop`): its main-queue timer keeps a
   host that left its window alive until it runs, so the stream is parked or stopped even when

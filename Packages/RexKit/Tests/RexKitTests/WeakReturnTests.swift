@@ -14,11 +14,12 @@ final class WeakReturnTests: XCTestCase {
             XCTAssertEqual(f.resumes, 0, "\(c)")
             let pane = f.panes[0]
             XCTAssertEqual(pane.sockets, 1, "\(c)")
-            XCTAssertEqual(pane.pings.count, 1, "\(c)")
+            // The first pong is seconds old when it comes: the program may have written since.
+            XCTAssertEqual(pane.pings.count, 2, "\(c)")
             let pong = try XCTUnwrap(pane.pings.first?.pong, "\(c)")
             XCTAssertGreaterThan(pong, 5, "\(c): the pong has to be late")
             XCTAssertEqual(pane.fence.map(\.up), [true, false], "\(c)")
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(pane.fence.last).at, pong, "\(c)")
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(pane.fence.last).at, try XCTUnwrap(pane.pings.last?.pong), "\(c)")
         }
     }
 
@@ -54,8 +55,9 @@ final class WeakReturnTests: XCTestCase {
         let deadline = rig.policy.pongDeadline
         for pane in f.panes {
             XCTAssertEqual(try XCTUnwrap(pane.fence.first).at, deadline, accuracy: 0.1)
-            XCTAssertEqual(pane.pings.count, 1)
         }
+        XCTAssertEqual(f.panes[0].pings.count, 3, "it writes all the while, and each pong takes a round trip of 1.4 s")
+        XCTAssertEqual(f.panes[1].pings.count, 1)
         XCTAssertEqual(f.panes[0].sockets, 1)
         XCTAssertEqual(f.panes[0].fence.map(\.up), [true, false])
         XCTAssertTrue(rig.sockets(of: rig.panes[1])[0].isOver, "it stayed silent")

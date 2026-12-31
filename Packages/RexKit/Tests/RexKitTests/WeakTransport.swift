@@ -100,6 +100,10 @@ final class WeakSocket: StreamSocket {
     private var inbox: [Item] = []
     private var receivers: [(Result<Data, any Error>) -> Void] = []
     private var pongs: [Int: (Error?) -> Void] = [:]
+    /// The pings whose pong waits until every message before it was used (`pingBehindMessages`).
+    private var behind: Set<Int> = []
+    /// The server answers no ping on this socket from now on.
+    var ignoresPings = false
     private(set) var closeCode = 0
 
     let askedAt: Double
@@ -160,12 +164,15 @@ final class WeakSocket: StreamSocket {
         hand()
     }
 
-    func ping(_ done: @escaping (Error?) -> Void) {
+    func ping(behindMessages: Bool = false, _ done: @escaping (Error?) -> Void) {
         if case .ended(let e) = phase { return done(e) }
         let n = pings.count
+        if behindMessages { behind.insert(n) }
         pings.append((link.time, nil))
         pongs[n] = done
-        let go = { [self] (open: Bool) in if open { flow.up.send(6) { [self] in push(.pong(n), bytes: 6) } } }
+        let go = { [self] (open: Bool) in
+            if open { flow.up.send(6) { [self] in if !ignoresPings { push(.pong(n), bytes: 6) } } }
+        }
         if case .open = phase { go(true) } else { unsent.append(go) }
     }
 
@@ -212,9 +219,9 @@ final class WeakSocket: StreamSocket {
 
     private func arrived(_ item: Item) {
         guard !isOver else { return }
-        // A channel's frames are read as they come. URLSession reads no pong while a message
-        // that nobody asked for is ahead of it.
-        if shares, case .pong(let n) = item { return pong(n) }
+        // A channel's frames are read as they come, unless the ping asked for its turn. URLSession
+        // reads no pong while a message that nobody asked for is ahead of it.
+        if shares, case .pong(let n) = item, !behind.contains(n) { return pong(n) }
         if !shares, !isControl {
             if case .message = item { transport.dataMessages += 1 }
             if case .pong(let n) = item {
@@ -236,6 +243,8 @@ final class WeakSocket: StreamSocket {
         while let first = inbox.first {
             switch first {
             case .pong(let n):
+                // A channel's waits until the message before it was used: the next one is asked for.
+                guard !shares || !receivers.isEmpty else { return }
                 inbox.removeFirst()
                 pong(n)
             case .message(let d):
@@ -320,6 +329,12 @@ final class WeakSocket: StreamSocket {
     func ping() async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
             ping { if let e = $0 { c.resume(throwing: e) } else { c.resume() } }
+        }
+    }
+
+    func pingBehindMessages() async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+            ping(behindMessages: true) { if let e = $0 { c.resume(throwing: e) } else { c.resume() } }
         }
     }
 

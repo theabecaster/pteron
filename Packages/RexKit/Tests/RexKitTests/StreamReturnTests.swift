@@ -1,7 +1,7 @@
 import XCTest
 @testable import RexKit
 
-/// A pane's return to the front: the check of its data socket (`WakeCheck`), which alone says when
+/// A pane's return to the front: the check of its data socket (`SocketCheck`), which alone says when
 /// the pane is current, and the comparison with the frame that was kept on show meanwhile.
 @MainActor
 final class StreamReturnTests: XCTestCase {
@@ -55,6 +55,10 @@ final class StreamReturnTests: XCTestCase {
         link.sockets[1].push(Wire.opening)
         await settle()
         XCTAssertTrue(s.isFenced, "the snapshot may be all that the dead socket still held")
+        // The return's own ping left before the snapshot's end: its pong says nothing of what followed.
+        link.sockets[1].pong()
+        await settle()
+        XCTAssertTrue(s.isFenced)
         link.sockets[1].pong()
         let down = await isDown(s)
         XCTAssertTrue(down)
@@ -74,6 +78,9 @@ final class StreamReturnTests: XCTestCase {
         link.release()
         await settle()
         XCTAssertTrue(s.isFenced)
+        link.sockets[0].pong()
+        await settle()
+        XCTAssertTrue(s.isFenced, "from before the read's end")
         link.sockets[0].pong()
         let down = await isDown(s)
         XCTAssertTrue(down)
@@ -337,52 +344,249 @@ final class StreamReturnTests: XCTestCase {
     }
 
     /// Only the control connection was lost: the pane goes on, no fence rises, and what was typed goes
-    /// once its socket has answered, though the program writes all the while.
+    /// once its socket has answered.
     func testAHealthyPaneKeepsWhatWasTypedOfflineAndShowsNoFence() async {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
         log.held.insert(TerminalStream.proofWait)
         let fences = sink.fence.count
+        link.sockets[0].push([0x61])
+        await settle()
         link.disconnect()
         s.send(text: "x")
-        link.sockets[0].push([0x61])
         link.connect()
         await settle()
         XCTAssertEqual(link.written, [])
-        link.sockets[0].push([0x62])
-        await settle()
+        s.send(text: "y")
         link.sockets[0].pong()
-        let sent = await eventually { link.written == ["x"] }
+        let sent = await eventually { link.written == ["xy"] }
         XCTAssertTrue(sent)
         log.release(TerminalStream.proofWait)
         await settle()
         XCTAssertEqual(sink.fence.count, fences)
-        XCTAssertEqual(link.written, ["x"])
+        XCTAssertEqual(link.written, ["xy"])
         XCTAssertEqual(notices, [])
     }
 
-    /// One that takes longer than that is fenced, and its answer lowers the fence.
-    func testAPaneThatAnswersLateIsFencedMeanwhile() async {
+    /// The program wrote after the key was typed: nobody saw that when they typed, and it is dropped with
+    /// the notice, as behind the fence. The fence still doesn't rise for it.
+    func testWhatWasTypedOfflineIsDroppedOnceThePaneChanged() async {
+        for came in ["offline", "in front of the pong", "after a key in front of it"] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, log) = await current(link)
+            log.held.insert(TerminalStream.proofWait)
+            let fences = sink.fence.count
+            link.disconnect()
+            if came != "after a key in front of it" { s.send(text: "\r") }
+            if came == "offline" { link.sockets[0].push([0x3f]) }
+            await settle()
+            link.connect()
+            if came == "after a key in front of it" { s.send(text: "\r") }
+            if came != "offline" { link.sockets[0].push([0x3f]) }
+            await settle()
+            link.sockets[0].pong()
+            await settle()
+            XCTAssertEqual(link.written, [], came)
+            XCTAssertEqual(notices, [.paneChanged], came)
+            XCTAssertEqual(sink.fence.count, fences, came)
+            s.send(text: "y")
+            let sent = await eventually { link.written == ["y"] }
+            XCTAssertTrue(sent, came)
+        }
+    }
+
+    /// A return's fence came down while the control connection was away. What the queue holds goes on
+    /// waiting, and output from then on counts.
+    func testWhatWaitsOfflineIsStillJudgedAfterAFenceCameDown() async {
+        for changes in [false, true] {
+            notices = []
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            link.disconnect()
+            s.send(text: "\r")
+            s.wake()
+            await settle()
+            link.sockets[0].pong()
+            let down = await isDown(s)
+            XCTAssertTrue(down)
+            if changes { link.sockets[0].push([0x3f]) }
+            await settle()
+            link.connect()
+            await settle()
+            link.sockets[0].pong()
+            await settle()
+            XCTAssertEqual(link.written, changes ? [] : ["\r"])
+            XCTAssertEqual(notices, changes ? [.paneChanged] : [])
+        }
+    }
+
+    /// Output that came before the fence rose is no matter of the fence, which sees nothing change.
+    func testAFenceThatRisesLaterDoesNotSaveWhatWasTypedAtAnOlderScreen() async {
         let link = FakeLink()
         let (s, _, log) = await current(link)
         log.held.insert(TerminalStream.proofWait)
         link.disconnect()
+        s.send(text: "\r")
+        link.connect()
+        await settle()
+        link.sockets[0].push([0x3f])
+        await settle()
+        log.release(TerminalStream.proofWait)
+        let up = await eventually { s.isFenced }
+        XCTAssertTrue(up)
+        s.send(text: "y")
+        link.sockets[0].pong()
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        XCTAssertEqual(notices, [.paneChanged])
+    }
+
+    /// Whatever would reach the program waits for the answer as typed keys do, and goes only if nothing
+    /// came. A send of files waits too, and then goes.
+    func testEverythingWaitsForTheAnswer() async {
+        for changes in [false, true] {
+            let link = FakeLink()
+            let (s, _, log) = await current(link)
+            log.held.insert(TerminalStream.proofWait)
+            link.disconnect()
+            link.connect()
+            var ended: [TerminalStream.Delivery] = [], uploads = 0
+            s.sendOnce(text: "1") { ended.append($0) }
+            s.send(report: Array("\u{1b}[<0;1;1M".utf8))
+            s.perform(action: "dev_layout", args: nil) { _ in }
+            s.forward(key: ["key": "a"])
+            s.whenCurrent { uploads += 1 }
+            await settle()
+            XCTAssertEqual(link.inputTrace, [])
+            XCTAssertEqual(uploads, 0)
+            if changes { link.sockets[0].push([0x3f]) }
+            await settle()
+            link.sockets[0].pong()
+            let went = await eventually { uploads == 1 && ended.count == 1 }
+            XCTAssertTrue(went)
+            await settle()
+            XCTAssertEqual(ended, [changes ? .unsent : .delivered])
+            XCTAssertEqual(link.inputTrace, changes ? [] : ["w:1", "w:\u{1b}[<0;1;1M", "client.action", "client.key"])
+        }
+    }
+
+    /// One that takes longer than that is fenced, and that same answer lowers the fence. What waited for
+    /// the pane to be current goes on waiting with it.
+    func testAPaneThatAnswersLateIsFencedMeanwhile() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        log.held.insert(TerminalStream.proofWait)
+        let pings = link.sockets[0].pings
+        link.disconnect()
         s.send(text: "x")
         link.connect()
         await settle()
+        var uploads = 0
+        s.whenCurrent { uploads += 1 }
         XCTAssertFalse(s.isFenced)
         log.release(TerminalStream.proofWait)
         let up = await eventually { s.isFenced }
         XCTAssertTrue(up)
         await settle()
         XCTAssertEqual(link.written, [])
-        // The first ping's, then the check's.
+        XCTAssertEqual(uploads, 0)
+        link.sockets[0].pong()
+        let sent = await eventually { link.written == ["x"] && uploads == 1 }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(link.sockets[0].pings, pings + 1)
+    }
+
+    /// A pane that ran on off screen comes back during that wait: one fence, which that answer lowers.
+    func testAWarmReturnDuringTheWaitRaisesOneFence() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        log.held.insert(TerminalStream.proofWait)
+        let fences = sink.fence.count
+        link.disconnect()
+        link.connect()
+        s.returned()
+        await settle()
+        XCTAssertTrue(s.isFenced, "its socket has yet to answer")
+        log.release(TerminalStream.proofWait)
+        await settle()
+        link.sockets[0].pong()
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(sink.fence.count, fences + 2)
+    }
+
+    /// Nothing is asked in the background, and the return asks once.
+    func testACheckAsksNothingInTheBackground() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        log.held.insert(TerminalStream.proofWait)
+        link.disconnect()
+        link.connect()
+        await settle()
+        let pings = link.sockets[0].pings
+        s.control.enteredBackground()
+        log.release(TerminalStream.proofWait)
         link.sockets[0].pong()
         await settle()
-        XCTAssertTrue(s.isFenced)
+        XCTAssertEqual(link.sockets[0].pings, pings)
+        s.wake()
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings + 1)
         link.sockets[0].pong()
-        let sent = await eventually { link.written == ["x"] }
-        XCTAssertTrue(sent)
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+    }
+
+    func testASnapshotThatEndsInTheBackgroundIsAskedAboutAtTheReturn() async {
+        let link = FakeLink()
+        let (s, sink, _) = await current(link)
+        s.restart()
+        let live = await eventually { link.sockets.count == 2 && sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        s.control.enteredBackground()
+        link.sockets[1].push(Wire.opening)
+        await settle()
+        XCTAssertEqual(link.sockets[1].pings, 0)
+        XCTAssertTrue(s.isFenced)
+        s.wake()
+        await settle()
+        XCTAssertEqual(link.sockets[1].pings, 1)
+        link.sockets[1].pong()
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+    }
+
+    /// A paused pane is not judged and asks nothing of the control connection, whatever the check is for.
+    func testAPausedPaneIsNotJudgedAfterItsSnapshotEither() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        var probes = 0
+        link.onProbe = {
+            probes += 1
+            return .answered
+        }
+        s.restart()
+        let open = await eventually { link.sockets.count == 2 }
+        XCTAssertTrue(open)
+        link.sockets[1].push(Wire.opening)
+        let asked = await eventually { link.sockets[1].pings == 1 }
+        XCTAssertTrue(asked)
+        s.pauseReading()
+        await settle()
+        log.release(Self.inASnapshot)
+        await settle()
+        XCTAssertEqual(probes, 0)
+        s.resumeReading()
+        await settle()
+        XCTAssertFalse(link.sockets[1].aborted, "it has a whole wait from here")
+        log.release(Self.inASnapshot)
+        let dropped = await eventually { link.sockets[1].aborted }
+        XCTAssertTrue(dropped, "silent, and the control connection answers")
+        XCTAssertEqual(probes, 1)
     }
 
     /// The control connection was replaced before it gave its verdict, by one that goes on with the

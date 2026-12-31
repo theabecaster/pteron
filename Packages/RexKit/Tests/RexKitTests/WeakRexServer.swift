@@ -10,7 +10,7 @@ final class WeakRexServer {
     static let keeps: Double = 60
     /// From a WELCOME to the first bytes behind it, as Rex 1.0.1 has it (0.5 to 1.2 ms measured). A ping
     /// that comes with the RESUME is answered in between.
-    static let beforeReplay = 0.001
+    var beforeReplay = 0.001
     /// A data socket that says nothing is ended after this.
     static let silentSocket: Double = 5
 
@@ -52,6 +52,8 @@ final class WeakRexServer {
     // What it saw.
     private(set) var welcomes: [(id: String, resumed: Bool)] = []
     private(set) var calls: [(method: String, at: Double)] = []
+    /// What its programs were sent, in order.
+    private(set) var typed: [(text: String, block: String, at: Double)] = []
     private(set) var snapshots = 0
     private(set) var resumes = 0
     private(set) var refusals: [UInt8] = []
@@ -110,6 +112,9 @@ final class WeakRexServer {
         let payload = m.obj("payload")
         calls.append((payload?.str("method") ?? method, clock.now.timeIntervalSinceReferenceDate))
         var reply: JSONObject = ["type": "response", "id": m.str("id") ?? "", "payload": [:] as JSONObject]
+        if let text = payload?.obj("args")?.str("data") {
+            typed.append((text, payload?.str("block_id") ?? "", clock.now.timeIntervalSinceReferenceDate))
+        }
         clients[c].sessions.formUnion(AttachWaits.attaches(method: method, payload: payload))
         if method == "data.connect" {
             if clients[c].sessions.contains(payload?.str("session_id") ?? "") {
@@ -200,7 +205,7 @@ final class WeakRexServer {
         socket.push(Data([0x81] + streams[i].token + [0, 0, 0] + Self.bytes(ms).prefix(4) + Self.bytes(streams[i].nonce)))
         streams[i].speaks = false
         let nonce = streams[i].nonce, turn = streams[i].turn
-        clock.after(Self.beforeReplay) { [self] in
+        clock.after(beforeReplay) { [self] in
             guard let i = streams.firstIndex(where: { $0.nonce == nonce && $0.turn == turn && $0.socket === socket }) else { return }
             streams[i].speaks = true
             say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)

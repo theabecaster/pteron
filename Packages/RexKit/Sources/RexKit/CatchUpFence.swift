@@ -40,9 +40,10 @@ import Foundation
 ///   (`onDropped`, with why: the screen changed, or the stream was not back in time). Bytes
 ///   encoded under the old screen's modes are never sent to a new one.
 ///   A pane that shows nothing yet never sends held keys.
-/// - They live `heldLife` (1 s) at most, counted from the first one, as long again when only the
-///   arrival's pong is still out (`answerDue`), or until the redraw's cap while the fence waits for
-///   a redraw for our resize; then they are dropped the same way.
+/// - They live `heldLife` (1 s) from the first one, and as long again when only the arrival's pong
+///   is still out then (`answerDue`). Once the stream has arrived, the fence's own cap (or the
+///   redraw's) bounds the wait: no key is dropped in the quiet behind a pong that came in time.
+///   Else they are dropped the same way.
 ///   After a drop, every later key of the same fence is dropped too, silently: the rest of a
 ///   line whose start was dropped must not arrive alone.
 ///
@@ -59,6 +60,8 @@ import Foundation
 /// the stream ran on, so an exact fence says nothing about it. Held and queued input then goes
 /// only if the screen is still that frame. Anything that came since the fence went up is judged as
 /// above: it is no matter of the frame, and queued input alone is dropped for it.
+///
+/// **Ctrl-C** alone may pass it (`yieldToInterrupt`): the stream says when.
 ///
 /// **Everything else** (mouse reports, key-bound server actions, forwarded keys, typed paths)
 /// is the caller's to drop while `isUp`; `noteDropped()` tells the user, once per fence.
@@ -110,6 +113,8 @@ final class CatchUpFence {
     var inputWaits: (@MainActor () -> Bool)?
     /// The stream is back, and only the answer that says so for certain is still on its way.
     var answerDue: (@MainActor () -> Bool)?
+    /// The fence is down, and the stream's socket has yet to say that the screen is current.
+    var unproven: (@MainActor () -> Bool)?
 
     private(set) var isUp = false
     /// A fit claim is on its way: its resize will change the screen.
@@ -338,11 +343,27 @@ final class CatchUpFence {
     /// Input was lost, and what waits behind it is dropped already.
     func countLoss() { losses += 1 }
 
-    /// Runs `body` now if the fence is down, else when it comes down. Never if the stream is
-    /// stopped or parked first.
+    /// Runs `body` now if the screen is current, else when the fence comes down or the socket has
+    /// answered with the fence still down (`proven`). Never if the stream is stopped or parked first.
     func whenDown(_ body: @escaping @MainActor () -> Void) {
-        guard isUp else { return body() }
+        guard isUp || unproven?() == true else { return body() }
         waiters.append(body)
+    }
+
+    /// The socket answered, and the fence never had to go up.
+    func proven() {
+        guard !isUp else { return }
+        let waiting = waiters
+        waiters.removeAll()
+        for body in waiting { body() }
+    }
+
+    /// Ctrl-C is about to pass. What was typed before it doesn't go, neither ahead of it nor after it,
+    /// and the user is told. False where no input may go: over no screen, or under a picture.
+    func yieldToInterrupt() -> Bool {
+        guard isUp, overScreen, !covered else { return false }
+        if !held.isEmpty || inputWaits?() == true { drop() }
+        return true
     }
 
     private func discardHeld() {
@@ -366,10 +387,10 @@ final class CatchUpFence {
             await sleep(life)
             // One round trip decides about them now.
             if let self, self.epoch == mine, self.isUp, self.answerDue?() == true { await sleep(life) }
-            // While the program redraws for our resize the redraw's cap bounds the wait: the
-            // keys go when it is over, if the screen is the same.
-            while let self, self.epoch == mine, self.isUp, self.resized, self.ready {
-                await sleep(self.timing.redrawCap)
+            // The stream has arrived: the cap bounds the wait, and the keys go when it is over, if the
+            // screen is the same.
+            while let self, self.epoch == mine, self.isUp, self.ready {
+                await sleep(self.resized ? self.timing.redrawCap : self.timing.cap)
             }
             guard let self, self.epoch == mine, self.isUp, !self.held.isEmpty else { return }
             self.drop()
@@ -476,8 +497,6 @@ final class CatchUpFence {
         // are gone by now (`dropHeld`), unless another fence went up in between.
         if epoch == mine { held.removeAll() }
         if send, !keys.isEmpty { if losses == lost { onFlush?(keys) } else if epoch != mine { onDiscarded?() } }
-        let waiting = waiters
-        waiters.removeAll()
-        for body in waiting { body() }
+        proven()
     }
 }

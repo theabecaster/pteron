@@ -46,7 +46,8 @@ final class WakeLoopTests: XCTestCase {
             // Try Again: the control connection is back.
             link.connect()
             await settle()
-            XCTAssertEqual(socket.pings, pings + 1, "round \(round): the wake pinged once")
+            // The wake's own ping left before that, and may be answered from before it.
+            XCTAssertEqual(socket.pings, pings + 2, "round \(round): the wake pinged once, the connection that is back once")
             // A socket that answered stays; any other is replaced by a RESUME.
             let keeps = answer == .pong && !dropped
             let back = await eventually {
