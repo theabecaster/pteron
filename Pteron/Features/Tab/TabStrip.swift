@@ -284,6 +284,8 @@ struct SessionPopoverHost: View {
     var body: some View {
         SessionPopoverView(popover: SessionPopover(appWindow), theme: theme, onAction: tap)
             .presentationCompactAdaptation(.popover)
+            // It shows every session's agents.
+            .onAppear { appWindow.app.readEverythingNow() }
             // The popover's content leaves when its dismissal has ended.
             .onDisappear { wait.dismissed() }
             #if DEBUG

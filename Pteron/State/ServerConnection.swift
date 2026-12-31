@@ -446,6 +446,34 @@ final class ServerConnection: Identifiable {
     /// by the same word the cellular deadlines go by. Asked once where a batch of reads starts,
     /// so a change of path in the middle leaves the batch as it began.
     var gatesSync: Bool { control.onExpensivePath }
+    /// On a slow link a sync's reads for anything but the pane on screen wait here for that pane's
+    /// first screen, once for each connection. The panes' hosts report to it.
+    @ObservationIgnored let frontHold: FrontHold
+    /// The connection whose sync has waited there.
+    @ObservationIgnored private var heldSerial = 0
+    /// The person asked for something the sync under way, or the next one, has yet to read: it
+    /// doesn't wait. Until that sync has read it.
+    @ObservationIgnored private var readsAtOnce = false
+    /// A sync on a slow link keeps the ports' reads for its end, whoever asks for them meanwhile.
+    @ObservationIgnored var portsHeld = false
+
+    /// The person went for something on this computer besides the pane on screen: a sync's reads
+    /// wait for that pane no longer.
+    func readNow() {
+        if !agentsCurrent { readsAtOnce = true }
+        frontHold.release()
+    }
+
+    /// Whether a tab of this computer that shows a terminal comes on screen now, and none of its
+    /// panes is up yet: a window's tab, or, at a launch that has picked none, the session viewed last.
+    private var tabMounts: Bool {
+        let tabs = shownTabs?() ?? []
+        let blocks = tabs.isEmpty
+            ? shownSession?().flatMap { views[$0] }?.windows.flatMap(\.allBlocks) ?? []
+            : tabs.flatMap { views[$0.session]?.window($0.window)?.allBlocks ?? [] }
+        return blocks.contains(where: drawsAsTerminal) && !blocks.contains { portWatch[$0.id] != nil }
+    }
+
     /// The session of the tab on screen, when it is on this computer: a sync reads it first.
     @ObservationIgnored var shownSession: (@MainActor () -> String?)?
 
@@ -658,8 +686,9 @@ final class ServerConnection: Identifiable {
     /// `RexControl(sample:)`); nil for every real computer.
     init(config: ServerConfig, prefs: Prefs, notifier: AgentNotifier, push: PushRegistrar? = nil,
          network: NetworkWatch? = nil, deviceID: String, log: ConnectionLog? = nil,
-         governor: ReconnectGovernor? = nil, control given: RexControl? = nil) {
+         governor: ReconnectGovernor? = nil, control given: RexControl? = nil, frontHold: FrontHold = FrontHold()) {
         self.prefs = prefs
+        self.frontHold = frontHold
         self.config = config
         self.notifier = notifier
         self.push = push
@@ -723,7 +752,10 @@ final class ServerConnection: Identifiable {
         retireUndo()
         // A connection that starts, is made or drops: the states known are from before it.
         statesWentStale()
-        if st != .connected { prompts.onDropped?() }
+        if st != .connected {
+            prompts.onDropped?()
+            frontHold.release()
+        }
         switch st {
         case .connected:
             connectionSerial += 1
@@ -837,6 +869,7 @@ final class ServerConnection: Identifiable {
         // Nothing is retried in the background, and no wait for a retry stays armed.
         control.enteredBackground()
         wake.enteredBackground(online: phase == .online && control.state == .connected)
+        frontHold.release()
         // No events arrive while the app is suspended.
         agentsWentStale()
         returns += 1
@@ -1203,9 +1236,14 @@ final class ServerConnection: Identifiable {
             rereadStatuses(sid, bid)
             return
         }
+        applyStatuses(bid, answer, heard: heard, read: reread.read)
+    }
+
+    /// Applies a pane's statuses by themselves, as read `read` gave them.
+    private func applyStatuses(_ bid: String, _ answer: BlockMeta, heard: Set<String>, read: Int) {
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
         applyRead(answer.statuses, heard: heard, to: &cur, bid)
-        takenReads[bid, default: (0, 0)].statuses = reread.read
+        takenReads[bid, default: (0, 0)].statuses = read
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur
@@ -1246,7 +1284,11 @@ final class ServerConnection: Identifiable {
 
     /// Reads the whole server state and replaces the local copy with it.
     func bootstrap() async {
-        if syncing { syncAgain = true; return }
+        if syncing {
+            syncAgain = true
+            frontHold.release()
+            return
+        }
         syncing = true
         let stale = agentsStale
         let connection = connectionSerial
@@ -1261,6 +1303,7 @@ final class ServerConnection: Identifiable {
         sessionListGeneration += 1
         defer {
             syncing = false
+            portsHeld = false
             if syncAgain { syncAgain = false; scheduleResync(after: 0.1) }
         }
         do {
@@ -1272,10 +1315,14 @@ final class ServerConnection: Identifiable {
             if let old = capabilities.hostID, old != r.obj("server_status")?.str("host_id") { platform = nil }
             capabilities.status(instance: r.obj("server_status")?.str("instance_id"),
                                 hostID: r.obj("server_status")?.str("host_id"))
+            // Asked once: on a slow link nothing the pane on screen doesn't need stands in front of
+            // its ticket and its first screen, and what does goes in the order it is missed.
+            let slow = control.linkIsSlow && !isSample
+            portsHeld = slow
             // Once per server process and revision, not on every sync: the list is about 70 KB.
             // Not awaited: what the sync shows doesn't wait for a list only entry points read.
             let readsCreators = capabilities.needsCreatorRead
-            if readsCreators { loadCreators() }
+            if readsCreators, !slow { loadCreators() }
             #if DEBUG
             // One line per sync, to count syncs and creator reads on a device or simulator.
             NSLog("CONTROL_SYNC creators=%@", readsCreators ? "read" : "kept")
@@ -1332,15 +1379,30 @@ final class ServerConnection: Identifiable {
                 recovering = false
             }
             for sid in touchedSessions { refreshView(sid) }
+            if slow, heldSerial != connection {
+                heldSerial = connection
+                if !readsAtOnce { await frontHold.wait(mounts: tabMounts) }
+                // Nothing was asked for yet that the next connection's own sync doesn't ask again.
+                guard connection == connectionSerial, control.state == .connected else { return }
+            }
             let blocks = fresh.values.flatMap { v in
                 v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (v.sessionID, $0.id) }
             }
             await loadMeta(Self.shownFirst(blocks, shown: shown) { $0.0 })
             if stale == agentsStale, !syncAgain, control.state == .connected { agentsWereRead() }
-            await loadHosts()
-            if platform == nil, let v = try? await control.call("server.version") { platform = v.str("platform") }
-            if identity == nil, let who = try? await control.call("server.whoami") {
-                identity = ServerIdentity(status: r.obj("server_status"), version: nil, whoami: who, sessions: nil, clients: nil)
+            readsAtOnce = false
+            if slow {
+                portsHeld = false
+                // The ports follow the creators' list where it has to be read.
+                if capabilities.needsCreatorRead, creatorsTask == nil { loadCreators() } else { fillAllPorts() }
+                async let hostsRead: Void = loadHosts()
+                async let platformRead: Void = loadPlatform()
+                await loadIdentity(r)
+                _ = await (hostsRead, platformRead)
+            } else {
+                await loadHosts()
+                await loadPlatform()
+                await loadIdentity(r)
             }
             await keymap.load()
             lastError = nil
@@ -1400,6 +1462,15 @@ final class ServerConnection: Identifiable {
             self.refreshPortRows()
             self.fillAllPorts()
         }
+    }
+
+    private func loadPlatform() async {
+        if platform == nil, let v = try? await control.call("server.version") { platform = v.str("platform") }
+    }
+
+    private func loadIdentity(_ bootstrap: JSONObject) async {
+        guard identity == nil, let who = try? await control.call("server.whoami") else { return }
+        identity = ServerIdentity(status: bootstrap.obj("server_status"), version: nil, whoami: who, sessions: nil, clients: nil)
     }
 
     func loadHosts() async {
@@ -1577,7 +1648,8 @@ final class ServerConnection: Identifiable {
     /// Reads status, title and process for the blocks, in their order, and replaces what we had
     /// for them: three calls for each block, each block applied when its three have answered.
     /// On Wi-Fi every call goes out in one turn; on cellular four are under way at a time
-    /// (`syncCalls`). What a live event changed while the read was out is newer than the read's
+    /// (`syncCalls`): all three of the panes on screen, then every other pane's statuses, each
+    /// applied when it is in, then the rest. What a live event changed while the read was out is newer than the read's
     /// answer and is kept. Of the statuses that is the records the events named: with the answer's
     /// others every record is known, however often the status changes, and nothing is read again.
     /// Returns the blocks whose statuses couldn't be read.
@@ -1613,9 +1685,11 @@ final class ServerConnection: Identifiable {
             }
             return answers.failed
         }
-        let reads = blocks.flatMap { b in
-            [MetaRead.Part.statuses, .title, .process].map { MetaRead(session: b.session, block: b.block, part: $0) }
+        let front = blocks.filter { portWatch[$0.block] != nil }, others = blocks.filter { portWatch[$0.block] == nil }
+        @MainActor func parts(_ blocks: [(session: String, block: String)], _ parts: [MetaRead.Part]) -> [MetaRead] {
+            blocks.flatMap { b in parts.map { MetaRead(session: b.session, block: b.block, part: $0) } }
         }
+        let reads = parts(front, [.statuses, .title, .process]) + parts(others, [.statuses]) + parts(others, [.title, .process])
         await syncCalls.each(reads) { [weak self] r in
             guard let self else { return }
             var a = MetaAnswer()
@@ -1638,6 +1712,11 @@ final class ServerConnection: Identifiable {
             }
             now.left -= 1
             answers.blocks[r.block] = now
+            if r.part == .statuses, now.left > 0, let answer = a.statuses, creators[r.block] == nil,
+               serial == self.connectionSerial, self.control.state == .connected, read > self.takenReads[r.block]?.statuses ?? 0,
+               !self.frontDoubts.mayPredate(r.block, askedAt: doubts), !(self.statesLoaded && self.pendingMeta[r.block] != nil) {
+                self.applyStatuses(r.block, answer, heard: self.metaReads[read]?[r.block]?.records ?? [], read: read)
+            }
             guard now.left == 0 else { return }
             answers.blocks[r.block] = nil
             apply(r.session, r.block, now)

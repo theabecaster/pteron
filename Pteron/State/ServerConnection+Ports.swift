@@ -129,15 +129,16 @@ extension ServerConnection {
 
     /// Reads one pane's ports, unless this connection read them or an event gave them already.
     func fillPorts(session sid: String, block bid: String) {
-        guard portsRead[bid] != connectionSerial, control.state == .connected, showsPorts(session: sid, block: bid) else { return }
+        guard !portsHeld, portsRead[bid] != connectionSerial, control.state == .connected, showsPorts(session: sid, block: bid) else { return }
         portsRead[bid] = connectionSerial
         Task { await readPorts(session: sid, block: bid) }
     }
 
     /// Reads every local terminal's ports that this connection hasn't read: panes on screen
     /// first, then the rest, `portReadWidth` calls at a time. Once per connection for each pane.
+    /// Not while a sync keeps them for its end (`portsHeld`), which then calls this.
     func fillAllPorts() {
-        guard portsAvailable, tunnelsAvailable, control.state == .connected else { return }
+        guard !portsHeld, portsAvailable, tunnelsAvailable, control.state == .connected else { return }
         for (bid, w) in portWatch { fillPorts(session: w.session, block: bid) }
         let serial = connectionSerial
         let hidden = hiddenSessions()

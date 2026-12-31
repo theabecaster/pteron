@@ -25,6 +25,12 @@ final class ServerEventsTests: XCTestCase {
             private let lock = NSLock()
             private var ids = ["session:1", "session:2"]
             private var process = "instance-1"
+            private var file: String?
+            /// The hash of the configuration file the bootstrap names; nil names no file.
+            var configHash: String? {
+                get { lock.withLock { file } }
+                set { lock.withLock { file = newValue } }
+            }
             private var more: [String] = []
             private var failing: Set<String> = []
             private var records: [String: [JSONObject]] = [:]
@@ -64,7 +70,8 @@ final class ServerEventsTests: XCTestCase {
             }
         }
 
-        init(revision: Int?, serverRevision: Int? = nil, creators: FakeRexServer.Reply? = nil, lock: AppLock? = nil) async throws {
+        init(revision: Int?, serverRevision: Int? = nil, creators: FakeRexServer.Reply? = nil, lock: AppLock? = nil,
+             frontHold: FrontHold = FrontHold()) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: serverRevision ?? revision)
             let address = try await fake.start()
             let name = "ServerEventsTests-\(UUID().uuidString)"
@@ -80,7 +87,7 @@ final class ServerEventsTests: XCTestCase {
             policy.jitter = 0
             server = ServerConnection(config: ServerConfig(name: "Desk", url: address), prefs: prefs,
                                       notifier: model.notifier, deviceID: "a1b2c3d4",
-                                      governor: ReconnectGovernor(policy: policy))
+                                      governor: ReconnectGovernor(policy: policy), frontHold: frontHold)
             script(creators: creators ?? .result(ServerEventsTests.creators()))
         }
 
@@ -97,7 +104,7 @@ final class ServerEventsTests: XCTestCase {
                     listed.closeTab(r.payload.str("window_id") ?? "")
                     return nil
                 case "session.bootstrap":
-                    return .result(ServerEventsTests.bootstrap(listed.value, instance: listed.instance))
+                    return .result(ServerEventsTests.bootstrap(listed.value, instance: listed.instance, configHash: listed.configHash))
                 case "session.list":
                     return .result(["sessions": listed.value.map { ["session_id": $0, "label": "label \($0)"] }])
                 case "\(ServerEventsTests.terminal).program_status":
@@ -137,6 +144,8 @@ final class ServerEventsTests: XCTestCase {
         func setOther(_ block: JSONObject) { listed.otherBlocks.append(block) }
         /// The server process the next bootstrap names (`instance_id`).
         func setInstance(_ id: String) { listed.instance = id }
+        /// The configuration file the next bootstrap names.
+        func setConfigHash(_ hash: String?) { listed.configHash = hash }
 
         /// Connects and waits until the sync has made its last call. On a busy machine the first
         /// connection to the fake has gone unanswered, and the app's retry was in more than 15 s
@@ -190,10 +199,10 @@ final class ServerEventsTests: XCTestCase {
         ]
     }
 
-    nonisolated static func bootstrap(_ sessions: [String], instance: String = "instance-1") -> JSONObject {
-        ["client_id": "client:test",
-         "server_status": ["instance_id": instance, "host_id": "host-a",
-                           "tailscale": ["dns_name": "desk.example.ts.net"] as JSONObject] as JSONObject,
+    nonisolated static func bootstrap(_ sessions: [String], instance: String = "instance-1", configHash: String? = nil) -> JSONObject {
+        var status: JSONObject = ["instance_id": instance, "host_id": "host-a", "tailscale": ["dns_name": "desk.example.ts.net"] as JSONObject]
+        if let configHash { status["config"] = ["hash": configHash] as JSONObject }
+        return ["client_id": "client:test", "server_status": status,
          "attach_all": ["sessions": sessions.map { ["session_id": $0, "label": "label \($0)"] }] as JSONObject]
     }
 

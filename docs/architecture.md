@@ -866,8 +866,8 @@ badge, no prompt, nothing made or sent until the tap.
 
 ### What a launch and a sync ask of the tunnel
 
-Everything here but the first-read rule applies only on an expensive path (cellular or a
-hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
+Everything here but the first-read rule and the pane on screen's applies only on an expensive path
+(cellular or a hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
 Under a VPN such as Tailscale `NWPath.isExpensive` says no on cellular, so the phone's interfaces
 are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired interface leads out.
 
@@ -880,16 +880,40 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   is no tab to open, after a return from the background or when the list changes; nothing starts
   in the background. It is one scheduled wait.
 - **Whatever the user asks of a computer, it does not wait its turn** (`AppModel.startNow`,
-  `startAllWaiting`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
+  `readEverythingNow`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
   action from the watch, opening one of its panes, Try Again, Reconnect and
   a new session start that computer in the same turn; an action on a notification starts nothing, and uses the app's
   connection when there is one and its own short one otherwise; the link to whoever waits, the palette and
   a pull to refresh start every computer.
 - **The session on screen is read first**, on every path (`ServerConnection.shownFirst`).
+- **On a slow link a sync's other reads wait for the first screen of the pane on screen**
+  (`FrontHold`). Slow is one word, `RexControl.linkIsSlow`: an expensive path, or a server that took
+  100 ms or longer to answer the hello, until a call is answered faster; a sync asks it once, when
+  its answer is in. The sync then makes the calls the tabs need (`session.attach` for every session)
+  and shows them (`synced`). The creators' list, the panes' metadata and ports, the hosts, the
+  version, whoami and the keymap wait, so none of them stands in front of the pane's ticket and its
+  snapshot.
+  - It waits only for a pane on screen whose stream has no current screen on this connection
+    (`TerminalHost.onArrival`), or, for half a second, for the pane of a tab that comes on screen
+    in this turn, as at a launch. With no such pane, on the sample computer, and for a pane whose
+    screen comes as text because this phone couldn't take its snapshot, there is no wait.
+  - It ends with the pane's snapshot at READY, a RESUME's welcome or the screen as text; when the
+    pane fails, closes or leaves the screen; when the connection drops; in the background; when
+    another sync is asked for (a pull to refresh); after 3 s; and when the person goes for anything
+    else (`ServerConnection.readNow`): another tab or pane, the palette, the sidebar or the session
+    popover, Jump to Waiting, a link, a notification or an action from the watch. Asked for before
+    the wait began, there is none.
+  - Then the reads go in the order they are missed: the panes on screen, every other pane's
+    statuses, titles and processes, the creators' list, the ports, then hosts, version and whoami
+    together, then the keymap. Nothing is marked as read before it was, so what a lost
+    connection cut off is read by the next one's sync. One connection waits once.
+  - A fast link keeps the order it had: the creators' list first, hosts, version and whoami one
+    after the other, and no wait.
 - **On cellular a sync's reads go four at a time** (`CallGate`, `ServerConnection.syncCalls`,
   `ReconnectPolicy.syncCalls`): one `session.attach` for each session, then `program_status`,
-  `title` and `process` for each pane, the creators' list, and each pane's `ports`. A pane's three
-  answers are applied when the third is in. Whether a batch of reads is gated is asked once where
+  `title` and `process` for each pane on screen, `program_status` for every other pane, their
+  `title` and `process`, the creators' list, and each pane's `ports`. A pane's statuses are applied
+  when they are in, its title and process when all three are. Whether a batch of reads is gated is asked once where
   it starts (`gatesSync`), so a change of path in the middle leaves it as it began, and no read is
   left waiting. A read whose turn comes after its connection is gone is not sent on the next one.
   What the user does never waits at the gate.

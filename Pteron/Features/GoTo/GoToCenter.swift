@@ -144,7 +144,7 @@ final class GoToCenter {
     func open(_ scope: GoToScope, target: GoToTarget?, prompt: PalettePrompt? = nil) {
         guard let appWindow, !appWindow.boardShown else { return }
         // The palette lists every computer: none waits its turn once it is asked for.
-        model.startAllWaiting()
+        model.readEverythingNow()
         if let s = appWindow.goTo {
             if let prompt { s.showPrompt(prompt, draft: draft(of: prompt)) } else if s.prompt == nil { s.switchScope(scope) }
             return
