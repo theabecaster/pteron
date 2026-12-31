@@ -50,6 +50,9 @@ async function panes() {
   return out;
 }
 const PANES = await panes();
+// The system asks "Open in Pteron?" for a link from outside. This simulator, made for the run, is told
+// yes beforehand, as the button would write it.
+sim('spawn', o.sim, 'defaults', 'write', 'com.apple.launchservices.schemeapproval', 'com.apple.CoreSimulator.CoreSimulatorBridge-->rexduo', BUNDLE);
 const pane = (kind, n = 0) => PANES.filter((p) => p.kind === kind)[n];
 const link = (p) => `rexduo://pane?${new URLSearchParams({ server: ID, session: p.session, window: p.window, block: p.block })}`;
 
@@ -57,7 +60,7 @@ let folder = null;
 const file = () => `${folder}/Documents/perf/link.jsonl`;
 const marks = () => { try { return fs.readFileSync(file(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 /// Waits for a mark at or after `from`; throws after `limit` seconds.
-async function mark(name, from, detail = '', limit = 90) {
+async function mark(name, from, detail = '', limit = 60) {
   for (const end = clock() + limit * 1000; clock() < end; await sleep(50)) { const m = marks().find((x) => x.m === name && x.t >= from && x.d.includes(detail)); if (m) return m; }
   throw new Error(`no ${name} ${detail} after ${limit} s`);
 }
