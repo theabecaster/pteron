@@ -1162,8 +1162,10 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **How a socket ended** is decided in one place (`SSHWebSocket.why`), whatever came first: the failure of
   the whole link, a changed host key above all; then a message that can't be read or that a close cut
   off; then our own cancel or close, if it threw away messages nobody had read; then what the computer said.
-  With a message broken, cut off or thrown away there is no `closeCode`, or a file that lacks a part would
-  look whole and a request that was answered would be sent again. Otherwise a code that came stays.
+  With a message broken, cut off or thrown away the `closeCode` is hidden, or a file that lacks a part would
+  look whole (1000) and a request that was answered would be sent again (4006). Only 4000 (the block is
+  closed) and 1013 (no RESUME) are told even then: no reader takes them for either, and without them a
+  closed pane would connect again and a browser would keep a closed tunnel. Otherwise a code that came stays.
 - **Finding the socket.** `SSHMemory` keeps where it was. Without that, or when no channel to it
   opens, the link runs `RexFinder` once: a fixed script that asks `rex server status` with
   autostart off. It only looks. What it finds also says why there is no way to Rex: it isn't open

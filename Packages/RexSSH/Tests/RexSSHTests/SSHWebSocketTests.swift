@@ -468,7 +468,8 @@ final class SSHWebSocketTests: XCTestCase {
 
     /// Every way a socket ends, with messages that nobody took yet and without: what a reader is
     /// told that reads on, and one that calls `abort` or `close` first, and the close code. A file
-    /// that lacks a part must never look whole (1000), nor a request unanswered (4006) that was.
+    /// that lacks a part must never look whole (1000), nor a request unanswered (4006) that was. That
+    /// the block is closed (4000) and that nothing can be resumed (1013) is told in any case.
     func testHowASocketEndsAndWithWhichCloseCode() async throws {
         let one = Wire.frame(2, Wire.deflated(Data([1])), rsv1: true)
         let broken = one + Wire.frame(2, Data([0xFF]), rsv1: true) + one
@@ -476,7 +477,14 @@ final class SSHWebSocketTests: XCTestCase {
         let hollow = one + Wire.frame(2, Data(), fin: false), hollowLater = cut + Wire.frame(0, Data(), fin: false)
         typealias End = (why: Why, code: Int)
         // What came, how it ended, how many messages are read, the end then, and the end for who leaves with them unread.
-        let rows: [(String, Data, Ending, Int, read: End?, left: End)] = [
+        typealias Row = (String, Data, Ending, Int, read: End?, left: End)
+        let told = [4000, 1013].flatMap { code -> [Row] in
+            [("nothing", Data(), .close(UInt16(code)), 0, (.closed, code), (.closed, code)),
+             ("a message", one, .close(UInt16(code)), 1, (.closed, code), (.cancelled, code)),
+             ("a broken one", broken, .close(UInt16(code)), 1, (.broken, code), (.cancelled, code)),
+             ("a cut one", cut, .close(UInt16(code)), 1, (.broken, code), (.broken, code))]
+        }
+        let rows: [Row] = told + [
             ("nothing", Data(), .close(1000), 0, (.closed, 1000), (.closed, 1000)),
             ("a message", one, .close(1000), 1, (.closed, 1000), (.cancelled, 0)),
             ("a broken one", broken, .close(1000), 1, (.broken, 0), (.cancelled, 0)),
@@ -511,6 +519,7 @@ final class SSHWebSocketTests: XCTestCase {
                 guard let expected = leave == nil ? read : left else { continue }
                 let what = "\(came), \(ending), \(leave == nil ? "read" : "left")"
                 let (socket, s, rig, link) = try await arrived(wire, ending)
+                defer { link.close(); rig.server.stop() }
                 leave?(s)
                 if leave == nil {
                     for _ in 0..<count {
@@ -525,10 +534,47 @@ final class SSHWebSocketTests: XCTestCase {
                     XCTAssertEqual(s.closeCode, expected.code, what)
                     XCTAssertEqual(socket.closeReason == nil, expected.code == 0, what)
                 }
-                link.close()
-                rig.server.stop()
             }
         }
+    }
+
+    /// The computer closes a tunnel's block while the browser is slow to take the answer and still
+    /// sends. The send fails first, and ends the socket with a part of the answer unread. The relay
+    /// still says that the block is closed, or the next connections would go to it too.
+    func testATunnelWhoseSendFailsStillSaysThatItsBlockIsClosed() async throws {
+        let (_, s, rig, link) = try await arrived(Wire.frame(2, Data([1])) + Wire.frame(2, Data([2])), .close(4000))
+        defer { link.close(); rig.server.stop() }
+        let told = Told(), browser = SlowBrowser(told)
+        let end = try await within(10) { await TunnelRelay(socket: Aborted(s, told), local: browser).run() }
+        XCTAssertEqual(end, .blockClosed)
+        XCTAssertEqual(told.all, ["write", "abort", "reset"])
+    }
+
+    /// Sends something once the first bytes are here, and takes them once the socket was aborted.
+    private final class SlowBrowser: TunnelLocal {
+        private let told: Told
+        init(_ told: Told) { self.told = told }
+        private func wait(for what: String) async throws {
+            while !told.all.contains(what) { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        func read(max: Int) async throws -> Data? { try await wait(for: "write"); return Data("more".utf8) }
+        func write(_ data: Data) async throws { told.add("write"); try await wait(for: "abort") }
+        func finishWriting() {}
+        func close() {}
+        func reset() { told.add("reset") }
+        func rewind() -> Bool { false }
+    }
+
+    /// `socket`, and says when it is aborted.
+    private final class Aborted: TunnelSocket {
+        private let socket: SSHDataSocket, told: Told
+        init(_ socket: SSHDataSocket, _ told: Told) { (self.socket, self.told) = (socket, told) }
+        func send(_ data: Data) async throws { try await socket.send(data) }
+        func receive() async throws -> Data? { try await socket.receive() }
+        func ping() async throws { try await socket.ping() }
+        func close() { socket.close() }
+        func abort() { socket.abort(); told.add("abort") }
+        var closeCode: Int { socket.closeCode }
     }
 
     /// Our own close, which the computer answers with the same code. What it threw away, and what

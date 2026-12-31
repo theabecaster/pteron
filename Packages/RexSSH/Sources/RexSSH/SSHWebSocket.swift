@@ -44,6 +44,8 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         var closeReason: Data?
         /// A message was broken, cut off or thrown away unread.
         var lacksMessages = false
+        /// Whether the server's close may be told. `why` has the reason.
+        var tellsClose: Bool { !lacksMessages || closeCode.rawValue == 4000 || closeCode.rawValue == 1013 }
         var maximumMessageSize = 1 << 20
     }
 
@@ -109,10 +111,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
 
     var state: URLSessionTask.State { read(\.state) }
     var response: URLResponse? { read(\.response) }
-    /// The server's close code. `.invalid` until it closed the socket, and whenever a message is
-    /// missing: a code that says all went well would make a file that lacks a part look whole.
-    var closeCode: CloseCode { lock.withLock { shared.lacksMessages ? .invalid : shared.closeCode } }
-    var closeReason: Data? { lock.withLock { shared.lacksMessages ? nil : shared.closeReason } }
+    /// The server's close code. `.invalid` until it closed the socket, and when a message is missing,
+    /// but for two codes (`why`).
+    var closeCode: CloseCode { lock.withLock { shared.tellsClose ? shared.closeCode : .invalid } }
+    var closeReason: Data? { lock.withLock { shared.tellsClose ? shared.closeReason : nil } }
     var maximumMessageSize: Int {
         get { read(\.maximumMessageSize) }
         set { set(\.maximumMessageSize, newValue) }
@@ -467,7 +469,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     /// 3. our own cancel or close, if it threw away messages nobody had read;
     /// 4. what ended the socket: the computer's close, the channel's end, or our own cancel.
     ///
-    /// With 2 and 3 a message is missing, and then there is no close code (`lacksMessages`).
+    /// With 2 and 3 a message is missing (`lacksMessages`), and then the close code is hidden: with
+    /// 1000 a file that lacks a part would look whole, and with 4006 a request that was answered
+    /// would be sent again. Two codes ask for neither and are always told, 4000 (the block is closed)
+    /// and 1013 (the stream can't be resumed): without them a closed pane would connect again, a
+    /// closed tunnel's block would be used again, and a RESUME would be tried that can't work.
     private var why: any Error {
         link.failure ?? broken ?? (read(\.lacksMessages) ? URLError(.cancelled) : said)
     }
