@@ -4,7 +4,8 @@ import RexKit
 /// An answer may be older than any of it: a session that went meanwhile doesn't come back with it, one that
 /// came stays, and of two views the newer one counts. Nothing is kept while no question is out.
 struct SessionNews {
-    private var out = 0
+    /// The marks of the questions that are out.
+    private var out: [Int] = []
     private var count = 0
     private var came: [String: Int] = [:]
     private var went: [String: Int] = [:]
@@ -12,13 +13,17 @@ struct SessionNews {
 
     /// A question leaves. What is noted after the mark it gets is news to its answer; `answered` ends it.
     mutating func ask() -> Int {
-        out += 1
+        out.append(count)
         return count
     }
 
-    mutating func answered() {
-        out -= 1
-        if out == 0 { (came, went, read) = ([:], [:], [:]) }
+    /// What is older than every question still out goes.
+    mutating func answered(_ mark: Int) {
+        if let i = out.firstIndex(of: mark) { out.remove(at: i) }
+        let oldest = out.min() ?? count
+        came = came.filter { $0.value > oldest }
+        went = went.filter { $0.value > oldest }
+        read = read.filter { $0.value.at > oldest }
     }
 
     /// A session was made, or Undo Close brought it back.
@@ -38,7 +43,7 @@ struct SessionNews {
     }
 
     private mutating func note(_ body: (inout SessionNews, Int) -> Void) {
-        guard out > 0 else { return }
+        guard !out.isEmpty else { return }
         count += 1
         let mark = count
         body(&self, mark)

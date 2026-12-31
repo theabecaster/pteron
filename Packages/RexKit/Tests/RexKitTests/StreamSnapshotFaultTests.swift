@@ -119,6 +119,7 @@ final class StreamSnapshotFaultTests: XCTestCase {
         link.sockets.last?.drop()
         let waits = await eventually { link.sockets.count == 2 && s.waitingForControl }
         XCTAssertTrue(waits)
+        XCTAssertFalse(s.owesFirstScreen, "it had READY, and nothing has started over")
         link.onOpen = nil
         link.connect()
         let opened = await eventually { link.sockets.count == 3 && s.isLive }
@@ -212,6 +213,49 @@ final class StreamSnapshotFaultTests: XCTestCase {
         let given = await eventually { !s.owesFirstScreen }
         XCTAssertTrue(given)
         XCTAssertEqual(sink.screens, ["text"])
+    }
+
+    /// The snapshot failed and the text that stands in for it was cut: the RESUME brings no screen.
+    func testAScreenReadThatWasCutIsStillOwedAfterTheResume() async {
+        let link = FakeLink()
+        let (s, sink) = stream(link)
+        s.start()
+        let live = await eventually { sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        link.sockets[0].push(Snapshots.envelope)
+        await settle()
+        link.held = [Self.format]
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
+        link.sockets[0].push(Wire.resize())
+        let reads = await eventually { link.waitingCount == 1 }
+        XCTAssertTrue(reads)
+        link.sockets[0].drop()
+        let resumed = await eventually { link.sockets.count == 2 && s.isLive && link.waitingCount == 2 }
+        XCTAssertTrue(resumed)
+        XCTAssertTrue(link.sockets[1].isResume)
+        XCTAssertTrue(s.owesFirstScreen)
+        link.held = []
+        while link.waitingCount > 0 { link.release() }
+        let given = await eventually { !s.owesFirstScreen }
+        XCTAssertTrue(given)
+        XCTAssertEqual(sink.screens, ["text"])
+    }
+
+    /// Only a pane on screen that can still get one is waited for.
+    func testAPaneOffScreenOrClosedOwesTheScreenNothing() async {
+        let link = FakeLink()
+        let (s, sink) = stream(link)
+        s.start()
+        let live = await eventually { sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        XCTAssertEqual(s.control.firstScreenOwed, true)
+        s.isOnScreen = false
+        XCTAssertNil(s.control.firstScreenOwed)
+        s.isOnScreen = true
+        link.sockets[0].drop(code: 4000)
+        let closed = await eventually { sink.statuses.last == .ended("pane closed") }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(s.control.firstScreenOwed, false)
     }
 
     // MARK: A snapshot that can't be restored

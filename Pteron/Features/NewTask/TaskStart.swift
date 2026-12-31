@@ -33,6 +33,8 @@ extension ServerConnection {
         }
         let layout: JSONObject = ["block": ["flavor": PaneFolder.shellFlavor, "options": options] as JSONObject]
         let session: String?, made: JSONObject?
+        let asked = sessionNews.ask()
+        defer { sessionNews.answered(asked) }
         if let sid {
             made = try await control.call("session.new_window", ["session_id": sid, "layout": layout, "focus": false])
             session = sid
@@ -43,7 +45,7 @@ extension ServerConnection {
         }
         guard let session, let window = made?.str("window_id"),
               let block = (made?["block_ids"] as? [Any])?.first as? String else { throw RexError.local("no tab in the answer") }
-        sessionCame(session, label: "")
+        if sid == nil { sessionMade(session, label: "", since: asked) }
         return StartedTask(session: session, window: window, block: block)
     }
 

@@ -100,7 +100,7 @@ final class ControlKickTests: XCTestCase {
         XCTAssertEqual(triggers, [.first, .network])
         XCTAssertEqual(states, [.connecting, .connecting], "the log gets the new socket as its own line")
         // The old socket is gone for good.
-        old.deliverLate(#"{"type":"welcome","client":{"id":"old","reconnect_token":"old"}}"#)
+        old.deliverLate(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"old","reconnect_token":"old"}}"#)
         old.callEverythingAgain()
         await pump()
         XCTAssertEqual(control.state, .connecting)

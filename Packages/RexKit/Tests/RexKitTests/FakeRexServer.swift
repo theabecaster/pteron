@@ -154,6 +154,8 @@ final class FakeRexServer: @unchecked Sendable {
     var answersData = true
     /// False: the welcome names no client. Set before `start()`.
     var namesClient = true
+    /// True: a hello with a token is given its client again, and the welcome says so. Set before `start()`.
+    var resumesClients = false
 
     /// The revision the next welcome names: the server was updated or downgraded.
     func play(revision: Int?, serverRevision: Int? = nil) {
@@ -251,13 +253,15 @@ final class FakeRexServer: @unchecked Sendable {
                     self.connections.removeAll { $0 === c }
                     return
                 }
-                self.clients += 1
+                let resumed = self.resumesClients && m["reconnect_token"] != nil
+                if !resumed { self.clients += 1 }
                 self.seq = 0
                 var w: JSONObject = [
                     "type": "welcome", "protocol": "rex.control.v1",
                     "limits": ["max_message_bytes": self.maxMessageBytes] as JSONObject,
                     "client": ["id": "client:test-\(self.clients)", "reconnect_token": "t\(self.clients)"] as JSONObject,
                 ]
+                if self.resumesClients { w["resumed"] = resumed }
                 if !self.namesClient { w["client"] = nil }
                 if let r = self.revision { w["api_revision"] = r }
                 if let r = self.serverRevision { w["api_server_revision"] = r }

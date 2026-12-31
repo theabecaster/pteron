@@ -562,6 +562,14 @@ import Testing
 
         var server: ServerConnection { model.servers[0] }
 
+        /// The server's own connection is up, and its sync has begun and gets no further.
+        func connect() async throws {
+            fake.reply("session.bootstrap", .none)
+            try await server.control.connect()
+            #expect(await eventually { self.fake.count("session.bootstrap") == 1 })
+            fake.forget()
+        }
+
         func action(_ kind: WatchAction.Kind = .enter) -> WatchAction {
             var target = GlanceActionsTests.target
             target.server = server.id.uuidString
@@ -679,7 +687,7 @@ import Testing
     @Test func inFrontTheServersOwnConnectionIsUsedAndAPaneOnScreenTypesThroughItsQueue() async throws {
         let w = try await World()
         defer { w.fake.stop() }
-        try await w.server.control.connect()
+        try await w.connect()
         defer { w.server.control.disconnect() }
         // In front: a scene has shown and the app is not in the background.
         w.model.startServer = { _ in }

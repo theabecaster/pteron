@@ -48,6 +48,16 @@ final class ServerEventsTests: XCTestCase {
                 get { lock.withLock { failing } }
                 set { lock.withLock { failing = newValue } }
             }
+            private var refused = false
+            /// The bootstrap answers with an error.
+            var refusesSync: Bool {
+                get { lock.withLock { refused } }
+                set { lock.withLock { refused = newValue } }
+            }
+            private var attaches: [String: FakeRexServer.Reply] = [:]
+            /// What a session's attach gets in place of its view.
+            func attachReply(_ session: String) -> FakeRexServer.Reply? { lock.withLock { attaches[session] } }
+            func setAttach(_ session: String, _ reply: FakeRexServer.Reply?) { lock.withLock { attaches[session] = reply } }
             private var named = false
             /// Whether the bootstrap attaches the sessions it is given, as a real server does.
             var attachesNamed: Bool {
@@ -102,6 +112,7 @@ final class ServerEventsTests: XCTestCase {
                 switch r.method {
                 case "session.attach", "session.view":
                     let sid = r.payload.str("session_id") ?? ""
+                    if r.method == "session.attach", let reply = listed.attachReply(sid) { return reply }
                     return .result(["view": ServerEventsTests.view(sid, extra: sid == "session:1" ? listed.extra : [],
                                                                            others: sid == "session:1" ? listed.otherBlocks : [],
                                                                            tabs: sid == "session:1" ? listed.tabs : [])])
@@ -109,6 +120,7 @@ final class ServerEventsTests: XCTestCase {
                     listed.closeTab(r.payload.str("window_id") ?? "")
                     return nil
                 case "session.bootstrap":
+                    if listed.refusesSync { return .error(code: "internal", status: 500) }
                     var answer = ServerEventsTests.bootstrap(listed.value, instance: listed.instance, configHash: listed.configHash)
                     if listed.attachesNamed {
                         let known = listed.value
@@ -143,6 +155,10 @@ final class ServerEventsTests: XCTestCase {
         func setSessions(_ ids: [String]) { listed.value = ids }
         /// The bootstrap attaches the sessions it is given and answers with their views.
         func attachNamed() { listed.attachesNamed = true }
+        /// The bootstrap is refused from now on, or no longer.
+        func refuseSyncs(_ refuse: Bool) { listed.refusesSync = refuse }
+        /// A session's attach gets this in place of its view; nil gives it the view again.
+        func setAttach(_ session: String, _ reply: FakeRexServer.Reply?) { listed.setAttach(session, reply) }
         /// Makes these blocks' status reads fail.
         func failStatus(_ blocks: Set<String>) { listed.failStatus = blocks }
         /// Gives a block these status records; nil gives it the usual one again.

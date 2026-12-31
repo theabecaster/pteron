@@ -365,7 +365,7 @@ extension ServerConnection {
                 self.sessionListAgain = false
                 let generation = self.sessionListGeneration
                 let asked = self.sessionNews.ask()
-                defer { self.sessionNews.answered() }
+                defer { self.sessionNews.answered(asked) }
                 let r = try? await self.control.call("session.list")
                 guard serial == self.connectionSerial else { return }
                 guard let r else {
@@ -389,11 +389,11 @@ extension ServerConnection {
         let fresh = next.map(\.id).filter { known[$0] == nil }
         for id in Set(known.keys).subtracting(next.map(\.id)) { sessionWent(id) }
         if next != sessions { sessions = next }
-        for id in fresh {
-            touchedSessions.insert(id)
-            sessionNews.noteCame(id)
-            await attach(id)
-        }
+        listIsNewer = true
+        touchedSessions.formUnion(fresh)
+        // All of them before the first wait: a sync may land in it.
+        for id in fresh { sessionNews.noteCame(id) }
+        for id in fresh { await attach(id) }
     }
 
     // MARK: Prompts

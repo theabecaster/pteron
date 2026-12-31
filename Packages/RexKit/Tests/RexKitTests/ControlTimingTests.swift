@@ -376,7 +376,7 @@ final class ControlTimingTests: XCTestCase {
         _ = await first.value
         await clock.advance(by: 10)
         XCTAssertEqual(sockets.count, 2)
-        old.deliverLate(#"{"type":"welcome","client":{"id":"client:old","reconnect_token":"old"}}"#)
+        old.deliverLate(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"client:old","reconnect_token":"old"}}"#)
         await pump()
         XCTAssertEqual(control.state, .connecting, "only the current socket's welcome counts")
         XCTAssertNil(control.clientID)
@@ -987,7 +987,7 @@ final class ControlTimingTests: XCTestCase {
         XCTAssertEqual(clock.waiting, 0)
         XCTAssertFalse(control.dormant)
         // A welcome that comes late on the socket that was dropped changes nothing.
-        s.deliverLate(#"{"type":"welcome","client":{"id":"client:old","reconnect_token":"old"}}"#)
+        s.deliverLate(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"client:old","reconnect_token":"old"}}"#)
         await pump()
         XCTAssertTrue(isFailed)
         control.wake()

@@ -93,4 +93,26 @@ final class SlowLinkTests: XCTestCase {
         await pump()
         XCTAssertTrue(control.linkIsSlow)
     }
+
+    /// A ping that was out as the route changed says nothing about the new one: the next one does.
+    func testAPingThatWasOutLeavesTheMeasureToTheNext() async {
+        for slow in [true, false] {
+            await connect(answer: slow ? 0.02 : 0.4)
+            control.checkLiveness()
+            await clock.advance(by: 0.01)
+            let pings = sockets.last.pings
+            control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+            await clock.advance(by: slow ? 0.02 : 0.3)
+            sockets.last.answerPing()
+            await pump()
+            XCTAssertEqual(control.linkIsSlow, !slow, "not measured yet")
+            XCTAssertEqual(sockets.last.pings, pings + 1)
+            await clock.advance(by: slow ? 0.3 : 0.02)
+            sockets.last.answerPing()
+            await pump()
+            XCTAssertEqual(control.linkIsSlow, slow)
+            XCTAssertEqual(sockets.last.pings, pings + 1, "one measure is enough")
+            control.disconnect()
+        }
+    }
 }

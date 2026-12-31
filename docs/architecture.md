@@ -897,32 +897,42 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   - Only what the answer lists counts as attached. Every other session of the computer is attached
     at once with a call of its own: new ones, those past the bound, and all of them with a server that
     answers with none.
-  - A server that refuses such a call may have carried out part of it, so the connection is closed and made
-    again after the usual wait, as a new client without the token (`RexControl.startOver`), and that
-    computer's syncs name nothing for as long as the app runs. When the first sync of a connection is refused
-    with nothing named, the connection is given up until Try Again. A later sync's refusal keeps the connection
-    and what shows.
+  - A server that refuses such a call may have carried out part of it, so that client gets no other sync
+    (`RexControl.refusal`): the next hello names none. Until a connection has its tabs, it is closed and made
+    again after the usual wait (`RexControl.startOver`). When a new client is refused the names, that
+    computer's syncs name nothing for as long as the app runs, and when one is refused with nothing named, the
+    connection is given up until Try Again. A refusal after the tabs came in closes nothing: what shows goes on,
+    and the next full read (a pull to refresh, a return, a gap in the events) is made over a new client.
 - **What is heard while a question is out is newer than its answer** (`SessionNews`, for a sync, a list
   and one session's view): a session that went stays gone, one that came stays, and of two views of a
-  session the one with the higher revision shows. When the order changed during a sync the list is read once more.
+  session the one with the higher revision shows. A session list asked for after the sync began has the newer order.
+- **One full read at a time.** `ServerConnection.finish` alone ends it. One asked for meanwhile follows it; a return
+  to the front that wasn't in the background (Face ID, Control Center) is answered by the one under way; and one
+  that is due as another begins is dropped.
+- **An open page of the computer is told only once the creators are known** whether the computer still makes
+  tunnels (`tellForward`).
 - **On a slow link a sync's other reads wait for the first screens of the panes on screen**
   (`ServerConnection.firstScreens`). Slow is one word, `RexControl.linkIsSlow`: an expensive path, or a
-  server that took 100 ms or longer to answer the hello, or the ping after a change of route, until a call
+  server that took 100 ms or longer to answer the hello, or the first ping sent after a change of route, until a call
   is answered faster. The sync first makes the calls the tabs need (`session.attach` for the sessions its answer
   lacks) and shows them (`synced`). The creators' list, the panes' metadata and ports, the hosts, the version,
   whoami and the keymap wait, so none of them stands in front of a pane's ticket and its snapshot.
   - A pane's stream says whether its first screen is owed (`TerminalStream.owesFirstScreen`): from a fresh
-    start until READY or the screen as text, also over a RESUME that goes on with that snapshot, and not after a
-    RESUME over a screen that is there. While no pane is up, as right after the tabs came in, the sync waits half
-    a second for one. A connection's syncs wait 3 s in all. The sample computer's don't wait.
+    start until READY or the screen as text, also over a RESUME that goes on with that snapshot or still reads
+    the text, and not after a RESUME over a screen that is there. A pane that is closed or off screen counts for
+    nothing. While no pane is up, as right after the tabs came in, the sync waits half a second for one. A
+    connection's syncs wait 3 s in all, together with those of the attempts before it that brought no tabs. The
+    sample computer's don't wait.
   - The wait ends early when the person goes for what shows the reads (`ServerConnection.readNow`): the
-    palette, the sidebar, the agents, the ports, the session popover, Jump to Waiting, Next Agent and a pull to
+    palette, the sidebar, the agents, the ports, the tent's board, the session popover, Jump to Waiting, Next Agent and a pull to
     refresh. Asked for before the wait, there is none. Another tab or pane is no reason: it is then the one on
     screen. It also ends when the link turns out to be fast.
-  - When the connection or the foreground is lost, or another sync is asked for, the waiting one sends nothing
-    more: the next connection's sync, the return's or the other one reads everything.
+  - When the connection or the foreground is lost, or another sync is asked for, nothing more is sent
+    (`ServerConnection.goesOn`, asked before every step): the next connection's sync, the return's or the other
+    one reads everything. No sync begins in the background.
   - Then the reads go in the order they are missed: the panes' metadata, the creators' list, the ports, then
-    hosts, version and whoami together, then the keymap. What closed during the wait isn't read.
+    hosts, version and whoami together, then the keymap. What closed during the wait isn't read, and
+    what came is read with the others.
   - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
     after the other.
 - **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when

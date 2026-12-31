@@ -1592,7 +1592,6 @@ public final class TerminalStream {
             kept?.close()
             return
         }
-        owesFirstScreen = true
         gen += 1
         retrySerial += 1
         if let kept, early === kept { early = nil }
@@ -1614,6 +1613,7 @@ public final class TerminalStream {
         if !fromSnapshot { token = nil }
         // A fresh start needs a ticket, and so the control connection. It isn't tried without.
         guard mayOpen else { waitForControl(); return }
+        owesFirstScreen = true
         let epoch = connectEpoch
         sink?.streamStatus(.connecting)
         do {
@@ -1973,7 +1973,7 @@ public final class TerminalStream {
         droppedAt = nil
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
-        if snapshotState == .none { owesFirstScreen = false }
+        if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
         failedStarts = 0
         attachRetries = 0
         live = true
@@ -2132,6 +2132,7 @@ public final class TerminalStream {
     private func afterDrop(code: Int, gen myGen: Int) {
         if code == 4000 {
             token = nil
+            owesFirstScreen = false
             // Keys held for a pane that is gone are dropped, and say so.
             if fence.heldCount > 0 { fence.paneGone() }
             fence.reset()

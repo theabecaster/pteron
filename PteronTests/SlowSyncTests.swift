@@ -44,8 +44,12 @@ final class SlowSyncTests: XCTestCase {
         let steps = Steps()
         let pane: TerminalStream
 
-        init() async throws {
-            rig = try await Rig(revision: 18)
+        init(tunnels: Bool = true) async throws {
+            // With tunnels, so that the ports are read.
+            var creators = ServerEventsTests.creators()
+            creators["creators"] = creators.arr("creators") + [["name": "com.superlogical.tunnel", "host_id": "host-a",
+                                                                "flavors": [["flavor": PortForward.flavor]]] as JSONObject]
+            rig = try await Rig(revision: 18, creators: tunnels ? .result(creators) : nil)
             pane = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:1a")
             rig.fake.reply("data.connect", .none)
             rig.fake.reply("\(SlowSyncTests.terminal).ports", ["ports": [JSONObject]()])
@@ -248,9 +252,155 @@ final class SlowSyncTests: XCTestCase {
         let second = await eventually { l.rig.fake.count("session.bootstrap") == 2 && l.steps.waits }
         XCTAssertTrue(second)
         XCTAssertEqual(others(l.rig), [])
-        await l.rig.server.refresh()
+        l.rig.server.readNow()
         await l.steps.pass()
-        await assertWhole(l.rig, "a pull to refresh")
+        await assertWhole(l.rig, "the second alone")
+        XCTAssertEqual(l.rig.fake.count("session.bootstrap"), 2)
+        XCTAssertEqual(l.rig.fake.count("session.attach"), 4)
+    }
+
+    /// In front again after Require Face ID or Control Center: the sync under way answers it.
+    func testComingToTheFrontDuringASyncStartsNoOther() async throws {
+        let l = try await Launch()
+        defer { l.stop() }
+        await l.held()
+        l.rig.server.resume()
+        await l.steps.pass(2)
+        l.rig.server.readNow()
+        await l.steps.pass()
+        await assertWhole(l.rig, "the first alone")
+        XCTAssertEqual(l.rig.fake.count("session.bootstrap"), 1)
+    }
+
+    /// The background came while the sessions were attached, and nothing is waited for: the reads stay out all the same.
+    func testNothingIsReadInTheBackgroundAlsoWithNothingToWaitFor() async throws {
+        let l = try await Launch()
+        defer { l.stop() }
+        l.rig.fake.delay("session.attach", seconds: 0.5)
+        l.rig.server.readNow()
+        l.connectOnCellular()
+        let out = await eventually { l.rig.fake.count("session.attach") == 2 }
+        XCTAssertTrue(out)
+        l.rig.server.enteredBackground()
+        l.rig.server.scheduleResync(after: 0)
+        let ended = await eventually { !l.rig.server.syncing }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(others(l.rig), [])
+        XCTAssertEqual(l.rig.fake.count("session.bootstrap"), 1, "the return reads")
+        l.rig.server.resume(fromBackground: true)
+        await assertWhole(l.rig, "the return")
+        XCTAssertEqual(l.rig.fake.count("session.bootstrap"), 2)
+    }
+
+    /// What is left of the wait goes over to the next connection until one has brought the tabs.
+    func testADropBeforeTheTabsLeavesTheWaitAsItWas() async throws {
+        let l = try await Launch()
+        defer { l.stop() }
+        l.showPane()
+        l.rig.setAttach("session:2", FakeRexServer.Reply.none)
+        l.connectOnCellular()
+        let out = await eventually { l.rig.fake.count("session.attach") == 2 }
+        XCTAssertTrue(out)
+        l.rig.server.readNow()
+        l.rig.setAttach("session:2", nil)
+        l.rig.fake.forget()
+        l.rig.fake.dropAll()
+        await assertWhole(l.rig, "the next connection")
+        XCTAssertEqual(l.steps.taken, 0)
+        l.rig.fake.dropAll()
+        let again = await eventually { l.rig.server.connectionSerial == 3 && l.steps.waits }
+        XCTAssertTrue(again, "one that had the tabs starts over")
+    }
+
+    /// The person answers an agent from the watch or a notification: that waits for no part of a sync.
+    func testAnEnterGoesAtEveryMomentOfASync() async throws {
+        let l = try await Launch(), rig = l.rig
+        defer { l.stop() }
+        func enter(_ when: String) async {
+            let channel = LiveActionChannel(rig.server), before = rig.fake.count("\(Self.terminal).write")
+            let statuses = await channel.statuses(session: "session:2", block: "block:2a")
+            XCTAssertEqual(statuses?["claude"]?.state, "working", when)
+            let delivery = await channel.write("\r", session: "session:2", block: "block:2a", within: 60) { true }
+            XCTAssertEqual(delivery, .delivered, when)
+            XCTAssertEqual(rig.fake.count("\(Self.terminal).write"), before + 1, when)
+            XCTAssertTrue(rig.server.syncing, when)
+        }
+        rig.fake.reply("\(Self.terminal).write", [:])
+        rig.fake.delay("session.bootstrap", seconds: 1)
+        l.showPane()
+        l.connectOnCellular()
+        let asked = await eventually { rig.fake.count("session.bootstrap") == 1 }
+        XCTAssertTrue(asked)
+        await enter("with the first call out")
+        let waits = await eventually { l.steps.waits }
+        XCTAssertTrue(waits)
+        await enter("while the sync waits for the panes")
+        rig.fake.reply("server.whoami", .none)
+        rig.server.readNow()
+        await l.steps.pass()
+        let rest = await eventually { rig.fake.count("server.whoami") == 1 }
+        XCTAssertTrue(rest)
+        await enter("while it reads the rest")
+    }
+
+    /// A session that comes during the wait shows, and its panes are asked about with the others, once.
+    func testAPaneThatComesDuringTheWaitIsReadWithTheOthers() async throws {
+        let l = try await Launch(), rig = l.rig
+        defer { l.stop() }
+        await l.held()
+        rig.fake.send(event: "session_created", ["session": ["session_id": "session:3", "label": "new"] as JSONObject])
+        let shows = await eventually { rig.server.views["session:3"] != nil }
+        XCTAssertTrue(shows)
+        await l.steps.pass(2)
+        XCTAssertEqual(others(rig), [])
+        rig.server.readNow()
+        await l.steps.pass()
+        await rig.settle()
+        for method in ["program_status", "title", "process"] {
+            let panes = rig.fake.calls("\(Self.terminal).\(method)").compactMap { $0.str("block_id") }
+            XCTAssertEqual(panes.sorted(), ["block:1a", "block:1b", "block:2a", "block:2b", "block:3a", "block:3b"], method)
+        }
+    }
+
+    // MARK: Ports
+
+    /// A page of the computer is open while the creators' list, which says whether it can go on, is still on its way.
+    func testAnOpenPageEndsOnlyOnceTheServerIsKnownToHaveNoTunnels() async throws {
+        for tunnels in [true, false] {
+            let l = try await Launch(tunnels: tunnels), rig = l.rig
+            defer { l.stop() }
+            rig.fake.delay("block_creator.list", seconds: 1)
+            var notices: [String] = []
+            let listener = StubListener()
+            let name = "SlowSyncTests-\(UUID().uuidString)"
+            let d = try XCTUnwrap(UserDefaults(suiteName: name))
+            defer { d.removePersistentDomain(forName: name) }
+            let page = PortForward(tag: { "a1b2c3d4" }, ledger: TunnelLedger(defaults: d), makeListener: { listener })
+            page.beginBackground = { _ in {} }
+            page.notify = { notices.append($0) }
+            _ = try await page.open(.init(sessionID: "session:1", port: 5173, dialHost: "127.0.0.1"), on: rig.server)
+            rig.server.forward = page
+            rig.server.readNow()
+            l.connectOnCellular()
+            let whole = await eventually { rig.fake.count("client.keymap") == 1 && !rig.server.syncing }
+            XCTAssertTrue(whole)
+            if rig.server.creatorsTask != nil { XCTAssertEqual(notices, [], "not known yet") }
+            let known = await eventually { rig.server.creatorsTask == nil }
+            XCTAssertTrue(known)
+            let ended = tunnels ? await within(0.3) { !notices.isEmpty } : await eventually { !notices.isEmpty }
+            XCTAssertEqual(ended, !tunnels)
+            page.close()
+        }
+    }
+
+    func testAServerWithoutTunnelsIsAskedForNoPorts() async throws {
+        let l = try await Launch(tunnels: false)
+        defer { l.stop() }
+        await l.held()
+        l.rig.server.readNow()
+        await l.steps.pass()
+        await l.rig.settle()
+        XCTAssertEqual(l.rig.fake.count("\(Self.terminal).ports"), 0)
     }
 
     /// A pane that closed during the wait isn't asked about.

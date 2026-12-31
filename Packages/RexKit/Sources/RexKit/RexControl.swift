@@ -67,6 +67,11 @@ public final class RexControl {
     /// says the client that was to be continued is gone (`ClientContinuity.ended`). What was
     /// opened under an earlier count (a pane's stream) left the server with that client.
     public private(set) var clientGeneration = 0
+    /// The latest welcome went on with the client of the connection before.
+    public private(set) var continuesClient = false
+    /// The server refused a call that sets this client up (`session.bootstrap`), and may have carried out part of
+    /// it: what the client has goes on, but no later connection goes on with it. The next hello names none.
+    public var refusal: RexError?
     /// The sessions this client is attached to, and the streams that wait for one (`AttachWaits`).
     let attachWaits = AttachWaits()
     /// Something for the connection log that is not a change of state: the welcome's word on the
@@ -216,6 +221,8 @@ public final class RexControl {
     static let slowAnswer: TimeInterval = 0.1
     nonisolated static let protocolName = "rex.control.v1"
     private var answeredSlowly = false
+    /// When the route changed, until a ping sent since then has said whether the new one is slow.
+    private var routeChangedAt: Date?
     /// When the socket had taken the hello: it does once it is open, so its setup doesn't count.
     private var helloTaken: Date?
     /// One fresh snapshot at a time for this host while the path is expensive (`SnapshotTurns`).
@@ -349,15 +356,11 @@ public final class RexControl {
         state = .idle
     }
 
-    /// The server refused a call without which this connection can't be used (`session.bootstrap`). Part of
-    /// it may have been carried out, so the client ends here too: a normal close, and the next hello names no
-    /// client to go on with. It is made again as after any drop, with the policy's waits; `final`: only when
-    /// the person asks.
-    public func startOver(after refusal: RexError, final: Bool) {
-        guard state == .connected else { return }
+    /// Ends a client whose set-up was refused (`refusal`), with a normal close. The next one is made as after any
+    /// drop, with the policy's waits; `final`: only when the person asks.
+    public func startOver(final: Bool = false) {
+        guard state == .connected, let refusal else { return }
         let normal = URLSessionWebSocketTask.CloseCode.normalClosure
-        reconnectToken = nil
-        clientGeneration += 1
         let closing = task
         task = nil
         closing?.cancel(with: normal, reason: nil)
@@ -435,9 +438,15 @@ public final class RexControl {
         task = t
         t.resume()
         receiveLoop(t, gen: gen)
+        if refusal != nil {
+            refusal = nil
+            reconnectToken = nil
+            clientGeneration += 1
+        }
         let helloText = JSONCodec.encode(Self.hello(client: client, reconnectToken: reconnectToken))
         helloTaken = nil
         answeredSlowly = false
+        routeChangedAt = nil
         t.send(.string(helloText)) { err in
             Task { @MainActor in
                 if let err { return self.handleDrop(gen: gen, failure: self.failure(err, t)) }
@@ -534,7 +543,7 @@ public final class RexControl {
         let shared = transport?.heard ?? 0 > 0
         let heard = arrived(shared: shared)
         pingSerial += 1
-        let id = pingSerial
+        let id = pingSerial, asked = clock.now
         pingOut = id
         t.sendPing { [weak self] err in
             Task { @MainActor in
@@ -546,6 +555,7 @@ public final class RexControl {
                     self.lastInbound = self.clock.now
                     onPong?()
                     self.endPongWaits()
+                    self.measureRoute(asked: asked)
                 }
             }
         }
@@ -570,6 +580,14 @@ public final class RexControl {
             self.pingOut = nil
             self.handleDrop(gen: gen, failure: .timedOut())
         }
+    }
+
+    /// The pong of a ping sent at `asked` came. One from before the route changed says nothing about the new route.
+    private func measureRoute(asked: Date) {
+        guard let changed = routeChangedAt else { return }
+        guard asked >= changed else { return checkLiveness() }
+        routeChangedAt = nil
+        answeredSlowly = clock.now.timeIntervalSince(asked) >= Self.slowAnswer
     }
 
     /// A ping has no pong by its deadline and waits on. One busy socket may be all that keeps it
@@ -1076,12 +1094,9 @@ public final class RexControl {
         guard wantConnected else { return }
         guard satisfied else { cancelRetry(); return }
         if state == .connected {
-            // Its pong says whether the new route is slow.
-            let asked = clock.now
             if interfaceChanged {
-                ping(deadline: policy.pongDeadline(expensive: expensive)) { [unowned self] in
-                    answeredSlowly = clock.now.timeIntervalSince(asked) >= Self.slowAnswer
-                }
+                routeChangedAt = clock.now
+                checkLiveness()
             }
         } else if interfaceChanged {
             kick(.network)
@@ -1312,29 +1327,30 @@ public final class RexControl {
         guard (state == .connected) != (type == "welcome") else { return }
         switch type {
         case "welcome":
-            // Another protocol under this address: none of what it says is taken over.
-            if let other = m.str("protocol"), other != Self.protocolName {
+            // Another protocol under this address, or none named: nothing of what it says is taken over.
+            guard m.str("protocol") == Self.protocolName else {
                 let code = URLSessionWebSocketTask.CloseCode.protocolError.rawValue
                 return handleDrop(gen: generation, failure: ConnectionFailure(
-                    domain: ConnectionFailure.rexDomain, code: code, message: "The server speaks \(other), not \(Self.protocolName).", closeCode: code))
+                    domain: ConnectionFailure.rexDomain, code: code, message: "The server speaks \(m.str("protocol") ?? "no named protocol"), not \(Self.protocolName).", closeCode: code))
             }
             // Before the new token and ID are taken: was a client to be continued, and is it gone?
             let sentToken = reconnectToken != nil
             let resumed = m["resumed"] as? Bool
-            if ClientContinuity.ended(sentToken: sentToken, resumed: resumed, previousID: clientID, id: m.obj("client")?.str("id")) {
+            let client = m.obj("client")
+            let id = client?.str("id").flatMap { $0.isEmpty ? nil : $0 }
+            continuesClient = sentToken && resumed == true
+            if ClientContinuity.ended(sentToken: sentToken, resumed: resumed, previousID: clientID, id: id) {
                 clientGeneration += 1
                 attachWaits.newClient()
                 onNote?(.client(continued: false))
-            } else if sentToken, resumed == true {
+            } else if continuesClient {
                 onNote?(.client(continued: true))
             } else {
                 // A first welcome, or a server that doesn't say: what was attached is not known.
                 attachWaits.newClient()
             }
-            if let c = m.obj("client") {
-                clientID = c.str("id")
-                reconnectToken = c.str("reconnect_token")
-            }
+            clientID = id
+            reconnectToken = client?.str("reconnect_token")
             if let lim = m.obj("limits"), let mx = lim.int("max_message_bytes") { maxMessageBytes = mx }
             // Every welcome, a resumed one included: the server may have been updated or
             // downgraded since the last. Set before `state`, whose observers read them.
@@ -1387,11 +1403,11 @@ public final class RexControl {
         streams[block]?.stream
     }
 
-    /// Whether a pane of this connection has yet to be given its first screen
-    /// (`TerminalStream.owesFirstScreen`). Nil while no pane's stream runs.
+    /// Whether a pane on screen has yet to be given its first screen (`TerminalStream.owesFirstScreen`).
+    /// Nil while no stream of one runs.
     public var firstScreenOwed: Bool? {
-        let running = streams.values.compactMap(\.stream)
-        return running.isEmpty ? nil : running.contains(where: \.owesFirstScreen)
+        let shown = streams.values.compactMap(\.stream).filter(\.isOnScreen)
+        return shown.isEmpty ? nil : shown.contains(where: \.owesFirstScreen)
     }
 
     // MARK: Calls
