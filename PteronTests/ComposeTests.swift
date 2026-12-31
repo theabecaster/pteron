@@ -657,9 +657,18 @@ struct ComposeTests {
             stamp.connected = true
             return stamp
         }
+        var fates: [TerminalStream.Delivery] = []
+        let write = host.composeWrite
+        host.composeWrite = { bytes, then, still, ended in
+            write(bytes, then, still) {
+                fates.append($0)
+                ended($0)
+            }
+        }
         host.openCompose()
         type(host, "keep me")
         host.sendCompose()
+        #expect(fates == [.unsent], "one write, which never left")
         #expect(host.composeSlot.text == "keep me" && host.keyBar.compose.field.text == "keep me")
         #expect(host.composeSlot.open)
     }

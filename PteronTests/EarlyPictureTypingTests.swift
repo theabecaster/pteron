@@ -37,12 +37,23 @@ final class EarlyPictureTypingTests: XCTestCase {
         window = nil
     }
 
+    /// The keyboard on the desk, as it says itself what is down, and the time its repeats go by.
+    @MainActor
+    private final class Keyboard {
+        var down: Int?
+        let clock = ManualKeyRepeatClock()
+        func repeater() -> KeyRepeater {
+            KeyRepeater(clock: clock, keyIsDown: { [weak self] in self?.down == $0 })
+        }
+    }
+
     @MainActor
     private struct Pane {
         let host: TerminalHost
         let stream: TerminalStream
         let link: ScriptedEchoLink
         let snapshot: (ready: [UInt8], rest: [UInt8])
+        let keyboard: Keyboard
         var written: [String] { link.written }
     }
 
@@ -56,6 +67,10 @@ final class EarlyPictureTypingTests: XCTestCase {
         host.hardwareKeyboard = { false }
         host.early.linkIsSlow = { true }
         host.early.make = { $2(SnapshotPicture.Picture(image: UIImage(), size: CGSize(width: 360, height: 300), cursorRow: 3, rowHeight: 15)) }
+        let keyboard = Keyboard()
+        host.term.inputState.keyDown = { keyboard.down }
+        host.term.inputState.heldOver = keyboard.repeater()
+        host.term.inputState.keyRepeat = keyboard.repeater()
         host.isActive = true
         host.frame = CGRect(x: 0, y: 0, width: 360, height: 300)
         window.rootViewController?.view.addSubview(host)
@@ -70,7 +85,7 @@ final class EarlyPictureTypingTests: XCTestCase {
         let source = GhosttyCore(cols: 80, rows: 24)
         source.feed(Array(((0..<200).map { "line \($0)\r\n" }.joined() + "$ ").utf8))
         source.sync()
-        return Pane(host: host, stream: stream, link: link, snapshot: try cutAtReady(try XCTUnwrap(source.encodeSnapshot())))
+        return Pane(host: host, stream: stream, link: link, snapshot: try cutAtReady(try XCTUnwrap(source.encodeSnapshot())), keyboard: keyboard)
     }
 
     /// The stream starts over, and the picture of its new screen is there.
@@ -89,6 +104,75 @@ final class EarlyPictureTypingTests: XCTestCase {
         p.stream.fence.arrived()
         await wait("the live screen") { !p.stream.isFenced }
         XCTAssertFalse(p.host.showsPicture)
+    }
+
+    /// Everything that is typed, with no picture ever, and once one has come and gone, over a terminal that had
+    /// the keyboard then and over one that got it after: the same bytes, each time as the first thing typed.
+    func testTypingIsAsItWasOnceThePictureHasGone() async throws {
+        let a = UIKeyboardHIDUsage.keyboardA.rawValue, back = UIKeyboardHIDUsage.keyboardDeleteOrBackspace.rawValue
+        let types: [(name: String, bytes: String, type: @MainActor (Pane) -> Void)] = [
+            ("dictation", "fix the tests", { $0.host.term.insertDictationResult([Phrase("fix "), Phrase("the tests")]) }),
+            ("dictation as text", "fix the tests", { $0.host.term.insertText("fix the tests") }),
+            ("dictation in place of nothing", "fix it", {
+                $0.host.term.replace(GhosttyTextRange(NSRange(location: 0, length: 0)), withText: "fix it")
+            }),
+            ("letters and Return", "ls\r", { for c in ["l", "s", "\n"] { $0.host.term.insertText(c) } }),
+            ("marked text", "に", {
+                $0.host.term.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+                $0.host.term.unmarkText()
+            }),
+            ("a held letter", "aaab", {
+                _ = $0.host.term.hardwareKeyDown(usage: a, flags: [], characters: "a", charactersIgnoringModifiers: "a")
+                $0.keyboard.down = a
+                for _ in 0..<3 { $0.host.term.insertText("a") }
+                $0.host.term.hardwareKeyUp(usage: a)
+                $0.keyboard.down = nil
+                $0.host.term.insertText("b")
+            }),
+            ("a held Backspace", "\u{7f}\u{7f}", {
+                _ = $0.host.term.hardwareKeyDown(usage: back, flags: [], characters: "\u{8}", charactersIgnoringModifiers: "\u{8}")
+                for _ in 0..<2 { $0.host.term.deleteBackward() }
+                $0.host.term.hardwareKeyUp(usage: back)
+            }),
+            ("a held arrow", "\u{1b}[A\u{1b}[A\u{1b}[A", {
+                let up = UIKeyboardHIDUsage.keyboardUpArrow.rawValue
+                $0.keyboard.down = up
+                _ = $0.host.term.hardwareKeyDown(usage: up, flags: [], characters: "", charactersIgnoringModifiers: UIKeyCommand.inputUpArrow)
+                $0.keyboard.clock.advance(0.55)
+                $0.host.term.hardwareKeyUp(usage: up)
+            }),
+            ("a held key of the bar", "\u{7f}\u{7f}", {
+                let cap = $0.host.keyBar.allCaps.first { $0.key == "backspace" }
+                _ = cap?.beginTracking(Finger(), with: nil)
+                for _ in 0..<2 { cap?.onRepeat?() }
+                cap?.cancelTracking(with: nil)
+            }),
+            ("a key of the bar", "\u{1b}", {
+                let cap = $0.host.keyBar.allCaps.first { $0.key == "esc" }
+                _ = cap?.beginTracking(Finger(), with: nil)
+                cap?.endTracking(Finger(), with: nil)
+            }),
+        ]
+        for (name, bytes, type) in types {
+            for (picture, focused) in [(false, true), (true, true), (true, false)] {
+                let p = try await pane(), when = "\(name), \(picture ? focused ? "after a picture" : "the keyboard came after it" : "no picture")"
+                p.host.term.inputState.layoutLanguage = "en-US"
+                if !focused { _ = p.host.term.resignFirstResponder() }
+                if picture {
+                    cover(p)
+                    await uncover(p)
+                }
+                if !focused {
+                    p.host.focusKeyboard()
+                    try await eventually(after: trace.giveBack) { p.host.term.isFirstResponder }
+                }
+                type(p)
+                await wait(when) { !p.written.isEmpty && !p.stream.hasPendingInput }
+                XCTAssertEqual(p.written.joined(), bytes, when)
+                p.host.stop()
+                p.host.removeFromSuperview()
+            }
+        }
     }
 
     /// `begins` runs over the old screen or under the picture, and `goesOn` at the live screen: nothing of it
@@ -149,56 +233,84 @@ final class EarlyPictureTypingTests: XCTestCase {
         await wait("the key") { p.written == ["\u{3}"] }
     }
 
-    /// UIKit goes on typing a key until it comes up.
+    /// UIKit goes on typing a key until it comes up, and running a ⌘ shortcut, of whose key it may say nothing.
     func testAKeyHeldOnAKeyboardRepeatsAtNoOtherScreen() async throws {
-        let keys: [(name: String, usage: UIKeyboardHIDUsage, text: String, types: @MainActor (GhosttyTerminalView) -> Void)] = [
-            ("a letter", .keyboardA, "a", { $0.insertText("a") }), ("Return", .keyboardReturnOrEnter, "\r", { $0.insertText("\n") }),
-            ("Delete", .keyboardDeleteOrBackspace, "\u{8}", { $0.deleteBackward() }),
+        defer { Notice.shared.dismiss() }
+        let back = UIKeyboardHIDUsage.keyboardDeleteOrBackspace.rawValue
+        func press(_ usage: UIKeyboardHIDUsage, _ text: String) -> @MainActor (Pane) -> Void {
+            { XCTAssertFalse($0.host.term.hardwareKeyDown(usage: usage.rawValue, flags: [], characters: text, charactersIgnoringModifiers: text)) }
+        }
+        let deleteLine: @MainActor (Pane) -> Void = { p in
+            if p.host.keymap == nil {
+                p.host.keymap = KeymapStore(control: RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test")))
+            }
+            guard let command = p.host.keyCommands?.first(where: { $0.title == "Delete to Line Start" }), let action = command.action else {
+                return XCTFail("no ⌘⌫")
+            }
+            p.host.perform(action, with: command)
+        }
+        let keys: [(name: String, down: @MainActor (Pane) -> Void, types: @MainActor (Pane) -> Void, up: @MainActor (Pane) -> Void)] = [
+            ("a letter", press(.keyboardA, "a"), { $0.host.term.insertText("a") },
+             { $0.host.term.hardwareKeyUp(usage: UIKeyboardHIDUsage.keyboardA.rawValue) }),
+            ("Return", press(.keyboardReturnOrEnter, "\r"), { $0.host.term.insertText("\n") },
+             { $0.host.term.hardwareKeyUp(usage: UIKeyboardHIDUsage.keyboardReturnOrEnter.rawValue) }),
+            ("Delete", press(.keyboardDeleteOrBackspace, "\u{8}"), { $0.host.term.deleteBackward() }, { $0.host.term.hardwareKeyUp(usage: back) }),
+            ("Delete in a composition", {
+                $0.host.term.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+                press(.keyboardDeleteOrBackspace, "\u{8}")($0)
+            }, { $0.host.term.deleteBackward() }, { $0.host.term.hardwareKeyUp(usage: back) }),
+            ("⌘⌫", { $0.keyboard.down = back }, deleteLine, {
+                $0.keyboard.down = nil
+                $0.keyboard.clock.advance(0.5)
+            }),
         ]
         for key in keys {
             try await acrossThePicture(key.name, begins: {
-                XCTAssertFalse($0.host.term.hardwareKeyDown(usage: key.usage.rawValue, flags: [], characters: key.text,
-                                                            charactersIgnoringModifiers: key.text))
-                key.types($0.host.term)
+                key.down($0)
+                key.types($0)
             }, goesOn: {
-                for _ in 0..<3 { key.types($0.host.term) }
+                for _ in 0..<3 { key.types($0) }
+                key.up($0)
             })
         }
-        // The same letter counts again once its key came up.
-        let p = try await pane(), usage = UIKeyboardHIDUsage.keyboardA.rawValue
-        _ = p.host.term.hardwareKeyDown(usage: usage, flags: [], characters: "a", charactersIgnoringModifiers: "a")
-        cover(p)
-        await uncover(p)
-        p.host.term.insertText("a")
-        p.host.term.hardwareKeyUp(usage: usage)
-        XCTAssertFalse(p.stream.hasPendingInput)
-        p.host.term.insertText("a")
-        await wait("the letter") { !p.written.isEmpty && !p.stream.hasPendingInput }
-        XCTAssertEqual(p.written, ["a"])
     }
 
-    /// What was said to the screen before can come late, and dictation that begins at the live one counts.
-    func testDictationNeverEndsAtAnotherScreen() async throws {
-        func dictates(_ p: Pane) {
-            p.host.term.inputState.layoutLanguage = "dictation"
-            NotificationCenter.default.post(name: UITextInputMode.currentInputModeDidChangeNotification, object: nil)
+    /// The key that was held is over, and the next one is typed, whichever way that is known.
+    func testWhatEndsAHeldKey() async throws {
+        let a = UIKeyboardHIDUsage.keyboardA.rawValue
+        func press(_ p: Pane, _ usage: UIKeyboardHIDUsage, _ text: String, _ flags: UIKeyModifierFlags = []) {
+            _ = p.host.term.hardwareKeyDown(usage: usage.rawValue, flags: flags, characters: text, charactersIgnoringModifiers: text)
         }
-        try await acrossThePicture("dictation", begins: {
-            dictates($0)
-            $0.host.term.insertDictationResult([Phrase("said")])
-        }, goesOn: {
-            $0.host.term.insertDictationResult([Phrase("late")])
-            $0.host.term.insertText("later")
-            $0.host.term.replace(GhosttyTextRange(NSRange(location: 0, length: 0)), withText: "latest")
-            $0.host.term.inputState.layoutLanguage = "en-US"
-        })
-        let p = try await pane()
-        cover(p)
-        await uncover(p)
-        dictates(p)
-        p.host.term.insertDictationResult([Phrase("new")])
-        await wait("the words") { !p.written.isEmpty && !p.stream.hasPendingInput }
-        XCTAssertEqual(p.written.joined(), "new")
+        let ends: [(name: String, over: Bool, end: @MainActor (Pane) -> Void)] = [
+            ("it comes up", true, { $0.host.term.hardwareKeyUp(usage: a) }),
+            ("the keyboard says it is up", true, {
+                $0.keyboard.down = nil
+                $0.keyboard.clock.advance(0.5)
+            }),
+            ("another key goes down", true, { press($0, .keyboardB, "b") }),
+            ("the keyboard goes", true, {
+                _ = $0.host.term.resignFirstResponder()
+                _ = $0.host.term.becomeFirstResponder()
+            }),
+            ("Shift goes down", false, { press($0, .keyboardLeftShift, "", .shift) }),
+            ("a ⌘ key nobody has", false, { press($0, .keyboardZ, "z", .command) }),
+        ]
+        for (name, over, end) in ends {
+            let p = try await pane()
+            press(p, .keyboardA, "a")
+            p.keyboard.down = a
+            cover(p)
+            await uncover(p)
+            p.host.term.insertText("a")
+            XCTAssertFalse(p.stream.hasPendingInput, name)
+            end(p)
+            p.host.term.insertText("b")
+            if over { await wait(name) { !p.written.isEmpty && !p.stream.hasPendingInput } }
+            XCTAssertFalse(p.stream.hasPendingInput, name)
+            XCTAssertEqual(p.written, over ? ["b"] : [], name)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
     }
 
     /// The palette closes, and runs what was picked in it a turn later: by then the live screen can be there.
@@ -295,27 +407,23 @@ final class EarlyPictureTypingTests: XCTestCase {
         XCTAssertEqual(p.host.keyBar.ctrl, .once)
     }
 
-    /// Compose closes under the finger, at the live screen as after a picture.
-    func testAKeyThatBeganInTheMessageNeverEndsInTheProgram() async throws {
-        for under in [false, true] {
-            let p = try await pane(), bar = p.host.keyBar
-            if under { cover(p) }
-            p.host.openCompose()
-            try await eventually(after: trace.giveBack) { p.host.composeHoldsKeyboard }
-            try XCTSkipUnless(p.host.composeHoldsKeyboard, "the test host gave compose no keyboard")
-            let character = try XCTUnwrap(bar.caps.first { $0.key == "shortcut" && $0.editsCompose?() == true }), finger = Finger()
-            _ = character.beginTracking(finger, with: nil)
-            if under { await uncover(p) }
-            p.host.closeCompose()
-            await wait("the terminal's keyboard") { p.host.term.isFirstResponder }
-            character.endTracking(finger, with: nil)
-            p.host.term.insertText("c")
-            await wait("the next key") { !p.written.isEmpty && !p.stream.hasPendingInput }
-            XCTAssertEqual(p.written, ["c"])
-            XCTAssertEqual(p.host.composeSlot.text, "")
-            p.host.stop()
-            p.host.removeFromSuperview()
-        }
+    /// The picture goes and Compose closes under the finger.
+    func testAKeyThatBeganInTheMessageUnderAPictureNeverEndsInTheProgram() async throws {
+        let p = try await pane(), bar = p.host.keyBar
+        cover(p)
+        p.host.openCompose()
+        try await eventually(after: trace.giveBack) { p.host.composeHoldsKeyboard }
+        try XCTSkipUnless(p.host.composeHoldsKeyboard, "the test host gave compose no keyboard")
+        let character = try XCTUnwrap(bar.caps.first { $0.key == "shortcut" && $0.place().inMessage }), finger = Finger()
+        _ = character.beginTracking(finger, with: nil)
+        await uncover(p)
+        p.host.closeCompose()
+        await wait("the terminal's keyboard") { p.host.term.isFirstResponder }
+        character.endTracking(finger, with: nil)
+        p.host.term.insertText("c")
+        await wait("the next key") { !p.written.isEmpty && !p.stream.hasPendingInput }
+        XCTAssertEqual(p.written, ["c"])
+        XCTAssertEqual(p.host.composeSlot.text, "")
     }
 
     /// Compose is written while the picture shows. Its keys go on over the change, a key that is the program's
@@ -333,7 +441,7 @@ final class EarlyPictureTypingTests: XCTestCase {
         XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
         XCTAssertNotNil(field.markedTextRange, "refused before the message is touched")
         Notice.shared.dismiss()
-        let character = try XCTUnwrap(bar.caps.first { $0.key == "shortcut" && $0.editsCompose?() == true }), enter = try XCTUnwrap(bar.pinnedCaps.last), finger = Finger()
+        let character = try XCTUnwrap(bar.caps.first { $0.key == "shortcut" && $0.place().inMessage }), enter = try XCTUnwrap(bar.pinnedCaps.last), finger = Finger()
         _ = character.beginTracking(finger, with: nil)
         _ = enter.beginTracking(finger, with: nil)
         bar.fire("shift")

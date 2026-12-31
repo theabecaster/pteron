@@ -141,7 +141,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 self.stream.whenCurrent(body)
             }
             files?.isBehind = { [weak self] in self.map { $0.underSaved || $0.early.view != nil } ?? false }
-            files?.refusesUnseen = { [weak self] in self?.refusesUnseen() ?? false }
+            files?.refusesUnseen = { [weak self] in self?.refusesUnseen(since: $0) ?? false }
             files?.screen = { [weak self] in self?.term.inputState.screens ?? 0 }
             files?.isParked = { [weak self] in self?.stream.isParked ?? true }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
@@ -1252,6 +1252,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         case "edit:selectAll": perform(.selectAll, press: nil)
         default:
             guard let chord = KeyChord(spelling: payload), let (_, action) = keymap?.resolve([chord], in: stream.creator) else { return }
+            if term.repeatsHeldKey, action.types(onAlternateScreen: term.core.input.modes.alternateScreen) { return }
             perform(action, press: nil)
         }
     }
@@ -1351,10 +1352,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             term.scrollToPrompt(next: true)
         case .server(let name, let args):
             let run = following(onServerRun?(name, keymap?.title(forAction: name) ?? name))
-            let place = PanePlace(self)
+            let place = PanePlace(self), screen = term.inputState.screens
             stream.perform(action: name, args: args, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
                 // A configuration-file action may ask this client to perform its own actions.
-                if place.holds { self?.performQueued(queued) }
+                if place.holds { self?.performQueued(queued, at: screen) }
             }
         case .forwardKey:
             if let press { stream.forward(key: KeyInput.clientKeyEvent(press)) }
@@ -1374,9 +1375,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
     /// Returns how many it skipped: names it doesn't know, and server actions. The person acted when
-    /// they ran the action, not now: the answer may be late.
+    /// they ran the action, not now: the answer may be late. `screen`: the one they ran it at; what types goes
+    /// to no other.
     @discardableResult
-    func performQueued(_ queued: [JSONObject]) -> Int {
+    func performQueued(_ queued: [JSONObject], at screen: Int? = nil) -> Int {
         runsQueued = true
         defer { runsQueued = false }
         var skipped = 0
@@ -1386,6 +1388,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 continue
             }
             if case .server = a { skipped += 1; continue }
+            if refuses(a, since: screen) { continue }
             ActOrigin.$byPerson.withValue(false) { perform(a, press: nil) }
         }
         return skipped
@@ -1422,9 +1425,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             Notice.shared.show(Messages.actionBeforeMessage, style: .neutral)
             return run.ended(false)
         }
-        let run = following(run), place = PanePlace(self)
+        let run = following(run), place = PanePlace(self), screen = term.inputState.screens
         stream.perform(action: name, args: args, origin: .palette, title: title, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
-            skipped(place.holds ? self?.performQueued(queued) ?? 0 : 0)
+            skipped(place.holds ? self?.performQueued(queued, at: screen) ?? 0 : 0)
         }
     }
 

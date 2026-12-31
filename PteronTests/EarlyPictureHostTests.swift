@@ -300,9 +300,7 @@ final class EarlyPictureHostTests: XCTestCase {
                 if ended { end(p) }
                 show(p.host)
                 clock.pass(0)
-                XCTAssertEqual(p.maker.asked.count, slow == true && !ended ? 1 : 0, "\(name): at once where the link is known")
-                clock.pass(0.25)
-                XCTAssertEqual(p.maker.asked.count, ended ? 0 : 1, name)
+                XCTAssertEqual(p.maker.asked.count, ended ? 0 : 1, "\(name): at once, the time it wasn't seen is no delay")
                 if !ended {
                     p.maker.answer()
                     XCTAssertTrue(p.host.showsPicture, name)
@@ -310,6 +308,122 @@ final class EarlyPictureHostTests: XCTestCase {
                 p.host.stop()
                 p.host.removeFromSuperview()
             }
+        }
+    }
+
+    /// The first look comes no sooner for a pane that is seen before it is due, and none while it isn't.
+    func testAPaneSeenRightAfterReadyWaitsForItsFirstLook() async throws {
+        for ended in [true, false] {
+            let p = try await pane(slow: nil), clock = Clock(p.host)
+            p.host.setLocked(true)
+            begin(p)
+            clock.pass(0.02)
+            p.host.setLocked(false)
+            clock.pass(0.08)
+            XCTAssertEqual([p.maker.asked.count, clock.looks], [0, 1])
+            if ended {
+                end(p)
+                clock.pass(5)
+                XCTAssertEqual(p.maker.asked.count, 0, "a good link")
+            } else {
+                p.host.setLocked(true)
+                XCTAssertEqual(clock.looks, 0)
+                clock.pass(0.1)
+                p.host.setLocked(false)
+                clock.pass(0.29)
+                XCTAssertEqual(p.maker.asked.count, 0)
+                clock.pass(0.02)
+                XCTAssertEqual(p.maker.asked.count, 1, "half a second after READY")
+            }
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    /// Its picture is over, and its next snapshot waits for the pane to be seen as another pane takes its turn.
+    func testAPictureThatIsOverCostsNoLaterLook() async throws {
+        let turn = EarlyPictureTurn(), a = try await covered(), b = try await pane(), clock = Clock(a.host)
+        for p in [a, b] { p.host.early.turn = turn }
+        a.host.dropPicture()
+        // It has the turn from here on.
+        begin(a)
+        a.maker.answer()
+        a.host.dropPicture()
+        a.host.setLocked(true)
+        begin(a)
+        XCTAssertEqual(a.maker.asked.count, 2)
+        begin(b)
+        b.maker.answer()
+        XCTAssertTrue(b.host.showsPicture)
+        a.host.setLocked(false)
+        clock.pass(0)
+        XCTAssertEqual(a.maker.asked.count, 3)
+        XCTAssertFalse(b.host.showsPicture, "one in the app")
+    }
+
+    /// Not yet is not no: a pane with no size so far, and one with a finger on it.
+    func testAPaneThatCannotShowOneYetIsLookedAtAgain() async throws {
+        let p = try await pane(), clock = Clock(p.host), frame = p.host.frame
+        p.host.frame = .zero
+        begin(p)
+        clock.pass(1)
+        XCTAssertEqual(p.maker.asked.count, 0)
+        p.host.frame = frame
+        p.host.layoutIfNeeded()
+        clock.pass(0.25)
+        XCTAssertEqual(p.maker.asked.count, 1)
+
+        let q = try await pane(old: true), time = Clock(q.host), finger = Finger()
+        XCTAssertTrue(q.host.gestureRecognizer(q.host.tapGR, shouldReceive: finger))
+        begin(q)
+        time.pass(1)
+        XCTAssertEqual(q.maker.asked.count, 0)
+        finger.now = .ended
+        time.pass(0.25)
+        XCTAssertEqual(q.maker.asked.count, 1)
+        finger.now = .began
+        q.maker.answer()
+        XCTAssertFalse(q.host.showsPicture, "nor under a finger that came down since")
+        finger.now = .ended
+        time.pass(0.25)
+        XCTAssertEqual(q.maker.asked.count, 2)
+        q.maker.answer()
+        XCTAssertTrue(q.host.showsPicture)
+    }
+
+    /// An action asks the computer, and its answer asks for more: what types belongs to the screen the action
+    /// was run at. A picture came and went before the answer.
+    func testWhatALateAnswerTypesGoesToNoOtherScreen() async throws {
+        let rig = try await ServerEventsTests.Rig(revision: 18, creators: PaneFilesTests.creators(["write"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        await rig.connect()
+        rig.fake.reply("client.action", ["client_actions": [
+            ["action": "pane.send_key", "args": ["key": "enter"] as JSONObject] as JSONObject, ["action": "client.tab.next"] as JSONObject,
+        ]])
+        let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:1a")
+        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        defer { host.stop() }
+        var commands: [RexCommand] = [], skipped: [Int] = []
+        host.onCommand = { commands.append($0) }
+        let write = "com.superlogical.terminal.write"
+        rig.fake.reply(write, [:])
+        let runs: [@MainActor () -> Void] = [
+            { host.performFromPalette(.server("dev-layout", nil)) },
+            { host.runFromPalette("dev-layout", args: nil, title: "Dev Layout", run: ServerRun(left: {}, ended: { _ in }), skipped: { skipped.append($0) }) },
+        ]
+        for run in runs {
+            commands = []
+            Notice.shared.dismiss()
+            run()
+            for _ in 0..<2 { host.term.letGoOfTyping() }
+            await wait("the answer") { commands == [.nextTab] && !stream.hasPendingInput }
+            XCTAssertEqual(rig.fake.count(write), 0)
+            XCTAssertEqual(Notice.shared.message, Messages.paneChanged)
+        }
+        XCTAssertEqual(skipped, [0], "no step that the app doesn't have")
+        for (i, run) in runs.enumerated() {
+            run()
+            await wait("the key") { rig.fake.count(write) == i + 1 }
         }
     }
 
@@ -390,11 +504,11 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual(commands, [.nextTab], "what only moves tabs and panes stays")
         XCTAssertEqual([asked, written], [0, 0])
         XCTAssertFalse(host.underSaved)
-        XCTAssertTrue(files.refusesUnseen() && files.isBehind(), "a file sent now would be typed by the computer")
+        XCTAssertTrue(files.refusesUnseen(nil) && files.isBehind(), "a file sent now would be typed by the computer")
         host.dropPicture()
         XCTAssertTrue(p.stream.isFenced)
         XCTAssertFalse(files.isBehind(), "the fence alone ends no upload")
-        XCTAssertFalse(files.refusesUnseen() || host.refusesUnseen())
+        XCTAssertFalse(files.refusesUnseen(nil) || host.refusesUnseen())
         await finish(p)
         host.paste("one\ntwo")
         XCTAssertEqual(asked, 1)
@@ -663,23 +777,6 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertNil(p.host.changed(since: p.host.stampNow()))
     }
 
-    func testAFingerDownOnThePaneMakesNone() async throws {
-        let p = try await pane(old: true)
-        let finger = UITouch()
-        XCTAssertTrue(p.host.gestureRecognizer(p.host.tapGR, shouldReceive: finger))
-        begin(p)
-        XCTAssertEqual(p.maker.asked.count, 0)
-        // Nor one that was on its way as the finger came down.
-        let q = try await pane(old: true)
-        begin(q)
-        let asked = await eventually { q.maker.asked.count == 1 }
-        XCTAssertTrue(asked)
-        XCTAssertTrue(q.host.gestureRecognizer(q.host.tapGR, shouldReceive: finger))
-        q.maker.answer()
-        XCTAssertNil(q.host.early.view)
-        withExtendedLifetime(finger) {}
-    }
-
     func testAKeyHeldAcrossItCountsNoMore() async throws {
         let p = try await covered(old: true)
         let term = p.host.term
@@ -692,7 +789,7 @@ final class EarlyPictureHostTests: XCTestCase {
         let cap = KeyCap(key: "enter", kind: .normal)
         var fired = 0, screen = 1
         cap.onFire = { fired += 1 }
-        cap.screen = { screen }
+        cap.place = { (screen, false) }
         cap.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         let finger = UITouch()
         _ = cap.beginTracking(finger, with: nil)
@@ -766,6 +863,8 @@ final class EarlyPictureHostTests: XCTestCase {
     private final class Finger: UITouch {
         var at = CGPoint(x: 100, y: 100)
         override func location(in view: UIView?) -> CGPoint { at }
+        var now = UITouch.Phase.began
+        override var phase: UITouch.Phase { now }
     }
 
     /// A finger down and up on the picture, moved by `drag` between.
@@ -851,11 +950,10 @@ final class EarlyPictureHostTests: XCTestCase {
 
         // The control connection goes and comes, and the pane's own data goes on.
         host.inputStamp = { [stream = p.stream] in stream.inputStamp }
-        host.composeWaits()
-        waits(true, "no connection")
-        host.sendCompose()
+        send.sendActions(for: .touchUpInside)
         stays("sent without a connection")
         XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+        waits(true, "no connection")
         Notice.shared.dismiss()
         host.inputStamp = connected
         host.controlCameBack()

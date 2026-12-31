@@ -98,9 +98,9 @@ final class PaneFiles {
     /// sent to it. The catch-up fence alone doesn't count: a large upload makes a slow link's pong
     /// late, which raises it, and the upload would end for that. A new send waits for it (`whenCurrent`).
     var isBehind: () -> Bool = { false } { didSet { sender.isBehind = isBehind } }
-    /// True, and the person is told, while they see something else than the pane's live screen: nothing
-    /// is picked, pasted or dropped for it now (`TerminalHost.refusesUnseen`).
-    var refusesUnseen: () -> Bool = { false }
+    /// True, and the person is told, while they see something else than the pane's live screen, or another one
+    /// than `since`: nothing is picked, pasted, dropped or sent for it now (`TerminalHost.refusesUnseen`).
+    var refusesUnseen: (_ since: Int?) -> Bool = { _ in false }
     /// Which screen the person has in front of them (`GhosttyInputState.screens`).
     var screen: () -> Int = { 0 }
     /// The pane is parked: it has no fence to wait for, and nobody sees what a send would type.
@@ -122,7 +122,8 @@ final class PaneFiles {
     private let sender: FileSender
     private let opener: FileOpener
     private let lister: DirLister
-    private let picker = AttachPicker()
+    /// Internal for tests.
+    let picker = AttachPicker()
     private var drop: PaneDrop?
     private var probing: Set<FileMethod> = []
     /// The creator list usually answers without a call: probes wait this long for it.
@@ -153,7 +154,8 @@ final class PaneFiles {
         sender.sendTreeAgain = { [weak self] items in
             if let self { self.sendTree(items) } else { Outgoing.release(items) }
         }
-        picker.onPicked = { [weak self] files in self?.send(files) }
+        picker.screen = { [weak self] in self?.screen() ?? 0 }
+        picker.onPicked = { [weak self] files, screen in self?.send(files, at: screen) }
         picker.onPickedInPlace = { [weak self] urls in
             guard let self else { return Outgoing.release(urls) }
             self.send(urls, staged: [])
@@ -327,7 +329,7 @@ final class PaneFiles {
         rows.append(Row(title: FilesCommand.insertPhoto.title, symbol: "photo") { [weak self] in self?.pickPhotos() })
         if AttachPicker.cameraAvailable {
             rows.append(Row(title: "Camera", symbol: "camera") { [weak self] in
-                guard let self, let view = self.view, !self.refusesUnseen() else { return }
+                guard let self, let view = self.view, !self.refusesUnseen(nil) else { return }
                 self.picker.takePhoto(over: view)
             })
         }
@@ -345,13 +347,13 @@ final class PaneFiles {
 
     /// The Photos picker. Its pick is sent to the pane, prepared (`ImagePrep`).
     func pickPhotos() {
-        guard support.upload == true, let view, !refusesUnseen() else { return }
+        guard support.upload == true, let view, !refusesUnseen(nil) else { return }
         picker.pickPhotos(over: view)
     }
 
     /// The Files picker. Its pick is sent to the pane as it is.
     func pickFiles() {
-        guard support.upload == true, let view, !refusesUnseen() else { return }
+        guard support.upload == true, let view, !refusesUnseen(nil) else { return }
         picker.pickFiles(over: view, folders: takesFolders)
     }
 
@@ -392,8 +394,8 @@ final class PaneFiles {
 
     /// Sends the items of a paste or a drop as one batch, prepared as picked photos are.
     func send(providers: [NSItemProvider], unnamed: String, empty: String) {
-        guard !refusesUnseen() else { return }
-        let prepare = picker.prepare
+        guard !refusesUnseen(nil) else { return }
+        let prepare = picker.prepare, screen = self.screen()
         let folders = takesFolders
         Task { @MainActor in
             var files: [ImagePrep.Result] = []
@@ -405,7 +407,7 @@ final class PaneFiles {
                     files.append(await Task.detached { prepare(f) }.value)
                 }
             }
-            if files.isEmpty, trees.isEmpty { Notice.shared.show(empty) } else { self.send(files, folders: trees) }
+            if files.isEmpty, trees.isEmpty { Notice.shared.show(empty) } else { self.send(files, folders: trees, at: screen) }
         }
     }
 
@@ -473,14 +475,14 @@ final class PaneFiles {
     // MARK: Send
 
     /// Sends prepared files. An image whose location couldn't be removed goes only if the user
-    /// says so; without a yes it is left out.
-    func send(_ results: [ImagePrep.Result], folders: [Outgoing] = []) {
+    /// says so; without a yes it is left out. `screen`: the one they were picked at, if that was before now.
+    func send(_ results: [ImagePrep.Result], folders: [Outgoing] = [], at screen: Int? = nil) {
         let ready = results.compactMap { if case .ready(let f) = $0 { f } else { nil } }
         let kept = results.compactMap { if case .locationKept(let f) = $0 { f } else { nil } }
-        guard !kept.isEmpty else { return send(ready, folders: folders) }
+        guard !kept.isEmpty else { return send(ready, folders: folders, at: screen) }
         guard let view else {
             FileStaging.discard(kept)
-            return send(ready, folders: folders)
+            return send(ready, folders: folders, at: screen)
         }
         let what = kept.count == 1 ? kept[0].name : "\(kept.count) images"
         TerminalPrompt.ask(over: view, title: "Couldn't remove location. Send anyway?",
@@ -489,29 +491,29 @@ final class PaneFiles {
             if !yes { FileStaging.discard(kept) }
             let files = yes ? results.map(\.file) : ready
             guard let self else { return Outgoing.release(folders) }
-            if !files.isEmpty || !folders.isEmpty { self.send(files, folders: folders) }
+            if !files.isEmpty || !folders.isEmpty { self.send(files, folders: folders, at: screen) }
         }
     }
 
     /// Sends staged files and folders. A single file goes as it always has; a folder, several
     /// items or a file larger than a terminal takes go as one archive where the pane's computer
     /// takes folders (`SendRoute`).
-    func send(_ files: [StagedFile], folders: [Outgoing] = []) {
+    func send(_ files: [StagedFile], folders: [Outgoing] = [], at screen: Int? = nil) {
         let largest = files.map(\.size).max() ?? 0
         let route = SendRoute.pick(count: files.count + folders.count, folders: !folders.isEmpty, largest: largest, trees: takesFolders)
-        guard route == .files else { return send(files.map(Outgoing.init) + folders, staged: []) }
+        guard route == .files else { return send(files.map(Outgoing.init) + folders, staged: [], at: screen) }
         if !folders.isEmpty {
             Outgoing.release(folders)
             Notice.shared.show(Messages.updateRex(machineName, to: "send folders"))
             if files.isEmpty { return }
         }
-        sendAsFiles(files)
+        sendAsFiles(files, at: screen)
     }
 
     /// Sends items picked in Files (read where they are) together with staged ones, by
     /// `SendRoute`: a single file is copied in and sent as files always are.
-    func send(_ items: [Outgoing], staged: [StagedFile]) {
-        let all = items + staged.map(Outgoing.init)
+    func send(_ items: [Outgoing], staged: [StagedFile], at screen: Int? = nil) {
+        let all = items + staged.map(Outgoing.init), screen = screen ?? self.screen()
         guard !all.isEmpty else { return }
         Task { @MainActor in
             let sizes = await Task.detached(priority: .userInitiated) { () -> [Int64] in
@@ -519,7 +521,7 @@ final class PaneFiles {
             }.value
             let route = SendRoute.pick(count: all.count, folders: all.contains(where: \.isFolder), largest: sizes.max() ?? 0,
                                        trees: self.takesFolders)
-            if route == .tree { return self.sendTree(all) }
+            if route == .tree { return self.sendTree(all, at: screen) }
             // Plain files where the computer takes no folders: copies, sent as files.
             if all.contains(where: \.isFolder) {
                 Notice.shared.show(Messages.updateRex(self.machineName, to: "send folders"))
@@ -532,7 +534,7 @@ final class PaneFiles {
             // The copies are made: the picker's originals are let go; owned copies travel on.
             Outgoing.release(all.filter { !$0.owned || $0.isFolder })
             if files.count < plain.count { Notice.shared.show("Couldn't read some of the files.") }
-            if !files.isEmpty { self.sendAsFiles(files) }
+            if !files.isEmpty { self.sendAsFiles(files, at: screen) }
         }
     }
 
@@ -542,11 +544,11 @@ final class PaneFiles {
 
     /// One archive through an fs block (`FileSender.sendTree`), then the items' paths are
     /// inserted into the pane as Insert Path writes them.
-    func sendTree(_ items: [Outgoing]) {
+    func sendTree(_ items: [Outgoing], at screen: Int? = nil) {
         let again: @MainActor ([Outgoing]) -> Void = { [weak self] items in
             if let self { self.sendTree(items) } else { Outgoing.release(items) }
         }
-        onceCurrent(items, again: again) { [weak self] items in
+        onceCurrent(items, at: screen, again: again) { [weak self] items in
             guard let self else { return Outgoing.release(items) }
             guard !self.isBehind() else { return self.sayNotSent(items, again: again) }
             self.sender.sendTree(items, over: self.view) { [weak self] paths, done in
@@ -587,13 +589,13 @@ final class PaneFiles {
     }
 
     /// Today's send: one `upload_begin` batch of the pane's terminal, which types the paths.
-    func sendAsFiles(_ files: [StagedFile]) {
+    func sendAsFiles(_ files: [StagedFile], at screen: Int? = nil) {
         guard support.upload == true else {
             FileStaging.discard(files)
             Notice.shared.show(Messages.updateRex(machineName, to: "send files"))
             return
         }
-        onceCurrent(files.map(Outgoing.init), again: { [weak self] items in
+        onceCurrent(files.map(Outgoing.init), at: screen, again: { [weak self] items in
             if let self { self.send(files) } else { Outgoing.release(items) }
         }, send: { [weak self] items in
             if let self { self.sender.send(files, over: self.view) } else { Outgoing.release(items) }
@@ -601,10 +603,12 @@ final class PaneFiles {
     }
 
     /// Sends `items` once the pane is current: the user picked files, not a place on the screen. Until
-    /// then they are `waiting`'s, one send at a time; if they don't go, `again` is their Try Again.
-    private func onceCurrent(_ items: [Outgoing], again: @escaping @MainActor ([Outgoing]) -> Void,
+    /// then they are `waiting`'s, one send at a time; if they don't go, `again` is their Try Again. They go
+    /// only to the `screen` they were picked at.
+    private func onceCurrent(_ items: [Outgoing], at screen: Int?, again: @escaping @MainActor ([Outgoing]) -> Void,
                              send: @escaping @MainActor ([Outgoing]) -> Void) {
-        guard !isParked(), !refusesUnseen() else { return sayNotSent(items, again: again) }
+        let screen = screen ?? self.screen()
+        guard !isParked(), !refusesUnseen(screen) else { return sayNotSent(items, again: again) }
         guard let whenCurrent else { return send(items) }
         guard waiting == nil else {
             Outgoing.release(items)
@@ -617,6 +621,7 @@ final class PaneFiles {
         whenCurrent { [weak self] in
             guard let self, let hold = self.waiting?.hold, self.waiting?.id == id else { return }
             self.waiting = nil
+            if self.refusesUnseen(screen) { return self.sayNotSent(hold.take(), again: again) }
             send(hold.take())
         }
         guard waiting?.id == id else { return }
@@ -830,7 +835,7 @@ final class PaneFiles {
     @discardableResult
     func browse(_ mode: BrowserModel.Mode, at start: String = "") -> Bool {
         guard support.listDir == true, browser == nil, let view, var top = view.window?.rootViewController else { return false }
-        if mode == .insert, refusesUnseen() { return false }
+        if mode == .insert, refusesUnseen(nil) { return false }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let prefs = server.prefs, opened = screen()
         let handBack = lendKeyboard?(), place = PanePlace(of: view)
@@ -870,16 +875,15 @@ final class PaneFiles {
             self.opener.exportFolder(path, machine: self.machineName, to: .files, over: self.view)
         }
         model.onClose = { [weak sheet] in sheet?.dismiss(animated: true) }
-        model.onInsert = { [weak self, weak sheet] path in
-            guard let self, !self.refusesUnseen() else { return }
-            // Another screen came under the browser: the person sees it before anything is typed there.
-            if self.screen() == opened { insert = path } else { Notice.shared.show(Messages.paneChanged, style: .neutral) }
+        model.onInsert = { [weak sheet] path in
+            insert = path
             sheet?.dismiss(animated: true)
         }
         sheet.onGone = { [weak self, weak model] in
             guard let self else { return }
             handBack?()
-            if let path = insert, place.takes() { self.insert(path: path, cwd: model?.cwd, home: model?.current.home ?? "") }
+            // Not at another screen, which came under the browser: the person sees that one first.
+            if let path = insert, place.takes(), !self.refusesUnseen(opened) { self.insert(path: path, cwd: model?.cwd, home: model?.current.home ?? "") }
         }
         browser = sheet
         browserModel = model
@@ -892,7 +896,7 @@ final class PaneFiles {
     /// for text is asked about first.
     func insert(path: String, cwd: String?, home: String) {
         let decision = insertDecision
-        guard decision.offered, support.listDir == true, !refusesUnseen() else { return }
+        guard decision.offered, support.listDir == true else { return }
         switch PathInsert.text(for: path, cwd: cwd, home: home, quoting: decision.quoting) {
         case .failure(let refusal):
             Notice.shared.show(refusal.message)

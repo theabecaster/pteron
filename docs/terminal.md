@@ -57,11 +57,12 @@ Restoring the snapshot).
 - **One in the app** (`EarlyPictureTurn`; an image can take 48 MB): the active pane's, in the window in
   use, while it is seen (`TerminalHost.pictureFollowsUse`). It goes as the pane stops being that one.
   There is one try per snapshot, and a pane that isn't in use, or is off screen, under the agent board or
-  the app's lock as READY comes, keeps its own: it is made as the person comes to the pane, if the history
-  still arrives. No timer runs until then.
+  the app's lock, keeps its own: once the person comes to the pane, if the history still arrives, it is
+  made at once on a slow link, and where nobody knows the link the pane looks as its next look is due, or
+  at once if that was meanwhile. No timer runs while it isn't seen.
 - **None is made** for a READY part over 1 MB, with VoiceOver on (it can't read a picture), or while the
-  user reads an old screen: scrolled up, selecting, finding, a finger down on it. The same is asked again
-  before it shows.
+  user reads an old screen: scrolled up, selecting, finding. The same is asked again before it shows. A
+  finger down on the pane, or a pane with no size yet, only puts it off, 0.25 s at a time.
 - **Under the tab's saved text** one is made too, and the text goes for it (docs/architecture.md, Last
   tab), unless a finger is on the text: then as it lifts. Nothing can be typed at either.
 - **Place.** An opaque view over the whole pane, below the status chip; the loader is hidden meanwhile. The
@@ -72,20 +73,25 @@ Restoring the snapshot).
   picture). A paste, a file or photo, a key's action, an action from the palette, Clear Terminal and Compose's
   Send are refused with a notice before anything is asked, at one place (`TerminalHost.refusesUnseen`), as
   they are picked: the palette runs its row a turn later, when the live screen may be there. Insert Path's
-  browser doesn't open. The file browser does, to read, and a path picked in it is not inserted if
-  another screen came under it meanwhile.
+  browser doesn't open. The file browser does, to read.
   What only moves panes and tabs works. No gesture reaches the pane under it. A touch makes the pane the
   active one. If the pane had a screen as the picture came, a touch also uncovers that screen, and so do
   find, Copy, Select All and the scroll keys, which then do their work there; on a pane that had none
   those do nothing.
 - **Nothing goes on across it.** As it comes and as it goes, whatever was begun at the screen before ends
   (`letGoOfKeys`): a key held down, on a keyboard or the key bar, a composition, dictation, a drag of the
-  space bar or the trackpad key, and a modifier meant for the next key. A locked modifier stays. Each of
-  them belongs to the screen it began at, by its number (`GhosttyInputState.screens`): what UIKit still
-  brings of it later, a repeat of the held key or words that were said, is dropped until something new is
-  typed or said (`isLeftOver`), and a finger that lifts from a key of the bar does nothing
-  (`KeyCap.counts`). One that came down on a key while Compose had the keyboard edits the message, or
-  nothing.
+  space bar or the trackpad key, and a modifier meant for the next key. A locked modifier stays. Typing with
+  no picture there or before it asks none of this.
+  - A keyboard's key that was down then goes nowhere while UIKit repeats it, as text or as a ⌘ shortcut that
+    types (`repeatsHeldKey`): until it comes up, another text key goes down, or the terminal loses the
+    keyboard or its window; 10 s at most where the keyboard doesn't say what is down (`KeyRepeater`).
+  - Dictation ends because the keyboard is told that the text changed. No call ends it for certain: words that
+    still come after that are typed at the live screen, as text without a Return.
+  - The screens have numbers (`GhosttyInputState.screens`). A finger that lifts from a key of the bar at another
+    screen than it came down at does nothing, unless it came down on a key of Compose's message and still edits
+    it (`KeyCap.counts`). Photos, files, a paste, a drop and a path from the browser go only to the screen they
+    were picked at: asked as they are sent, after they were read and the pane was waited for, with Try Again for
+    files. So does what a Rex action's late answer types; what only moves panes and tabs in it runs.
 - **Compose is there.** On the active pane that had no screen a tap brings the keyboard and the key bar
   up, as on a live pane, and the picture stays. A message can be written meanwhile, and stays open over
   the change to the live screen (Compose, Open until closed), with its composition, its dictation and the
@@ -1132,7 +1138,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   isn't connected, ↑ is off as it is while files upload, ⌘Return does nothing, and VoiceOver says
   "Reconnecting…" (`TerminalHost.composeWaits`). ↑ comes on by itself with the live screen; nothing is ever sent because
   it did. In a pane that closed it is off too ("This pane closed."). Send asks the same as it runs, before
-  it touches the message.
+  it touches the message: ↑ can still be on for a moment after the connection to the computer went, and a tap
+  then says that nothing was sent, and the draft stays.
 - **On disk first.** The message is written with the drafts before it goes (docs/architecture.md,
   Drafts), which takes some milliseconds. The pane takes no key meanwhile (`GhosttyTerminalView.saving`),
   as it would overtake the message; what is typed in the field is the next draft, and Compose stays

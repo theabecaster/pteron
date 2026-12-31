@@ -623,8 +623,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         cap.onRepeatEnd = { [weak self] in self?.usedModifiers() }
         cap.onDrag = { [weak self] dx, dy in self?.trackpad(dx: dx, dy: dy) }
         cap.onEngage = { [weak self] in self?.trackpadEngaged() }
-        cap.editsCompose = { [weak self] in self?.editsCompose(key) ?? false }
-        cap.screen = { [weak self] in self?.terminal?.inputState.screens ?? 0 }
+        cap.place = { [weak self] in (self?.terminal?.inputState.screens ?? 0, self?.editsCompose(key) ?? false) }
         return cap
     }
 
@@ -634,13 +633,11 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         cap.theme = theme
         cap.onTouchDown = { [weak self] in self?.touchDown("shortcut") }
         cap.onFire = { [weak self] in self?.fire(shortcut: s) }
-        cap.editsCompose = { [weak self] in
-            guard let self else { return false }
-            if let key = s.barKey { return self.editsCompose(key) }
-            if case .text = s.send { return self.composeEditing }
-            return false
+        let isText = if case .text = s.send { true } else { false }
+        cap.place = { [weak self] in
+            guard let self else { return (0, false) }
+            return (self.terminal?.inputState.screens ?? 0, s.barKey.map(self.editsCompose) ?? (isText && self.composeEditing))
         }
-        cap.screen = { [weak self] in self?.terminal?.inputState.screens ?? 0 }
         return cap
     }
 
@@ -1204,10 +1201,8 @@ final class KeyCap: UIControl {
     /// Runs once when the key is held for `holdDelay` with the finger on it; the release then
     /// sends nothing. Nil: holding is a slow tap. Only for a key that doesn't repeat.
     var onHold: (() -> Void)?
-    /// Whether the key edits Compose's message now.
-    var editsCompose: (() -> Bool)?
-    /// Which screen the bar types at (`GhosttyInputState.screens`).
-    var screen: (() -> Int)?
+    /// Which screen the bar types at (`GhosttyInputState.screens`), and whether the key edits Compose's message now.
+    var place: () -> (screen: Int, inMessage: Bool) = { (0, false) }
     var theme: TermTheme = ThemeStore.fallback { didSet { configure() } }
     var modState: KeyBar.ModState = .off { didSet { if modState != oldValue { restyle() } } }
     /// The key's height; the bar sets it (thinner under a short window).
@@ -1238,11 +1233,11 @@ final class KeyCap: UIControl {
     private var repeatTimer: Timer?
     private var repeated = false
     private var held = false
-    /// Where the touch began: in Compose's message, or at which screen.
-    private var began = (inMessage: false, screen: 0)
-    /// The finger's key still goes where it was meant to: one that came down in the message edits the message,
-    /// any other types at the screen it came down over. Else the touch does nothing more.
-    private var counts: Bool { began.inMessage ? editsCompose?() == true : began.screen == screen?() ?? 0 }
+    /// The `place` where the touch began.
+    private var began = (screen: 0, inMessage: false)
+    /// The finger's key still goes where it was meant to: to the screen it came down over, or, once another
+    /// came, into the message it came down in. Else the touch does nothing more.
+    private var counts: Bool { began.screen == place().screen || began.inMessage && place().inMessage }
     private var anchor: CGPoint = .zero
     private var dragged = false
     /// The trackpad key's touch: whether it has taken the drag yet. Set by tracking; internal for tests.
@@ -1397,7 +1392,7 @@ final class KeyCap: UIControl {
         repeated = false
         held = false
         dragged = false
-        began = (editsCompose?() ?? false, screen?() ?? 0)
+        began = place()
         anchor = touch.location(in: self)
         // Among scrolling keys a sideways swipe scrolls; in its own capsule any drag is the trackpad's.
         if kind == .trackpad {

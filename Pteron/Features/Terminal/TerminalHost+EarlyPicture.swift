@@ -10,9 +10,6 @@ import UIKit
 /// done at it reaches a program (`TerminalStream.screenCovered`, `TerminalHost.refusesUnseen`). In the
 /// turn the stream's fence comes down the pane is live again, and the image goes with the first frame
 /// drawn after that.
-///
-/// On a link known to be good there is not even a timer. Where nobody knows the link, one runs from READY
-/// to the snapshot's end, for the pane in use.
 @MainActor
 final class EarlyPicture {
     /// The longest READY part that is copied and decoded for a picture (133 KB is the most seen).
@@ -20,8 +17,8 @@ final class EarlyPicture {
     /// How long the image waits for the frame that takes its place.
     static let longestSwap: TimeInterval = 1
 
-    /// Whether the link to the pane's computer is slow: at once if it is, never if it is not. Nil while
-    /// nobody knows: what comes after READY decides (`HistoryPace`).
+    /// Whether the link to the pane's computer is slow: at once if it is, never, and no timer, if it is not.
+    /// Nil while nobody knows: what comes after READY decides (`HistoryPace`).
     var linkIsSlow: () -> Bool? = { nil }
     /// The app's one picture (`TerminalHostPool`).
     var turn = EarlyPictureTurn()
@@ -32,7 +29,7 @@ final class EarlyPicture {
     /// (`TerminalStream.snapshotSerial`).
     var ready: (count: Int, serial: Int)?
     fileprivate var pace: HistoryPace?
-    var work: DispatchWorkItem?
+    var work: DispatchWorkItem? { didSet { oldValue?.cancel() } }
     var job: SnapshotPicture.Job?
     /// The picture on show.
     fileprivate(set) var view: EarlyPictureView?
@@ -43,7 +40,9 @@ final class EarlyPicture {
     let touches = NSHashTable<UITouch>.weakObjects()
     var touchIsDown: Bool { touches.allObjects.contains { $0.phase != .ended && $0.phase != .cancelled } }
     /// "Loading history…", waiting to show.
-    var chip: DispatchWorkItem?
+    var chip: DispatchWorkItem? { didSet { oldValue?.cancel() } }
+    /// It is being made, shows, or is on its way out.
+    fileprivate var isOut: Bool { job != nil || view != nil || leaving != nil }
 
     // Tests put their own here.
     var chipDelay: TimeInterval = 2.5
@@ -69,18 +68,18 @@ final class EarlyPicture {
 final class EarlyPictureTurn {
     private weak var holder: TerminalHost?
 
-    /// `host` makes one: another pane's goes, on show or on its way.
+    /// `host` makes one: another pane's goes, on show or on its way. Where that was over, that pane may be
+    /// waiting to look at its next snapshot, and goes on.
     func take(_ host: TerminalHost) {
-        if holder !== host { holder?.dropPicture() }
+        if let holder, holder !== host, holder.early.isOut { holder.dropPicture() }
         holder = host
     }
 }
 
 /// Whether the history behind a snapshot's screen is slow to come, by what came of it since READY.
 ///
-/// Counted as unpacked, and that says little about a link: a colored transcript on 3G brings 384 KB a
-/// second, from 85. So it decides only where the link isn't known, over all the time since READY: a
-/// quiet moment after a fast start is not slow, nor is a fast link that the panes of a split share.
+/// Counted as unpacked (a colored transcript on 3G brings 384 KB a second, from 85), over all the time since
+/// READY: a quiet moment after a fast start is not slow, nor is a fast link that the panes of a split share.
 struct HistoryPace {
     /// The first look after READY: before that a new connection is still speeding up.
     static let first: TimeInterval = 0.5
@@ -101,6 +100,9 @@ struct HistoryPace {
         self.count = count
         next = now + Self.first
     }
+
+    /// The pane is seen from `now` on: a look that was due before isn't late.
+    mutating func seen(at now: TimeInterval) { next = max(next, now) }
 
     /// The look that was due at `next`, with `total` bytes here.
     mutating func isSlow(at now: TimeInterval, total: Int) -> Bool {
@@ -171,9 +173,8 @@ extension TerminalHost {
         lookForPicture(slow: false)
     }
 
-    /// Makes the picture if the link is slow, else looks again later. Never on a link that is known to be
-    /// good, and not while the pane isn't in use (`pictureFollowsUse`). `slow`: the pane's own answer, where
-    /// nobody knows.
+    /// Makes the picture if the link is slow, else looks again later, while the pane is in use
+    /// (`pictureFollowsUse`). `slow`: the pane's own answer, where nobody knows.
     private func lookForPicture(slow own: Bool) {
         early.work = nil
         let slow = early.linkIsSlow()
@@ -198,20 +199,23 @@ extension TerminalHost {
     }
 
     /// The pane may have come into use, or gone out of it. Its picture goes with that. A snapshot that still
-    /// arrives has its look once the pane is in use, in the next turn, when the pane has its place.
+    /// arrives has its look once the pane is in use: as it is due, or in the next turn if it was already or the
+    /// link is known.
     func pictureFollowsUse() {
-        guard early.ready != nil || early.view != nil || early.leaving != nil else { return }
+        guard early.ready != nil || early.isOut else { return }
         if !isInUse {
-            if early.job != nil || early.view != nil || early.leaving != nil { dropPicture() }
-        } else if early.ready != nil, early.work == nil, early.job == nil, early.view == nil, early.linkIsSlow() != false {
-            lookForPicture(after: 0)
+            early.work = nil
+            if early.isOut { dropPicture() }
+        } else if early.work == nil, !early.isOut {
+            let now = early.now(), slow = early.linkIsSlow()
+            early.pace?.seen(at: now)
+            if slow != false, let next = early.pace?.next { lookForPicture(after: slow == true ? 0 : next - now) }
         }
     }
 
     /// The snapshot is here whole: no picture is made any more. One on show stays until the live
     /// screen is there.
     func snapshotArrived() {
-        early.work?.cancel()
         early.work = nil
         early.ready = nil
         early.job?.cancel()
@@ -222,35 +226,44 @@ extension TerminalHost {
     var showsPicture: Bool { early.view != nil }
 
     /// The one gate for what reaches the pane's program, or its terminal on the computer: a paste, a file, a
-    /// key's action, Clear. What the person sees is not the live screen but an early picture or the
-    /// tab's saved text, so nothing goes, and a notice says so. (Typed bytes end in the stream's fence,
-    /// `TerminalStream.screenCovered`.) What only moves panes and tabs doesn't ask.
-    func refusesUnseen() -> Bool {
-        guard underSaved || showsPicture else { return false }
-        Notice.shared.show(Messages.stillReconnecting, style: .neutral)
+    /// key's action, Clear. While the person sees an early picture or the tab's saved text nothing goes, nor to
+    /// another screen than the one it was meant for (`GhosttyInputState.screens`), and a notice says so. (Typed
+    /// bytes end in the stream's fence, `TerminalStream.screenCovered`.) What only moves panes and tabs doesn't ask.
+    func refusesUnseen(since screen: Int? = nil) -> Bool {
+        let unseen = underSaved || showsPicture
+        guard unseen || screen ?? term.inputState.screens != term.inputState.screens else { return false }
+        Notice.shared.show(unseen ? Messages.stillReconnecting : Messages.paneChanged, style: .neutral)
         return true
     }
 
     /// The same for an action, by whether it acts on the program.
-    func refuses(_ action: AppAction) -> Bool {
+    func refuses(_ action: AppAction, since screen: Int? = nil) -> Bool {
         let acts = if case .files(let c) = action { c != .browse } else {
             action.types(onAlternateScreen: term.core.input.modes.alternateScreen)
         }
-        return acts && refusesUnseen()
+        return acts && refusesUnseen(since: screen)
     }
 
-    /// Asked before the picture is made, and again before it shows. The tab's saved text forbids none: it
-    /// goes for the picture (`SavedTabs`).
-    private var mayCover: Bool {
-        guard let ready = early.ready, early.view == nil, ready.count <= EarlyPicture.limit, ready.serial == stream.snapshotSerial,
-              stream.isLive, stream.isFenced, isInUse, bounds.width > 20, bounds.height > 20 else { return false }
+    /// Asked before the picture is made, and again before it shows. A no uses up the snapshot's try. The tab's
+    /// saved text forbids none: it goes for the picture (`SavedTabs`).
+    private func mayCover() -> Bool {
         // VoiceOver can't read a picture, and nobody's reading is covered.
-        return !voiceOver() && !isScrolledBack && !(term.builtScroller?.userMoving ?? false) && !selecting && !term.hasActiveSelection && !findOpen
-            && !early.touchIsDown
+        guard let ready = early.ready, early.view == nil, ready.count <= EarlyPicture.limit, ready.serial == stream.snapshotSerial,
+              stream.isLive, stream.isFenced, isInUse, !voiceOver(), !isScrolledBack, !(term.builtScroller?.userMoving ?? false),
+              !selecting, !term.hasActiveSelection, !findOpen else {
+            early.ready = nil
+            return false
+        }
+        // Not laid out yet, or a finger is down: not yet.
+        guard bounds.width > 20, bounds.height > 20, !early.touchIsDown else {
+            lookForPicture(after: HistoryPace.again)
+            return false
+        }
+        return true
     }
 
     private func makePicture() {
-        guard mayCover, let ready = early.ready else { return early.ready = nil }
+        guard mayCover(), let ready = early.ready else { return }
         early.turn.take(self)
         let metrics = term.atlas.metrics, width = bounds.width
         let request = SnapshotPicture.Request(bytes: snapshot.prefix(ready.count), colors: GhosttyTerminalView.colors(theme), face: face,
@@ -262,7 +275,8 @@ extension TerminalHost {
             // Another job, or none: this one's snapshot, theme or font is gone.
             guard let self, self.early.job === job else { return }
             self.early.job = nil
-            guard let picture, self.mayCover, self.bounds.width == width else { return self.early.ready = nil }
+            guard let picture, self.bounds.width == width else { return self.early.ready = nil }
+            guard self.mayCover() else { return }
             self.show(picture)
         }
     }
@@ -304,7 +318,6 @@ extension TerminalHost {
         guard let view = early.view else { return }
         early.view = nil
         composeWaits()
-        early.chip?.cancel()
         early.chip = nil
         if live, hasScreen {
             leave(view)
@@ -324,19 +337,17 @@ extension TerminalHost {
     private func leave(_ view: EarlyPictureView) {
         view.isUserInteractionEnabled = false
         early.leaving = view
-        let gone: @MainActor () -> Void = { [weak self, weak view] in
-            guard let self, let view, self.early.leaving === view else { return }
-            self.removeLeaving()
-        }
+        let gone = whileLeaving(view) { $0.removeLeaving() }
+        let second = whileLeaving(view) { $0.early.afterFrame($0.term, gone) }
+        let first = whileLeaving(view) { $0.early.afterFrame($0.term, second) }
         // In the next turn: the engine's hold ends in this one, and a frame before that shows the old screen.
-        DispatchQueue.main.async { [weak self, weak view] in
-            guard let self, let view, self.early.leaving === view else { return }
-            self.early.afterFrame(self.term) { [weak self, weak view] in
-                guard let self, let view, self.early.leaving === view else { return }
-                self.early.afterFrame(self.term, gone)
-            }
-        }
+        DispatchQueue.main.async { first() }
         early.later(EarlyPicture.longestSwap, DispatchWorkItem { gone() })
+    }
+
+    /// Runs `body` if `view` is still the image on its way out. It keeps neither.
+    private func whileLeaving(_ view: EarlyPictureView, _ body: @escaping @MainActor (TerminalHost) -> Void) -> @MainActor () -> Void {
+        { [weak self, weak view] in if let self, let view, self.early.leaving === view { body(self) } }
     }
 
     private func removeLeaving() {
@@ -346,8 +357,7 @@ extension TerminalHost {
 
     /// What the person was in the middle of as the picture came or goes was meant for another screen than
     /// the one that follows: a key held down, on a keyboard or the key bar, a modifier for the next key, a
-    /// composition, dictation, a drag of the space bar. Each keeps the number of the screen it began at
-    /// (`GhosttyInputState.screens`), as the touches on the key bar do. Compose's field goes on.
+    /// composition, dictation, a drag of the space bar. Compose's field goes on.
     private func letGoOfKeys() {
         stopKeyRepeats()
         term.letGoOfTyping()

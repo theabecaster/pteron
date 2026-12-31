@@ -8,11 +8,14 @@ import UniformTypeIdentifiers
 @MainActor
 final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate,
     UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-    /// What a picker produced: staged copies, prepared. Files from Files go as they are.
-    var onPicked: (([ImagePrep.Result]) -> Void)?
+    /// What a picker produced: staged copies, prepared, and the `screen` they were picked at. Files from
+    /// Files go as they are.
+    var onPicked: (([ImagePrep.Result], Int) -> Void)?
     /// What the Files picker produced where folders may be picked: the items where they are,
     /// each with its security scope started; the receiver releases them (`Outgoing.release`).
     var onPickedInPlace: (([Outgoing]) -> Void)?
+    /// Which screen the person picks for (`PaneFiles.screen`): reading what was picked takes a while.
+    var screen: () -> Int = { 0 }
     /// The open Files picker lets folders be picked and reads items in place.
     private var inPlace = false
     /// Turns a picked photo into what is sent (`ImagePrep`); the identity until set.
@@ -92,7 +95,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
         picker.dismiss(animated: true)
         guard !results.isEmpty else { return }
         let providers = results.map(\.itemProvider)
-        let prepare = self.prepare
+        let prepare = self.prepare, screen = self.screen()
         Task { @MainActor in
             var files: [ImagePrep.Result] = []
             for p in providers {
@@ -101,7 +104,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
             if files.count < providers.count {
                 Notice.shared.show(files.isEmpty ? "Couldn't read the photos." : "Couldn't read some of the photos.")
             }
-            if !files.isEmpty { self.onPicked?(files) }
+            if !files.isEmpty { self.onPicked?(files, screen) }
         }
     }
 
@@ -138,7 +141,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
             return
         }
         let name = UploadName.stamped("Photo", at: Date(), ext: "jpg")
-        let prepare = self.prepare
+        let prepare = self.prepare, screen = self.screen()
         Task { @MainActor in
             // Encoded off the main thread, at full quality: `prepare` scales it and encodes it
             // once more, so the photo is compressed only once at the quality that is sent.
@@ -148,7 +151,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
                 return prepare(f)
             }.value
             guard let result else { return Notice.shared.show(Messages.photoLost) }
-            self.onPicked?([result])
+            self.onPicked?([result], screen)
         }
     }
 
@@ -169,6 +172,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
             if !items.isEmpty { onPickedInPlace?(items) }
             return
         }
+        let screen = self.screen()
         Task { @MainActor in
             let files = await Task.detached(priority: .userInitiated) { () -> [StagedFile] in
                 urls.compactMap { url in
@@ -180,7 +184,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
                 }
             }.value
             if files.count < urls.count { Notice.shared.show("Couldn't read some of the files.") }
-            if !files.isEmpty { self.onPicked?(files.map { .ready($0) }) }
+            if !files.isEmpty { self.onPicked?(files.map { .ready($0) }, screen) }
         }
     }
 }
