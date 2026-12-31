@@ -18,8 +18,9 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     typealias Message = URLSessionWebSocketTask.Message
     typealias CloseCode = URLSessionWebSocketTask.CloseCode
 
-    /// Messages that wait for a `receive`, in bytes as they came: with this much the socket reads
-    /// no more, the channel's window fills, and the computer waits.
+    /// Messages that wait for a `receive`, in bytes as they came: from this much on the socket reads
+    /// no more, the channel's window fills, and the computer waits. Looked at after each read, so
+    /// what that read brought may be more.
     static let readAhead = 256 * 1024
     /// How long a close waits for the other side's before the channel is dropped.
     private static let closeLimit = TimeAmount.milliseconds(1500)
@@ -92,7 +93,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     /// pong answers those before it.
     private var pongDue: ByteBuffer?
     /// Reading stopped at `readAhead`.
-    private var holdsReads = false
+    private(set) var holdsReads = false
 
     init(link: SSHLink, path: String, subprotocol: String, ownsLink: Bool) {
         self.link = link
@@ -150,7 +151,8 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             // What arrived before the end is still read, as from URLSession.
             if let arrived = self.inbox.popFirst() {
                 self.inboxBytes -= arrived.size
-                guard let message = self.unpacked(arrived) else { return completionHandler(.failure(self.brokenInbox())) }
+                let message: Message
+                do { message = try self.unpacked(arrived) } catch { return completionHandler(.failure(self.broke(error))) }
                 self.countTaken()
                 completionHandler(.success(message))
                 if self.holdsReads, self.inboxBytes < Self.readAhead {
@@ -247,7 +249,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
                 self.answerLeft = nil
                 try channel.pipeline.syncOperations.addHandlers([
                     FrameRules(socket: self),
-                    NIOWebSocketFrameAggregator(minNonFinalFragmentSize: 1, maxAccumulatedFrameCount: 65_536, maxAccumulatedFrameSize: limit),
+                    NIOWebSocketFrameAggregator(minNonFinalFragmentSize: 0, maxAccumulatedFrameCount: 65_536, maxAccumulatedFrameSize: limit),
                     Frames(socket: self),
                 ])
             }
@@ -387,7 +389,8 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             inboxBytes += arrived.size
             return
         }
-        guard let message = unpacked(arrived) else { return }
+        let message: Message
+        do { message = try unpacked(arrived) } catch { return _ = broke(error) }
         let receiver = receivers.removeFirst()
         countTaken()
         receiver(.success(message))
@@ -395,25 +398,28 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         if !receivers.isEmpty { passHeldPongs() }
     }
 
-    /// The message itself. Nil when it is broken, which ends the socket.
-    private func unpacked(_ arrived: Arrived) -> Message? {
-        do {
-            let bytes = arrived.isCompressed ? try Inflate.message(arrived.bytes, limit: maximumMessageSize) : arrived.bytes
-            guard arrived.isText else { return .data(bytes) }
-            guard let text = String(bytes: bytes, encoding: .utf8) else { throw SSHFailure.protocolBroken("text") }
-            return .string(text)
-        } catch {
-            end(error)
-            return nil
-        }
+    /// The message itself. Throws when it is broken.
+    private func unpacked(_ arrived: Arrived) throws -> Message {
+        let bytes = arrived.isCompressed ? try Inflate.message(arrived.bytes, limit: maximumMessageSize) : arrived.bytes
+        guard arrived.isText else { return .data(bytes) }
+        guard let text = String(bytes: bytes, encoding: .utf8) else { throw SSHFailure.protocolBroken("text") }
+        return .string(text)
     }
 
-    /// The message that was taken is broken: those behind it are dropped. Says how the socket ended.
-    private func brokenInbox() -> any Error {
+    /// A message is broken: those behind it are dropped, and the socket ended with this error, which
+    /// is returned. That goes for a socket that has ended meanwhile too. A close that came after the
+    /// message, with a code that says all went well, would make a file that lacks a part look whole.
+    private func broke(_ error: any Error) -> any Error {
+        let why = SSHFailure.from(error)
         inbox.removeAll()
         inboxBytes = 0
-        if case .ended(let e) = phase { return e }
-        return SSHFailure.closed
+        end(why)
+        phase = .ended(why)
+        lock.withLock {
+            shared.closeCode = .invalid
+            shared.closeReason = nil
+        }
+        return why
     }
 
     fileprivate var isOver: Bool { if case .ended = phase { true } else { false } }

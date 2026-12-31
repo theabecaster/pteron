@@ -186,8 +186,10 @@ final class SSHWebSocketTests: XCTestCase {
     /// then, it would let input go to a screen that is about to change.
     func testAPongBetweenTheFragmentsOfAMessageWaitsForIt() async throws {
         let wire = Wire.frame(2, Data("ab".utf8), fin: false) + Wire.pong(1) + Wire.frame(0, Data("c".utf8))
+        // Fragments may be empty, the first one too.
+        let hollow = Wire.frame(2, Data(), fin: false) + Wire.pong(1) + Wire.frame(0, Data(), fin: false) + Wire.frame(0, Data("abc".utf8))
         // Nobody reads yet, or somebody waits for the message already.
-        for waits in [false, true] {
+        for (wire, waits) in [(wire, false), (wire, true), (hollow, false), (hollow, true)] {
             rig.server.answer(with: after(wire))
             let link = rig.link()
             let socket = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.terminal.v1", ownsLink: true)
@@ -243,6 +245,8 @@ final class SSHWebSocketTests: XCTestCase {
             ("the RFC's two blocks", Wire.frame(2, Data([0xF2, 0x48, 0x05, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xCA, 0xC9, 0xC9, 0x07, 0x00]), rsv1: true), Data("Hello".utf8)),
             ("empty", Wire.frame(2, Wire.deflated(Data()), rsv1: true), Data()),
             ("empty, with a last block", Wire.frame(2, Wire.deflated(Data(), final: true), rsv1: true), Data()),
+            ("in fragments of which some are empty", Wire.frame(2, Data(), fin: false, rsv1: true) + Wire.frame(0, packed.prefix(cut), fin: false) + Wire.frame(0, Data(), fin: false)
+                + Wire.frame(0, packed.dropFirst(cut)), text),
             ("empty in fragments", Wire.frame(2, Data([0]), fin: false, rsv1: true) + Wire.frame(0, Data()), Data()),
             ("as large as the limit", Wire.frame(2, Wire.deflated(limit), rsv1: true), limit),
         ]
@@ -255,8 +259,8 @@ final class SSHWebSocketTests: XCTestCase {
         s.abort()
     }
 
-    /// Text, and what the socket itself says: the offer, and messages that are never compressed.
-    func testTheOfferIsMadeAndNothingWeSendIsCompressed() async throws {
+    /// Text, and the offer in the socket's request.
+    func testTheOfferIsMadeAndTextIsInflated() async throws {
         let asked = Told()
         let text = "{\"type\": \"héllo\"}"
         guard case .script(let answer, _) = after(Wire.frame(1, Wire.deflated(Data(text.utf8)), rsv1: true), extra: Self.agreed) else { return }
@@ -279,15 +283,36 @@ final class SSHWebSocketTests: XCTestCase {
         XCTAssertEqual(got, text)
         XCTAssertTrue(asked.all.first?.contains("\r\n\(Self.agreed)") == true, "\(asked.all)")
         s.cancel()
+    }
 
-        // Apple's server takes no offer, and would end the socket for a compressed frame.
-        rig.server.answer(with: dataSocket)
-        let plain = rig.socket()
-        let echo = Data(repeating: 7, count: 100_000)
-        try await plain.send(echo)
-        let back = try await within(5) { try await plain.receive() }
-        XCTAssertEqual(back, echo)
-        plain.abort()
+    /// Once compression is agreed too: the hello holds the reconnect token.
+    func testNothingWeSendIsCompressedAfterTheAgreement() async throws {
+        let hello = "{\"type\": \"hello\", \"reconnect_token\": \"\(String(repeating: "t", count: 400))\"}", echo = Data(repeating: 7, count: 100_000)
+        let heard = Heard()
+        rig.server.answer(with: after(Wire.frame(2, Wire.deflated(Data([1])), rsv1: true), extra: Self.agreed, then: .hears { got in
+            heard.bytes = got
+            return nil
+        }))
+        let socket = SSHWebSocket(link: rig.link(), path: "api/control", subprotocol: "rex.control.v1", ownsLink: true)
+        // One that waits for the agreement, and one that is sent after it.
+        socket.send(.string(hello)) { _ in }
+        socket.resume()
+        let s = SSHDataSocket(socket)
+        let got = try await within(5) { try await s.receive() }
+        XCTAssertEqual(got, Data([1]))
+        try await within(5) { try await s.send(echo) }
+        await until { Wire.sent(heard.bytes).count == 2 }
+        let frames = Wire.sent(heard.bytes)
+        XCTAssertEqual(frames.map(\.first), [0x81, 0x82], "text and binary, whole, with no reserved bit")
+        XCTAssertEqual(frames.map(\.payload), [Data(hello.utf8), echo])
+        s.abort()
+    }
+
+    private final class Heard: @unchecked Sendable {
+        // `@unchecked`: `all` is read and written under `lock`.
+        private let lock = NSLock()
+        private var all = Data()
+        var bytes: Data { get { lock.withLock { all } } set { lock.withLock { all = newValue } } }
     }
 
     func testOnlyTheOfferedCompressionIsTaken() async {
@@ -342,6 +367,89 @@ final class SSHWebSocketTests: XCTestCase {
         XCTAssertEqual(error as? SSHFailure, .protocolBroken("frame"))
     }
 
+    /// A pane's stream whose channel ends in the middle of a message. The RESUME counts the bytes of
+    /// the whole messages, inflated, and neither the WELCOME nor any of the message that was cut, so
+    /// the computer goes on from the right one.
+    @MainActor
+    func testAStreamResumesWhereItsWholeMessagesEnded() async throws {
+        let rex = try FakeRexServer()
+        defer { rex.stop() }
+        let address = try await rex.start()
+        rig.server.answer(with: .port(try XCTUnwrap(URL(string: address)?.port)))
+        rex.reply("data.connect", ["ticket": "AAECAwQFBgcICQoLDA0ODw"])
+        let control = RexControl(address: "ssh://someone@127.0.0.1", client: ClientInfo(name: "test", version: "0", label: "test"), transport: rig.transport())
+        try await control.connect()
+
+        let token = [UInt8](repeating: 9, count: 16)
+        // Kept for a minute, with the nonce 77.
+        let kept: [UInt8] = [0, 0, 0, 0x60, 0xEA, 0, 0, 77, 0, 0, 0, 0, 0, 0, 0]
+        let welcome = Wire.frame(2, Wire.deflated(Data([0x81] + token + kept)), rsv1: true)
+        // A snapshot with no more than its two marks, READY and FINISH, then the pane's size.
+        let marks: [UInt8] = [1, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let head = Data("GHOSTSNP".utf8) + Data(marks) + Data("\u{1b}_rex1;77;{\"type\":\"resize\",\"cols\":80,\"rows\":24}\u{1b}\\".utf8)
+        let output = Data((0..<3000).map { "line \($0) of what a terminal prints\r\n" }.joined().utf8)
+        let all = head + output, ends = [head.count + 1000, 40_000, 70_001]
+        var whole = Data(), start = 0
+        for end in ends {
+            whole += Wire.frame(2, Wire.deflated(all[start..<end]), rsv1: true)
+            start = end
+        }
+        // All that is missing of it is a last fragment with nothing in it.
+        let cut = Wire.frame(2, Wire.deflated(all[start..<90_000]), fin: false, rsv1: true)
+        let first = welcome + whole + cut, heard = Heard()
+        rig.server.answer(with: after(Data(), extra: Self.agreed, then: .hears { got in
+            guard let hello = Wire.sent(got).first?.payload else { return nil }
+            if hello.first == 1 { return (first, cuts: true) }
+            heard.bytes = hello
+            let from = hello.suffix(8).reversed().reduce(0) { $0 << 8 | Int($1) }
+            return (welcome + Wire.frame(2, Wire.deflated(Data(all.dropFirst(from))), rsv1: true), cuts: false)
+        }))
+        let stream = TerminalStream(control: control, sessionID: "session:1", blockID: "block:1"), pane = Pane()
+        stream.sink = pane
+        stream.start()
+        await until { pane.output.count >= output.count }
+        XCTAssertEqual(heard.bytes, Data(DataFrame.resumeHello(token: token, received: UInt64(ends[2]))))
+        XCTAssertTrue(pane.output == output, "\(pane.output.count) bytes of \(output.count)")
+        XCTAssertEqual(rex.count("data.connect"), 1, "one start")
+        stream.stop()
+        control.invalidate()
+    }
+
+    @MainActor
+    private final class Pane: TerminalSink {
+        var output = Data()
+        func streamReset(cols: Int, rows: Int) {}
+        func streamSnapshot(_ text: String) {}
+        func streamGhosttySnapshot(_ part: GhosttySnapshotPart) -> Bool { true }
+        func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) { output.append(bytes) }
+        func streamResized(cols: Int, rows: Int, owner: String?) {}
+        func streamTheme(_ theme: JSONObject) {}
+        func streamExited(code: Int?) {}
+        func streamStatus(_ status: TerminalStream.Status) {}
+    }
+
+    /// A message nobody took yet turns out to be broken when the computer has closed the socket
+    /// already, as after a file's last byte. The close must not make it look whole.
+    func testABrokenMessageOutranksTheCloseThatCameAfterIt() async throws {
+        let chunk = Data("a file's bytes".utf8), packed = Wire.deflated(chunk)
+        let closed = Data([0x88, 5, 0x03, 0xE8]) + Data("bye".utf8)
+        for (what, broken) in [("cut", Wire.frame(2, packed.dropLast(3), rsv1: true)), ("no UTF-8", Data([0x81, 2, 0xFF, 0xFE]))] {
+            rig.server.answer(with: after(Wire.frame(2, packed, rsv1: true) + broken + Wire.frame(2, packed, rsv1: true) + closed, extra: Self.agreed))
+            let socket = SSHWebSocket(link: rig.link(), path: "api/data", subprotocol: "rex.data.bytes.v1", ownsLink: true)
+            socket.resume()
+            let s = SSHDataSocket(socket)
+            await until { s.closeCode == 1000 }
+            let first = try await within(5) { try await s.receive() }
+            XCTAssertEqual(first, chunk, what)
+            for _ in 0..<2 {
+                let error = await failure(within: 5) { _ = try await s.receive() }
+                guard case .protocolBroken = error as? SSHFailure else { return XCTFail("\(what): \(String(describing: error))") }
+                XCTAssertEqual(s.closeCode, 0, what)
+                XCTAssertNil(socket.closeReason, what)
+            }
+        }
+    }
+
     /// The limit is for what a message becomes, and nothing is made of the rest of a larger one.
     func testACompressedMessageOverTheLimitEndsTheSocket() async {
         for size in [1501, 64 << 20] {
@@ -364,13 +472,14 @@ final class SSHWebSocketTests: XCTestCase {
         }
     }
 
-    /// A whole window of messages that grow a thousandfold comes while nobody reads: they wait as
-    /// they came, and a pong among them keeps its place.
+    /// Messages that grow a thousandfold, and many more behind them, come while nobody reads: they
+    /// wait as they came, a pong among them keeps its place, and the computer is held back until
+    /// they are read.
     func testCompressedMessagesNobodyReadsStaySmall() async throws {
         let count = 600, mark = 100, size = 1 << 20
         let messages = (0..<count).map { i in Wire.frame(2, Wire.deflated(Data(repeating: UInt8(truncatingIfNeeded: i), count: size)), rsv1: true) }
-        let wire = messages[..<mark].reduce(Data(), +) + Wire.pong(1) + messages[mark...].reduce(Data(), +)
-        XCTAssertGreaterThan(wire.count, 2 * SSHWebSocket.readAhead)
+        let more = Wire.frame(2, Data(count: 65_536)), moreCount = 64
+        let wire = messages[..<mark].reduce(Data(), +) + Wire.pong(1) + messages[mark...].reduce(Data(), +) + (0..<moreCount).reduce(Data()) { all, _ in all + more }
         rig.server.answer(with: after(wire, extra: Self.agreed))
         let link = rig.link()
         let socket = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.terminal.v1", ownsLink: true)
@@ -379,13 +488,31 @@ final class SSHWebSocketTests: XCTestCase {
         let before = Self.footprint
         socket.resume()
         await until { (try? await link.loop.submit { socket.heldPongs.count }.get()) == 1 }
-        try await Task.sleep(for: .milliseconds(500))
+        let holds: @Sendable () async -> Bool = { (try? await link.loop.submit { socket.holdsReads }.get()) == true }
+        await until { await holds() }
+        var last = -1
+        await until {
+            defer { last = self.rig.server.sentToClient }
+            try? await Task.sleep(for: .milliseconds(500))
+            return self.rig.server.sentToClient == last
+        }
+        // What waits here and in the channel's window, and the read that passed the threshold.
+        XCTAssertGreaterThan(last, SSHWebSocket.readAhead)
+        XCTAssertLessThan(last, 4 * SSHWebSocket.readAhead)
+        XCTAssertGreaterThan(wire.count, 4 << 20)
+        let stillHolds = await holds()
+        XCTAssertTrue(stillHolds)
         XCTAssertLessThan(Self.footprint - before, 64 << 20)
         for i in 0..<count {
             let got = try await within(5) { try await s.receive() }
             guard got?.count == size, got?.first == UInt8(truncatingIfNeeded: i), got?.last == got?.first else { return XCTFail("message \(i)") }
             XCTAssertEqual(told.all.count, i < mark ? 0 : 1, "at message \(i)")
         }
+        for _ in 0..<moreCount {
+            let got = try await within(5) { try await s.receive() }
+            XCTAssertEqual(got?.count, 65_536)
+        }
+        XCTAssertGreaterThan(rig.server.sentToClient, wire.count)
         s.abort()
     }
 
@@ -517,6 +644,7 @@ final class SSHWebSocketTests: XCTestCase {
             ("a continuation of nothing", [0x80, 1, 1]),
             ("a message inside another", [0x02, 1, 1, 0x82, 1, 1]),
             ("a ping in fragments", [0x09, 1, 1]),
+            ("empty fragments without end", [0x02, 0] + [UInt8](repeating: 0, count: 2 * 65_536)),
         ]
         for (what, frame) in broken {
             let error = await ends(after(Data(frame)))

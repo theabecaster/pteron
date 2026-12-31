@@ -10,6 +10,7 @@ final class SSHRexTests: XCTestCase {
     private var rex: Process?
     private var program = "", folder = URL(fileURLWithPath: "/")
     private var rig: Rig!
+    private struct NotStarted: Error {}
     private var socket: String { folder.path + "/rex.sock" }
     private var environment: [String: String] {
         ["HOME": folder.path + "/home", "TMPDIR": folder.path + "/tmp", "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh",
@@ -19,7 +20,14 @@ final class SSHRexTests: XCTestCase {
     override func setUp() async throws {
         guard let p = ProcessInfo.processInfo.environment["SSH_CHECK_REX"] else { throw XCTSkip("needs SSH_CHECK_REX") }
         program = p
-        folder = FileManager.default.temporaryDirectory.appending(path: "zz-\(UInt32.random(in: 0 ... .max))")
+        let folder = FileManager.default.temporaryDirectory.appending(path: "zz-\(UInt32.random(in: 0 ... .max))")
+        self.folder = folder
+        // Also when the rest of this fails.
+        addTeardownBlock { @MainActor in
+            self.rig?.server.stop()
+            if let rex = self.rex { await self.end(rex) }
+            try FileManager.default.removeItem(at: folder)
+        }
         for d in ["home", "tmp", "state"] {
             try FileManager.default.createDirectory(at: folder.appending(path: d), withIntermediateDirectories: true)
         }
@@ -27,33 +35,34 @@ final class SSHRexTests: XCTestCase {
         let lines = (0..<6000).map { "\u{1b}[3\($0 % 8)m\($0)\u{1b}[0m a line of \u{1b}[1mcoloured\u{1b}[0m output, number \($0 * 7919 % 10_007)" }
         try Data(lines.joined(separator: "\n").utf8).write(to: folder.appending(path: "text"))
         rex = try run(["server", "run", "--listen", "unix://" + socket, "--state-dir", folder.path + "/state",
-                       "--config", folder.path + "/init.lua", "--restore=false"], output: nil)
+                       "--config", folder.path + "/init.lua", "--restore=false"])
         await until { FileManager.default.fileExists(atPath: self.socket) }
         // `cat` at the end shows what is typed, and nothing of the user's is read.
-        let made = Pipe()
         let new = try run(["-S", "unix://" + socket, "--autostart=false", "new", "zz-ssh", "--shell=none", "--",
-                           "/bin/sh", "-c", "cat \(folder.path)/text; exec cat"], output: made)
-        new.waitUntilExit()
-        XCTAssertEqual(new.terminationStatus, 0)
+                           "/bin/sh", "-c", "cat \(folder.path)/text; exec cat"])
+        await until { !new.isRunning }
+        if new.isRunning { await end(new) }
+        guard new.terminationReason == .exit, new.terminationStatus == 0 else { throw NotStarted() }
         rig = try await Rig()
     }
 
-    override func tearDown() async throws {
-        rig?.server.stop()
-        guard let rex else { return }
-        rex.terminate()
-        await until(20) { !rex.isRunning }
-        try FileManager.default.removeItem(at: folder)
+    /// Asks it to stop, and stops it when it doesn't. It is gone after this.
+    private func end(_ p: Process) async {
+        p.terminate()
+        await until(20) { !p.isRunning }
+        guard p.isRunning else { return }
+        kill(p.processIdentifier, SIGKILL)
+        await until { !p.isRunning }
     }
 
-    private func run(_ arguments: [String], output: Pipe?) throws -> Process {
+    private func run(_ arguments: [String]) throws -> Process {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: program)
         p.arguments = arguments
         p.environment = environment
         p.currentDirectoryURL = folder
         p.standardInput = FileHandle.nullDevice
-        p.standardOutput = output ?? FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try p.run()
         return p

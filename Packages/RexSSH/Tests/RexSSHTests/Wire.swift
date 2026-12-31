@@ -13,6 +13,25 @@ enum Wire {
         return out + payload
     }
 
+    /// The whole frames at the start of what a client sent, each with its first byte (FIN, the
+    /// reserved bits and the opcode) and its payload without the mask.
+    static func sent(_ bytes: Data) -> [(first: UInt8, payload: Data)] {
+        var b = [UInt8](bytes)[...], out: [(first: UInt8, payload: Data)] = []
+        while b.count >= 2 {
+            let first = b[b.startIndex], short = Int(b[b.startIndex + 1] & 0x7F)
+            b = b.dropFirst(2)
+            let wide = short == 126 ? 2 : short == 127 ? 8 : 0
+            guard b.count >= wide + 4 else { break }
+            let count = wide == 0 ? short : b.prefix(wide).reduce(0) { $0 << 8 | Int($1) }
+            let mask = [UInt8](b.dropFirst(wide).prefix(4))
+            b = b.dropFirst(wide + 4)
+            guard b.count >= count else { break }
+            out.append((first, Data(b.prefix(count).enumerated().map { $1 ^ mask[$0 % 4] })))
+            b = b.dropFirst(count)
+        }
+        return out
+    }
+
     /// The pong to a socket's ping of this number.
     static func pong(_ number: UInt64) -> Data { frame(0xA, withUnsafeBytes(of: number.bigEndian) { Data($0) }) }
 

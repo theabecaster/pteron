@@ -1157,7 +1157,10 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   Ours are never compressed: the hello holds the reconnect token, and a key is too small to gain.
   `Inflate` (the system's zlib) makes at most `maximumMessageSize` of a message and takes only a whole
   one: a message that is cut ends the socket, so the count for a RESUME, which is of inflated
-  bytes, never holds a part of one. It runs on the link's event loop, off the main actor.
+  bytes, never holds a part of one. It runs on the link's event loop, off the main actor: 1 MB of
+  text or JSON takes under half a millisecond on a Mac, less than a tenth of the JSON's parsing there. A
+  message that can't be inflated outranks a close that came after it: no `closeCode` says then
+  that all went well.
 - **Finding the socket.** `SSHMemory` keeps where it was. Without that, or when no channel to it
   opens, the link runs `RexFinder` once: a fixed script that asks `rex server status` with
   autostart off. It only looks. What it finds also says why there is no way to Rex: it isn't open
@@ -1218,9 +1221,10 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   must have used them: its pong waits until they were taken and the next one was asked for. A message
   counts from its first fragment on, since a pong may come between two.
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
-  another pane. A socket nobody reads holds 256 KiB of messages as they came and then stops reading,
-  and the computer waits. A compressed message is inflated when it is taken, not before: a full
-  inbox and window could grow a thousandfold.
+  another pane. A socket nobody reads stops reading once 256 KiB of messages wait, as they came, and
+  the computer waits. That is a threshold, looked at after each read: what one read brings, and one message
+  that is still arriving (up to `maximumMessageSize`), come on top. A compressed message is inflated when it
+  is taken, not before: a full inbox and window could grow a thousandfold.
 - **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
   `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
   window doesn't count them (patches 0005 and 0007). "Nothing more comes" on a channel ends its

@@ -28,6 +28,9 @@ final class TestSSHServer: @unchecked Sendable {
         /// Says that nothing more comes, and then nothing at all, not even that the channel is
         /// closed when the client closes it.
         case endsItsSide
+        /// Called with everything that came after what it answered first, until it returns
+        /// something. That is sent, and `cuts` closes the channel behind it.
+        case hears(@Sendable (Data) -> (Data, cuts: Bool)?)
     }
 
     struct Offer: Equatable {
@@ -196,7 +199,8 @@ final class TestSSHServer: @unchecked Sendable {
             }
             if !held { go.succeed(()) }
             return go.futureResult.flatMap { child.setOption(.autoRead, value: false) }.flatMapThrowing {
-                try child.pipeline.syncOperations.addHandlers([SSHBytes(), Script(script, then: then)])
+                let sender = Script(script, then: then) { n in self.lock.withLock { self._sentToClient += n } }
+                try child.pipeline.syncOperations.addHandlers([SSHBytes(), sender])
             }
         case .port, .unix:
             let bootstrap = ClientBootstrap(group: child.eventLoop).channelOption(.autoRead, value: false)
@@ -241,7 +245,8 @@ final class TestSSHServer: @unchecked Sendable {
     }
     private var sent = 0
     private var _sentToClient = 0
-    /// The bytes that servers sent through the channels to the client.
+    /// The bytes that servers and scripts sent through the channels to the client. A script's count
+    /// once the channel's window took them.
     var sentToClient: Int { lock.withLock { _sentToClient } }
 
     private struct Judge: NIOSSHServerUserAuthenticationDelegate {
@@ -341,11 +346,14 @@ private final class Script: ChannelInboundHandler {
     typealias OutboundOut = ByteBuffer
     private let script: @Sendable (Data) -> Data?
     private let then: TestSSHServer.Then
+    private let passed: @Sendable (Int) -> Void
     private var got = Data()
     private var answered = false
-    init(_ script: @escaping @Sendable (Data) -> Data?, then: TestSSHServer.Then) {
+    private var heard = false
+    init(_ script: @escaping @Sendable (Data) -> Data?, then: TestSSHServer.Then, passed: @escaping @Sendable (Int) -> Void) {
         self.script = script
         self.then = then
+        self.passed = passed
     }
 
     func channelActive(context: ChannelHandlerContext) {
@@ -354,15 +362,36 @@ private final class Script: ChannelInboundHandler {
     }
 
     func channelReadComplete(context: ChannelHandlerContext) {
-        if !answered || then == .nothing { context.read() }
+        switch then {
+        case .nothing, .hears: context.read()
+        case .readsNoMore, .endsItsSide: if !answered { context.read() }
+        }
+    }
+
+    /// In pieces, so that `passed` says how far the client let it come.
+    private func send(_ out: Data, _ context: ChannelHandlerContext) {
+        var left = ByteBuffer(bytes: out)
+        while let piece = left.readSlice(length: min(left.readableBytes, 16_384)), piece.readableBytes > 0 {
+            let (passed, n) = (passed, piece.readableBytes)
+            context.write(wrapOutboundOut(piece)).whenSuccess { passed(n) }
+        }
+        context.flush()
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         got.append(contentsOf: unwrapInboundIn(data).readableBytesView)
-        guard !answered, let out = script(got) else { return }
+        if answered {
+            guard !heard, case .hears(let hears) = then, let (out, cuts) = hears(got) else { return }
+            heard = true
+            send(out, context)
+            if cuts { context.close(promise: nil) }
+            return
+        }
+        guard let out = script(got) else { return }
         answered = true
-        context.writeAndFlush(wrapOutboundOut(ByteBuffer(bytes: out)), promise: nil)
-        guard then == .endsItsSide else { return }
+        got = Data()
+        send(out, context)
+        guard case .endsItsSide = then else { return }
         context.close(mode: .output, promise: nil)
         context.channel.parent?.setOption(.autoRead, value: false).whenFailure { _ in }
     }
