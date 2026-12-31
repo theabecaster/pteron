@@ -3117,6 +3117,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // A pane that parks or stops lets its fence go too, and is no more current for it.
             if !stoppingStream { noteCurrent() }
         }
+        composeWaits()
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         holdsForCatchUp = up

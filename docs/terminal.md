@@ -67,6 +67,10 @@ timer.
   key held down, on a keyboard or the key bar, counts no more once it comes or goes, and no gesture reaches the pane under it. A touch makes the pane the active one. Over an old screen a
   touch also uncovers that screen, and so do find, Copy, Select All and the scroll keys, which then
   do their work there; on a pane that had no screen those do nothing.
+- **Compose is there.** On the active pane that had no screen a tap brings the keyboard and the key bar
+  up, as on a live pane, and the picture stays. A message can be written meanwhile, and stays open over
+  the change to the live screen (Compose, Open until closed). Keys typed at the picture go nowhere,
+  also not into Compose.
 - **It goes** in the turn the fence comes down, before anything the fence kept is let go. The live
   screen is drawn under it by then: the engine's hold, and the frame kept for an app that was away,
   end as the picture comes. It also goes with whatever makes it wrong or unseen: a
@@ -1107,12 +1111,15 @@ and paths stay as typed. Only a tap on ✎ opens it.
   about first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
   first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
+- **Not yet.** While an early picture shows or the catch-up fence is up, ↑ is off as it is while files
+  upload, ⌘Return does nothing, and VoiceOver says "Reconnecting…" (`TerminalHost.composeWaits`). ↑
+  comes on by itself with the live screen; nothing is ever sent because it did.
 - **On disk first.** The message is written with the drafts before it goes (docs/architecture.md,
   Drafts), which takes some milliseconds. The pane takes no key meanwhile (`GhosttyTerminalView.saving`),
   as it would overtake the message; what is typed in the field is the next draft, and Compose stays
   open for it. The sample computer's messages are never written and go at once.
-- **The catch-up fence** applies as to any key: the message and its Return are held together and
-  go as one write only over an exact screen.
+- **The catch-up fence** applies as to any key when it goes up between the tap and the write: the message
+  and its Return are held together and go as one write only over an exact screen.
 - **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
   stream says once what became of it (`TerminalStream.Delivery`):
   - nothing of it arrived (dropped by the fence or with the queue before it left, or its first
@@ -1207,8 +1214,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so
   does an app that was closed (docs/architecture.md, Drafts). After a launch compose is closed. A
-  draft goes with its pane's session or computer; a pane closing or a connection dropping does
-  nothing to it.
+  draft goes with its pane's session or computer; a pane closing, a connection dropping, a new screen or
+  a resize does nothing to it, nor to the cursor in the field.
 - **A draft waiting in a closed compose** shows as ✎ in the accent color (VoiceOver: "Draft").
   Nothing is drawn on the pane.
 - **Files in a draft** show as one capsule between + and ↑: `shot.png` or `3 files`, how far their

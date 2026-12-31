@@ -62,8 +62,10 @@ final class EarlyPicture {
 final class EarlyPictureView: UIView {
     /// The pane's width the picture was made for.
     let paneWidth: CGFloat
-    /// A touch on it ended, a tap or a drag.
-    var onTouch: (() -> Void)?
+    /// A touch on it ended: a tap (true) or a drag.
+    var onTouch: ((Bool) -> Void)?
+    /// Where the finger came down; nil once it moved too far for a tap.
+    private var down: CGPoint?
     private let picture: SnapshotPicture.Picture
     let imageView: UIImageView
 
@@ -89,10 +91,17 @@ final class EarlyPictureView: UIView {
     }
 
     // The touches are its own: none goes on to the pane.
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { onTouch?() }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { down = touches.first?.location(in: self) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let from = down, let to = touches.first?.location(in: self), hypot(to.x - from.x, to.y - from.y) > 10 else { return }
+        down = nil
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { down = nil }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let tap = down != nil
+        down = nil
+        onTouch?(tap)
+    }
 }
 
 extension TerminalHost {
@@ -159,12 +168,16 @@ extension TerminalHost {
 
     private func show(_ picture: SnapshotPicture.Picture) {
         let view = EarlyPictureView(picture, paneWidth: bounds.width, background: theme.uiBG)
-        view.onTouch = { [weak self] in
+        view.onTouch = { [weak self] tap in
             guard let self else { return }
+            let active = self.isActive
             self.onFocus?()
-            _ = self.uncoverOldScreen()
+            // With no screen to uncover the picture stays, and a tap on the active pane brings the
+            // keyboard and its key bar as on a live one: Compose is there. No key goes anywhere.
+            if !self.uncoverOldScreen(), tap, active { self.showKeyboard() }
         }
         early.view = view
+        composeWaits()
         insertSubview(view, belowSubview: statusLabel)
         layoutPicture()
         letGoOfKeys()
@@ -189,6 +202,7 @@ extension TerminalHost {
         snapshotArrived()
         guard let view = early.view else { return }
         early.view = nil
+        composeWaits()
         early.chip?.cancel()
         early.chip = nil
         view.removeFromSuperview()

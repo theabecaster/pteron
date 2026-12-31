@@ -62,6 +62,12 @@ extension TerminalHost {
         files?.drafts.poke()
     }
 
+    /// ↑ is off while a message can't go: an early picture shows, or the stream catches up. It comes on
+    /// again by itself, and sends nothing by itself.
+    func composeWaits() {
+        keyBar.compose.waiting = early.view != nil || stream.isFenced ? Self.reconnectingText : nil
+    }
+
     /// A tap on the capsule of the draft's files.
     private func tapFiles(_ tap: DraftCapsule.Tap) {
         guard let files else { return }

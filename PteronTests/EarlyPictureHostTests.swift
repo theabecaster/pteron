@@ -600,6 +600,117 @@ final class EarlyPictureHostTests: XCTestCase {
         }
     }
 
+    // MARK: Compose
+
+    private final class Finger: UITouch {
+        var at = CGPoint(x: 100, y: 100)
+        override func location(in view: UIView?) -> CGPoint { at }
+    }
+
+    /// A finger down and up on the picture, moved by `drag` between.
+    private func touch(_ p: Pane, drag: CGFloat = 0) {
+        let finger = Finger(), view = p.host.early.view
+        view?.touchesBegan([finger], with: nil)
+        if drag > 0 {
+            finger.at.y += drag
+            view?.touchesMoved([finger], with: nil)
+        }
+        view?.touchesEnded([finger], with: nil)
+    }
+
+    /// UIKit keeps the last responder until another takes the keyboard, and the pane with it.
+    private func letGoOfTheKeyboard() {
+        let scratch = UITextField()
+        window.addSubview(scratch)
+        scratch.becomeFirstResponder()
+        scratch.resignFirstResponder()
+        scratch.removeFromSuperview()
+    }
+
+    func testATapOnAPaneWithNoScreenYetBringsTheKeyboardAndKeepsThePicture() async throws {
+        window.makeKeyAndVisible()
+        for (old, active, drag, brings) in [(false, true, 0, true), (false, true, 40, false), (false, false, 0, false),
+                                            (true, true, 0, false)] as [(Bool, Bool, CGFloat, Bool)] {
+            let p = try await covered(old: old), name = "old \(old), active \(active), drag \(drag)"
+            p.host.isActive = active
+            var focused = 0
+            p.host.onFocus = { focused += 1 }
+            touch(p, drag: drag)
+            XCTAssertEqual(focused, 1, name)
+            XCTAssertEqual(p.host.hasKeyboard, brings, name)
+            if brings { XCTAssertTrue(p.host.term.inputAccessoryView === p.host.keyBar, "with ✎ on it") }
+            XCTAssertEqual(p.host.showsPicture, !old, name)
+            p.stream.send(text: "x\r")
+            XCTAssertEqual(p.stream.fence.heldCount, 0, "\(name): nothing typed there is kept")
+            letGoOfTheKeyboard()
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    private func sendButton(_ p: Pane) throws -> UIButton {
+        try XCTUnwrap(p.host.keyBar.compose.subviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Send" })
+    }
+
+    func testComposeStaysOpenOverTheSwapAndSendWaitsForTheLiveScreen() async throws {
+        let p = try await covered(), host = p.host, field = host.keyBar.compose.field, send = try sendButton(p)
+        var written = 0
+        host.composeWrite = { _, _, _, _ in written += 1 }
+        host.toggleCompose()
+        field.text = "fix the tests"
+        host.keyBar.compose.textViewDidChange(field)
+        field.selectedRange = NSRange(location: 3, length: 0)
+        func stays(_ when: String) {
+            XCTAssertTrue(host.composeSlot.open && host.keyBar.composeOpen, when)
+            XCTAssertEqual(field.text, "fix the tests", when)
+            XCTAssertEqual(host.composeSlot.text, "fix the tests", when)
+            XCTAssertEqual(field.selectedRange, NSRange(location: 3, length: 0), when)
+            XCTAssertEqual(written, 0, "\(when): never sent by itself")
+        }
+        func waits(_ yes: Bool, _ when: String) {
+            XCTAssertEqual(send.isEnabled, !yes, when)
+            XCTAssertEqual(send.accessibilityTraits.contains(.notEnabled), yes, when)
+            XCTAssertEqual(send.accessibilityValue, yes ? "Reconnecting…" : nil, when)
+        }
+        stays("over the picture")
+        waits(true, "over the picture")
+        Notice.shared.dismiss()
+        field.onCommandReturn?()
+        XCTAssertNil(Notice.shared.message, "⌘Return waits as ↑ does")
+
+        end(p)
+        let parsed = await eventually { host.hasScreen }
+        XCTAssertTrue(parsed)
+        waits(true, "the history is in, and the stream still catches up")
+        p.stream.fence.arrived()
+        let down = await eventually { !p.stream.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertFalse(host.showsPicture)
+        stays("live")
+        waits(false, "live")
+
+        let redraw = Array("\u{1b}[H\u{1b}[2Jall new".utf8)
+        redraw.withUnsafeBufferPointer { host.streamFeed($0) }
+        host.streamResized(cols: 60, rows: 20, owner: nil)
+        host.layoutIfNeeded()
+        await pause(0.05)
+        stays("redrawn and resized")
+        waits(false, "redrawn and resized")
+
+        p.stream.fence.raise(exact: true)
+        host.streamStatus(.reconnecting)
+        stays("dropped")
+        waits(true, "dropped")
+        p.stream.fence.arrived()
+        let back = await eventually { !p.stream.isFenced }
+        XCTAssertTrue(back)
+        stays("back")
+        waits(false, "back")
+        field.text = ""
+        host.keyBar.compose.textViewDidChange(field)
+        XCTAssertFalse(send.isEnabled, "nothing to send")
+    }
+
     // MARK: Its place
 
     func testItsPlace() {
