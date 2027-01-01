@@ -124,7 +124,10 @@ final class AppWindows {
         w.came(to: scene.session.persistentIdentifier)
         w.activeAppearance = screen.traitCollection.activeAppearance == .active
         // The first window of a launch, which picks its tab before its scene is known.
-        if !w.later, w.selection == nil { w.ownTab = w.app.prefs.windowTabs[scene.session.persistentIdentifier] }
+        if !w.later, w.selection == nil {
+            w.ownTab = w.app.prefs.windowTabs[scene.session.persistentIdentifier]
+            if let own = w.ownTab { w.app.launchLeads(to: own.serverID) }
+        }
         w.watchAppearance { [weak self, weak w] in if let w { self?.appearance($0, of: w) } }
         // SwiftUI may be in the middle of an update, which must not start another one.
         DispatchQueue.main.async { [weak self, weak w, weak scene] in

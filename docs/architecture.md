@@ -937,7 +937,8 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   path. At a launch that is the turn of the scene, ahead of the window's first layout (about 0.3 s). What becomes
   of the attempt `RexControl.state` says; only `connect()` waits for the welcome.
 - **The data socket of the tab a launch opens is dialled beside the welcome** (`SpareSocket`; docs/terminal.md, The early
-  socket), so its round trips don't come after the sync's.
+  socket), so its round trips don't come after the sync's. Whatever leads the launch to another computer or to no tab
+  takes that back, in its own turn and in one place (`AppModel.launchLeads`).
 - **Whatever the user asks of a computer, it does not wait its turn** (`AppModel.startNow`,
   `readEverythingNow`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
   action from the watch, opening one of its panes, Try Again, Reconnect and
