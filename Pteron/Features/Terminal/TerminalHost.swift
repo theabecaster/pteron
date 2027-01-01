@@ -345,13 +345,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// (`leftForAnother`), cleared when it is back (`cameBackOnScreen`). A fold, which moves
     /// the pane through no window for a moment, never sets it.
     private var leftScreen = true
-    /// Off screen, and not for the moment of a fold or a move between windows: it stayed away, or it was its
-    /// tab's active pane and another one is in front.
-    var hasLeft: Bool { window == nil && leftScreen && (isActive || !isSettling) }
     /// Out of its window for less than `leaveTiming.settle`.
     var isSettling: Bool { stopWork != nil }
-    /// Out of its window with another pane in front.
-    var onLeftForAnother: (() -> Void)?
+    /// A container took the pane, and it is in no window yet.
+    var isArriving = false
+    /// The tab the pane is in, as the session's view says.
+    var tab: (() -> String?)?
+    /// Out of its window, whether for good or not.
+    var onOutOfWindow: (() -> Void)?
     /// This pane became the front pane. The pool tells the panes that are on their way out.
     var onCameToFront: (() -> Void)?
     /// Whether another pane of its window is the front pane now.
@@ -2255,8 +2256,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // Its tab was left for one whose pane is in front already: gone for good.
             if anotherIsFront?() == true { leftForAnother() }
             scheduleStop()
-            if leftScreen { onLeftForAnother?() }
+            onOutOfWindow?()
         } else {
+            isArriving = false
             cancelStopWork()
             cancelGraceWork()
             if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)") }  // PERF
@@ -2307,6 +2309,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func settledOffScreen() {
         stopWork = nil
         stopHold = nil
+        isArriving = false
         guard window == nil else { return }
         // Gone for good, not moved by a fold: the program loses the focus, said while the
         // stream can still carry it.

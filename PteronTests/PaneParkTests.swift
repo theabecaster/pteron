@@ -107,14 +107,17 @@ final class PaneParkTests: XCTestCase {
     }
 
     private func pooledHost(_ pool: TerminalHostPool, _ key: TerminalHostPool.Key, transport: FakeFitTransport? = nil,
-                            sizing: SizingMode = .mirror, trip: Double? = nil) -> TerminalHost {
+                            sizing: SizingMode = .mirror, trip: Double? = nil, tab: String? = nil,
+                            link: ScriptedEchoLink? = nil) -> TerminalHost {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         if let trip { control.measureForTesting(trip) }
-        let stream = TerminalStream(control: control, sessionID: key.session, blockID: key.block)
+        let stream = link?.stream(control: control, sessionID: key.session, blockID: key.block, echoGate: nil)
+            ?? TerminalStream(control: control, sessionID: key.session, blockID: key.block)
         let claim = transport.map { FitClaim(transport: $0, settle: {}) }
         let host = TerminalHost(stream: stream, sizing: sizing, fontSize: 12, theme: ThemeStore.fallback, claim: claim)
         host.leaveTiming = TerminalHost.LeaveTiming(settle: 0.02, claimGrace: 0.4, backgroundGrace: 0)
         host.hardwareKeyboard = { false }
+        host.tab = { tab ?? "the tab of \(key.block)" }
         pool.add(host, for: key)
         return host
     }
@@ -859,12 +862,14 @@ final class PaneParkTests: XCTestCase {
         show(host)
         XCTAssertEqual(lines, [], "no key could go yet")
         giveScreen(host)
-        for _ in 0..<2 { host.streamFence(false, screen: false) }
+        host.stream.fence.reset()
         XCTAssertEqual(lines, ["pane shown cold slow=yes key after=Nms"])
+        host.stream.fence.raise(exact: true)
+        host.stream.fence.reset()
+        XCTAssertEqual(lines.count, 1)
         host.removeFromSuperview()
         XCTAssertTrue(eventuallyOnRunLoop { host.isWarm })
         show(host)
-        host.streamFence(false, screen: false)
         XCTAssertEqual(lines.dropFirst(), ["pane shown warm slow=yes key after=Nms"])
         host.removeFromSuperview()
         host.park()
@@ -872,6 +877,50 @@ final class PaneParkTests: XCTestCase {
         host.removeFromSuperview()
         host.park()
         XCTAssertEqual(lines.dropFirst(2), ["pane shown parked slow=yes left before a key could go"])
+    }
+
+    /// Both panes of a split, the one that had the focus and the other, whichever window event comes first.
+    func testEveryPaneOfTheTabThatWasLeftStopsBeforeTheNextOneDials() {
+        for shownFirst in [false, true] {
+            let pool = warmPool()
+            let active = pooledHost(pool, key(1), trip: 0.3, tab: "left"), other = pooledHost(pool, key(2), trip: 0.3, tab: "left")
+            let opened = pooledHost(pool, key(3), trip: 0.3, tab: "opened")
+            for host in [active, other, opened] { host.leaveTiming.settle = 30 }
+            for host in [active, other] {
+                show(host)
+                host.appActiveChanged(true)
+            }
+            active.isActive = true
+            if shownFirst { show(opened) }
+            for host in [active, other] { host.removeFromSuperview() }
+            if !shownFirst {
+                XCTAssertFalse(active.isParked || other.isParked, "it may be a fold")
+                show(opened)
+            }
+            opened.stream.onOpening?()
+            XCTAssertTrue(active.isParked, "shown first: \(shownFirst)")
+            XCTAssertTrue(other.isParked, "shown first: \(shownFirst)")
+            for host in [active, other, opened] { host.evict() }
+        }
+    }
+
+    /// From one window to another that shows a tab of its own.
+    func testAPaneOnItsWayToAnotherWindowGoesOnLoading() {
+        let pool = warmPool()
+        let moves = pooledHost(pool, key(1), trip: 0.3, tab: "moves"), there = pooledHost(pool, key(2), trip: 0.3, tab: "there")
+        moves.leaveTiming.settle = 30
+        let panes = WindowPanes()
+        panes.take(there, key: key(2))
+        for host in [moves, there] { show(host) }
+        // As its new container takes it (`Container.adopt`).
+        moves.isArriving = true
+        panes.take(moves, key: key(1))
+        moves.removeFromSuperview()
+        there.stream.onOpening?()
+        XCTAssertFalse(moves.isParked)
+        show(moves)
+        XCTAssertFalse(moves.isArriving)
+        for host in [moves, there] { host.evict() }
     }
 
     /// The tab's active pane ends its load in the turn another one is in front. Back at once, it is the same pane.
@@ -898,7 +947,7 @@ final class PaneParkTests: XCTestCase {
     /// A fold takes each pane of a split through no window for a moment.
     func testAFoldEndsNoLoad() {
         let pool = warmPool()
-        let active = pooledHost(pool, key(1), trip: 0.3), other = pooledHost(pool, key(2), trip: 0.3)
+        let active = pooledHost(pool, key(1), trip: 0.3, tab: "one"), other = pooledHost(pool, key(2), trip: 0.3, tab: "one")
         for host in [active, other] {
             host.leaveTiming.settle = 30
             show(host)

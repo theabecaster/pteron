@@ -652,6 +652,9 @@ is not a cold start.
   that is left while another still waits for its first screen (`TerminalHostPool.endLoad`). One with a screen of its
   own parks, and keeps that screen, its claim's grace and the notice about keys that waited; one without is let go
   once its 0.5 s are over, so a fold, a move between windows or a quick way back loses nothing.
+  - A pane was left (`TerminalHostPool.wasLeft`) when its 0.5 s are over, or at once when its window shows a pane of
+    another tab: every pane of the tab, not only the one that had the focus. Out of its window for any other reason
+    (a fold, a cover, a move to another window) it goes on loading until then.
   - A stream parked inside a snapshot on such a link starts fresh when it comes back: what the cut left on its way
     makes its byte count no basis for a RESUME, and the phone frees what it had of the snapshot. A socket that had
     dropped by itself inside one still tries it, for the 60 s from that drop on.
