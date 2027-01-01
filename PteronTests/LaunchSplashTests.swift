@@ -10,6 +10,7 @@ final class LaunchSplashTests: XCTestCase {
     private var opened: [CFTimeInterval] = [], ended: [CFTimeInterval] = []
     private var live: LaunchLive { app.front.launchLive }
     private var steps: [String] = []
+    private var sticker = Sticker()
     private var isLive = false
 
     override func setUp() async throws {
@@ -20,7 +21,7 @@ final class LaunchSplashTests: XCTestCase {
         splash = LaunchSplashView(frame: window.bounds)
         window.addSubview(splash)
         splash.layoutIfNeeded()
-        (opened, ended, steps, isLive) = ([], [], [], false)
+        (opened, ended, steps, sticker, isLive) = ([], [], [], Sticker(), false)
         live.isLive = { [unowned self] in self.isLive }
     }
 
@@ -38,11 +39,9 @@ final class LaunchSplashTests: XCTestCase {
             try XCTSkipUnless(kit.artScale == scale, "the art isn't at this screen's scale")
             let timeline = StickerPeelTimeline(art: splash.artRect, size: splash.bounds.size, outline: LaunchArt.silhouette)
             let t0 = CACurrentMediaTime() + 0.3
-            renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: t0, slow: 1) { [weak splash = self.splash] stats in
-                Task { @MainActor in
-                    splash?.peelFinished(stats)
-                    self.steps.append("sticker gone")
-                }
+            sticker.splash = splash
+            renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: t0, slow: 1) { [sticker] stats in
+                Task { @MainActor in sticker.finished(stats) }
             }
             animate(t0, renderer)
             return t0
@@ -55,6 +54,17 @@ final class LaunchSplashTests: XCTestCase {
     private func animate(_ t0: CFTimeInterval, _ renderer: StickerPeelRenderer?) {
         splash.animate(t0: t0, renderer: renderer, content: nil, live: live, opens: { self.opened.append(CACurrentMediaTime()) },
                        completion: { self.ended.append(CACurrentMediaTime()) })
+    }
+
+    /// Tells the splash that its sticker's renderer is done, as the splash's own does.
+    @MainActor
+    private final class Sticker {
+        weak var splash: LaunchSplashView?
+        private(set) var hasGone = false
+        func finished(_ stats: StickerPeelStats) {
+            splash?.peelFinished(stats)
+            hasGone = true
+        }
     }
 
     private func paneIsLive() {
@@ -122,7 +132,7 @@ final class LaunchSplashTests: XCTestCase {
 
     func testALivePaneAfterTheStickerHasGoneShortensTheRestOfTheHole() async throws {
         let t0 = try start()
-        await wait("the sticker to go") { !steps.isEmpty }
+        await wait("the sticker to go") { sticker.hasGone }
         let late = CACurrentMediaTime() - t0
         try XCTSkipUnless(late < StickerPeelTimeline.flightStart + LaunchSplashView.metalIris * 0.85 - 0.05, "too slow here")
         paneIsLive()

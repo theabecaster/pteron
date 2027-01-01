@@ -310,12 +310,12 @@ final class LaunchLiveTests: XCTestCase {
         }
     }
 
-    private func lock(_ answer: AppLock.Answer) -> AppLock {
+    private func appLock(_ answer: AppLock.Answer) -> AppLock {
         AppLock(on: true, parts: .init(isActive: { true }, check: { _ in answer }, cancel: {}, method: { .faceID }))
     }
 
     func testUnderTheAppsCoverItSaysNothing() async throws {
-        let lock = lock(.refused), r = try rig(lock: lock), host = try await pane(r), word = Word(r.w)
+        let lock = appLock(.refused), r = try rig(lock: lock), host = try await pane(r), word = Word(r.w)
         XCTAssertTrue(lock.hides)
         await isCurrent(host)
         await pause()
@@ -325,7 +325,7 @@ final class LaunchLiveTests: XCTestCase {
 
     /// Unlocked before anybody asked.
     func testALaunchThatStartedLockedTakesItsTimeAlsoOnceUnlocked() async throws {
-        let lock = lock(.passed), r = try rig(lock: lock)
+        let lock = appLock(.passed), r = try rig(lock: lock)
         lock.becameActive()
         await wait("the app unlocked") { !lock.hides }
         XCTAssertFalse(r.w.launchLive.isWaiting)
