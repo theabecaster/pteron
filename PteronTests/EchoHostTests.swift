@@ -723,4 +723,22 @@ final class EchoHostTests: XCTestCase {
         await wait("Send to be on again") { p.host.keyBar.compose.waiting == nil }
         XCTAssertTrue(p.stream.isCurrent)
     }
+
+    /// The pane parked before that fence ended, and its stream forgot that the host waits. The host has not heard
+    /// of a current stream since, as where the connection goes again before the return has caught up.
+    func testSendComesOnAgainThoughThePaneParkedMeanwhile() async {
+        let p = await pane(level: nil)
+        p.stream.fence.raise(exact: true, quietly: true)
+        p.host.composeWaits()
+        p.stream.sink = nil
+        p.stream.park()
+        p.stream.unpark()
+        await wait("the stream to be current") { p.stream.isCurrent }
+        p.stream.sink = p.host
+        p.stream.fence.raise(exact: true, quietly: true)
+        p.host.composeWaits()
+        XCTAssertNotNil(p.host.keyBar.compose.waiting)
+        p.stream.fence.arrived()
+        await wait("Send to be on again") { p.host.keyBar.compose.waiting == nil }
+    }
 }

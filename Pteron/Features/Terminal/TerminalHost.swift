@@ -331,8 +331,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     lazy var inputStamp: () -> InputStamp = { [stream] in stream.inputStamp }
     /// The stream shows the program as it is now. Tests put their own here.
     lazy var isCurrent: () -> Bool = { [stream] in stream.isLive && stream.isCurrent }
-    /// `composeWaits` is asked again as a fence that nobody sees comes down.
-    var composeLooksAgain = false
+    /// The fence (`TerminalStream.fenceCount`) for which `composeWaits` asked the stream to be told of its end.
+    /// A stream that parks or stops forgets that, and its next fence is another one.
+    var composeLooksAgain: Int?
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
     private var userActs = 0 { didSet { used() } }
