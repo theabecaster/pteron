@@ -187,7 +187,7 @@ import UIKit
     }
 
     enum Elsewhere: CaseIterable {
-        case tab, pane, waiting, pair, sample, push, landing, removal, ownTab, noTab
+        case tab, pane, waiting, pair, sample, push, landing, removal, ownTab, noTab, noTabWithTheOtherAway
     }
 
     /// Each leads the launch to another computer or to no tab, with the socket there already or still to come.
@@ -212,8 +212,9 @@ import UIKit
             m.windowList.allowed = { true }
             m.prefs.windowTabs[scene.session.persistentIdentifier] = Selection(serverID: other.id, sessionID: "s", windowID: "w")
             m.windowList.found(try #require(screen), for: m.front)
-        case .noTab:
-            for s in m.servers { s.synced = true }
+        case .noTab, .noTabWithTheOtherAway:
+            m.servers[0].synced = true
+            other.synced = way == .noTab
             m.front.autoSelect()
             #expect(m.front.selection == nil)
         }
@@ -233,6 +234,21 @@ import UIKit
     @Test func aLinkThatWaitsForTheSceneLeadsTheLaunchToo() async throws {
         let (m, transports) = try model()
         m.openLink(PaneLink(server: m.servers[1].id.uuidString, session: "s", window: "w", block: "b").url)
+        m.sceneVisible()
+        try await takeHello(transports)
+        #expect(transports.map(\.data.count) == [0, 0])
+        for s in m.servers { s.stop() }
+    }
+
+    /// The notification that started the app is tapped before or after its scene shows, and always before the
+    /// delegate has the model (`attach`).
+    @Test(arguments: [true, false])
+    func aTappedNotificationThatStartedTheAppLeadsTheLaunchToo(beforeTheScene: Bool) async throws {
+        let (m, transports) = try model()
+        AppDelegate.launching(with: m)
+        let delegate = AppDelegate()
+        if !beforeTheScene { m.sceneVisible() }
+        delegate.open(PushRoute(server: PushRoute.name(of: m.servers[1].id.uuidString), sessionID: "s"), scene: nil)
         m.sceneVisible()
         try await takeHello(transports)
         #expect(transports.map(\.data.count) == [0, 0])

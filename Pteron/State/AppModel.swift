@@ -937,6 +937,7 @@ final class AppModel {
             server(id)?.control.opensTab = true
         }
         if let pendingLink { launchFollows(pendingLink) }
+        if let launchRoute { launchFollows(launchRoute) }
         // In this same turn, with nothing before it.
         for id in plan.now { if let s = server(id) { startServer(s) } }
         guard lead != nil else { return }
@@ -963,6 +964,14 @@ final class AppModel {
         case .plain(.open), .action: break
         }
     }
+
+    /// The same for a tapped notification. One that started the app comes before the servers start, and its pane
+    /// opens only once the app is on screen (`AppDelegate.attach`).
+    func launchFollows(_ route: PushRoute) {
+        launchRoute = route
+        if let s = source(of: route) { launchLeads(to: s.id) }
+    }
+    @ObservationIgnored private var launchRoute: PushRoute?
 
     /// The first computer reports where it is. Once it has settled the others start.
     func leadReported(_ id: UUID, synced: Bool, failed: Bool, dormant: Bool) {
@@ -1540,7 +1549,7 @@ final class AppModel {
     @discardableResult
     func open(_ route: PushRoute, scene: String? = nil, timeout: Double = 30) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
-        if let s = source(of: route) { launchLeads(to: s.id) }
+        launchFollows(route)
         while true {
             if let s = source(of: route) {
                 let w = window(holding: route.blockID, tab: route.windowID, on: s, asked: windowList.window(scene: scene))

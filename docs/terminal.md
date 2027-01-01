@@ -140,18 +140,23 @@ welcome and the sync's answer, and would only then begin to dial.
   a computer that is away or never answers gets none. Only with the app in front, and only over HTTPS: a channel of an
   SSH connection opens in one round trip (`RexTransport.supportsSpareDataSocket`).
 - Only for the computer of the tab viewed last (`RexControl.opensTab`, `AppModel.launchComputer`), and only while the
-  launch goes there. A tab, link, notification, pairing or window that leads to another computer, a tab that turns out
-  not to be there and the computer's removal take the wish back and close the socket in that turn
-  (`AppModel.launchLeads`). So does the failure of the first attempt.
-- One for each control socket. Whatever ends the attempt closes it, and so do a lost connection, the background and a
-  new route. Its dial has the control connection's deadline, which is over as it opens. Nobody took it 4 s after it
-  opened: closed.
+  launch goes there. A tab, link, notification, pairing or window that leads to another computer, the computer's sync
+  with no tab to show and its removal take the wish back and close the socket in that turn (`AppModel.launchLeads`). So
+  does the failure of the first attempt.
+- Another tab of the same computer takes the socket. Where nothing does (that tab has no terminal, or its window
+  closed), it is one unused socket for 4 s. A link that turns out to lead nowhere takes the wish back too: the tab then
+  opens as it does without a spare.
+- One for each control socket, never two at a time. Whatever ends the attempt closes it, and so do a lost connection,
+  the background and a new route, whose own control socket may dial another. Its dial has the control connection's
+  deadline, which is over as it opens. Nobody took it 4 s after it opened: closed.
 - The first fresh start takes it as its early socket, for a HELLO and never for a RESUME. In that turn the
   handshake's deadline begins and nothing of the connection's can close it any more. Its 4 s count from its opening.
 - One that ended before the HELLO was handed to it, or whose dial fails or runs into its deadline with the HELLO still
   waiting, is no failed start: the same ticket goes on a new socket at once, as long as the same control connection is
   up. That takes the closed socket's proof that nothing left on it (`StreamSocket.provedUnsent`). Without it the HELLO
   counts as sent, and the start goes the way of any other that failed, as after a REJECT that answers the HELLO.
+- A HELLO that still waits for its socket when the control connection drops is not taken back. If the socket opens after
+  all it leaves with the old ticket, as on any early socket: the server refuses that, and the start goes the usual way.
 
 REJECT `0x02` means this client still has a connection to the terminal. Right after a `restart()`
 that is the old socket, whose close the server hasn't handled yet, so the first start asks again

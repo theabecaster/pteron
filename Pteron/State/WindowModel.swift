@@ -400,8 +400,8 @@ final class WindowModel {
     /// Picks something to show on launch.
     func autoSelect() {
         if later { return selectLeftover() }
-        // Everything there is has been read, and nothing of it shows.
-        defer { if selection == nil, app.servers.allSatisfy(\.synced) { app.launchLeads(to: nil) } }
+        // The launch's computer has been read, and nothing of it shows, whatever the others still do.
+        defer { if selection == nil, app.servers.contains(where: { $0.synced && $0.control.opensTab }) { app.launchLeads(to: nil) } }
         #if DEBUG
         // `-secondWindow` alone: this window opens nothing real either.
         if SecondWindow.argument != nil, LaunchTab.autoOpen == nil { return }
