@@ -552,7 +552,10 @@ final class StickerPeelRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecke
     /// The pace from the next frame on. Any thread.
     func setPace(_ new: LaunchPace) { pace.withLock { $0 = new } }
 
-    /// Stops early (the splash went away). Any thread.
+    /// How long `cancel()` may go unseen where the link has stopped calling: for a layer in no window, and in the background.
+    private static let look: TimeInterval = 0.25
+
+    /// Stops early (the splash went away), also before the link is there. Any thread.
     func cancel() { cancelled.store(true, ordering: .relaxed) }
 
     private func renderLoop() {
@@ -561,8 +564,8 @@ final class StickerPeelRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecke
         link.delegate = self
         link.add(to: .current, forMode: .default)
         self.link = link
-        while running {
-            _ = RunLoop.current.run(mode: .default, before: .distantFuture)
+        while running, !cancelled.load(ordering: .relaxed) {
+            _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: Self.look))
         }
         link.invalidate()
         self.link = nil
