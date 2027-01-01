@@ -323,6 +323,9 @@ public protocol TerminalSink: AnyObject {
     /// Calls `done` once everything passed to the sink so far has been parsed into the screen.
     /// A sink that parses as it is fed calls it at once.
     @MainActor func streamWhenParsed(_ done: @escaping @MainActor () -> Void)
+    /// The pane is on screen for the first time and its screen is current, behind the fence. Shows that screen and calls
+    /// `done` once it is on the display. A sink that isn't drawn calls it when it is, or never.
+    @MainActor func streamPresents(_ done: @escaping @MainActor () -> Void)
     /// Whether the screen as parsed, its cursor and the modes that shape typed keys are the ones
     /// on show when the fence went up, which the sink kept on show. Asked once as the fence
     /// comes down with keys held over a screen that changed meanwhile: they go only if true.
@@ -332,6 +335,7 @@ public protocol TerminalSink: AnyObject {
 public extension TerminalSink {
     @MainActor func streamFence(_ up: Bool, screen: Bool) {}
     @MainActor func streamWhenParsed(_ done: @escaping @MainActor () -> Void) { done() }
+    @MainActor func streamPresents(_ done: @escaping @MainActor () -> Void) { done() }
     @MainActor func streamShowsScreenItHeld() -> Bool { false }
 }
 
@@ -562,8 +566,21 @@ public final class TerminalStream {
         start()
     }
 
-    /// The pane is on screen for the first time.
-    public func firstShown() { wasShown = true }
+    /// The pane is on screen for the first time, or again before that first showing was over (`isFirstShowing`). Nobody
+    /// has seen its screen, and its socket may have died unseen. So nothing typed is taken, Ctrl-C included, until
+    /// the pong to a ping of this moment is in, the claim is over and the sink has put the screen on the display.
+    public func firstShown() {
+        wasShown = true
+        isOnScreen = true
+        fence.showsFirst()
+        // Starting or unparking raises it.
+        guard !stopped else { return }
+        raiseFence()
+        arriveIfCurrent()
+    }
+
+    /// The pane was shown, and its first showing isn't over.
+    public var isFirstShowing: Bool { fence.isFirstShowing }
 
     /// What would go on by itself under a person's eyes ends here for a pane nobody has seen.
     private func unseenEnds() -> Bool {
@@ -838,6 +855,10 @@ public final class TerminalStream {
             self.pump()
             self.runWaiters()
         }
+        fence.present = { [weak self] done in
+            guard let sink = self?.sink else { return done() }
+            sink.streamPresents(done)
+        }
         fence.drained = { [weak self] done in
             guard let sink = self?.sink else { return done() }
             sink.streamWhenParsed(done)
@@ -884,7 +905,8 @@ public final class TerminalStream {
     public func resizedBehindFence() {
         claimEnded = now()
         fence.expectRedraw()
-        askAfterResize()
+        // The ping of a first showing may have left before this answer: it says nothing of what came with the new size.
+        if fence.isFirstShowing { arriveIfCurrent() } else { askAfterResize() }
     }
 
     /// The pane's size changed since the fence went up, or may have where this stream can't show it: a fresh one

@@ -353,7 +353,19 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
      stream. After our resize changed the size over a screen the user saw, the wait for the
      redraw's first byte is 700 ms (Our resize's redraw, below);
-  4. the engine has parsed everything fed (`streamWhenParsed`), and nothing came meanwhile.
+  4. the engine has parsed everything fed (`streamWhenParsed`), and nothing came meanwhile;
+  5. at a pane's first showing, that screen was on the display (below).
+- **A pane's first showing** (`TerminalStream.firstShown`): its stream ran before anybody looked at it (Parking, Panes
+  ahead), so its screen is whole and nobody has seen it. The keyboard may be up already, from the tab before or on the
+  desk. So until the fence is down nothing typed is taken, Ctrl-C included, also where the pane never goes quiet and in
+  mirror mode; what is typed is lost, with the notice.
+  - A ping leaves as the pane comes on screen, whatever came last: the socket may have died unseen. A claim's answer asks
+    once more.
+  - Then the host shows the screen (`TerminalSink.streamPresents`) and says when it was on the display: as the frame after
+    the first whole one begins. A claim, a wake or a new arrival meanwhile makes that screen an old one, and the next one
+    is shown and waited for in the same way.
+  - A pane that is left before that has its first showing still to come. Later returns are ordinary ones.
+  - It costs one round trip, or the claim's two and one more, and two frames. The redraw after a change of size is waited for as at any return.
 - **A pane that never goes quiet** (`yes`, a build log) would never pass 3, not even for Ctrl-C.
   So 300 ms after 1 and 2 hold, the fence comes down once the engine has parsed what it has.
 - **The arrival's pong.** What the server had still to say can take far longer than 40 ms to come:

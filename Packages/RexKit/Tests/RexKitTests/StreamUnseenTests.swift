@@ -189,6 +189,8 @@ final class StreamUnseenTests: XCTestCase {
         let out = await eventually { answer != nil }
         XCTAssertTrue(out)
         s.firstShown()
+        let current = await eventually { s.isCurrent }
+        XCTAssertTrue(current)
         s.send(text: "y")
         s.send(text: "\r")
         await settle()
