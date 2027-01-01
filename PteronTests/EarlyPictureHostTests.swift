@@ -947,8 +947,10 @@ final class EarlyPictureHostTests: XCTestCase {
             XCTAssertEqual(p.host.hasKeyboard, brings, name)
             if brings { XCTAssertTrue(p.host.term.inputAccessoryView === p.host.keyBar, "with ✎ on it") }
             XCTAssertEqual(p.host.showsPicture, !old, name)
+            var dropped = 0
+            p.stream.onInputDropped = { dropped += 1 }
             p.stream.send(text: "x\r")
-            XCTAssertFalse(p.stream.hasPendingInput, "\(name): nothing typed there is kept")
+            XCTAssertEqual(dropped, 1, "\(name): nothing typed there is kept, also not behind the fence")
             letGoOfTheKeyboard()
             p.host.stop()
             p.host.removeFromSuperview()

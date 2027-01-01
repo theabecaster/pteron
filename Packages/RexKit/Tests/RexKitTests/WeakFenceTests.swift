@@ -353,7 +353,8 @@ final class WeakFenceTests: XCTestCase {
                 if question == .none {
                     let ping = try XCTUnwrap(rig.sockets(of: rig.pane).last?.pings.last), down = try XCTUnwrap(rig.pane.fence.last)
                     // The sync's request leaves in the same turn, in front of it.
-                    XCTAssertLessThan(down.at - ping.sent, shape.roundTrip + 0.01, "\(what): one round trip and no quiet")
+                    XCTAssertLessThan(down.at - ping.sent, shape.roundTrip + 0.01, "\(what): one round trip")
+                    XCTAssertLessThan(down.at - (try XCTUnwrap(ping.pong)), 0.002, "\(what): and no quiet")
                 }
                 await rig.stop()
             }
