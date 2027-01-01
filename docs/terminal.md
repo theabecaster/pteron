@@ -653,7 +653,7 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     while it decelerates, and the terminal reports the same rows as a rebase. So
     `GhosttyScroller` starts every correction from the offset it last set or the user scrolled to
     (`place`), and an offset that changes between a new size and its layout is no scroll, even if
-    the size comes back first. Counted twice, a turn there and back (a wider grid has fewer rows)
+    the size comes back first (`contentLaidOutFor`). Counted twice, a turn there and back (a wider grid has fewer rows)
     under a finger or a flick left the view up in the scrollback, at the program's old frame, as
     if scrolled there.
   - A pane laid out outside a window (the view a fold leaves) claims nothing; back in a window it

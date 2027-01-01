@@ -18,16 +18,6 @@ final class GhosttyScrollSurface: UIScrollView {
         super.touchesBegan(touches, with: event)
     }
 
-    override var frame: CGRect {
-        get { super.frame }
-        set {
-            // UIKit pulls the offset inside the content for the new size in here, and a size that
-            // comes back before a layout is no reason to take that for a scroll.
-            if newValue.size != super.frame.size { scroller?.sizeChanges() }
-            super.frame = newValue
-        }
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         // Runs on every scroll step too; only a new size matters.
@@ -90,9 +80,9 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     /// says which a frame had applied).
     private(set) var lastRequest = 0
     private var applying = false
-    /// The surface size the content size and offset were last set for; zero from a change of its
-    /// size to the layout that follows.
-    fileprivate var contentLaidOutFor = CGSize.zero
+    /// The surface size the content size and offset were last set for. Nil once another size had an
+    /// effect, until the layout that follows: a size that comes back before it is not laid out.
+    fileprivate var contentLaidOutFor: CGSize?
     private var animating = false
     /// When a finger or the scroll's momentum last moved the scrollback (`TerminalScrollTouch`).
     private(set) var lastUserMove: CFTimeInterval?
@@ -202,6 +192,7 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
 
     private func refresh(_ snapshot: GhosttyScrollState.Snapshot) {
         state = snapshot
+        if surface.bounds.size != contentLaidOutFor { contentLaidOutFor = nil }
         applying = true
         defer { applying = false }
         let scale = scale
@@ -286,9 +277,6 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         core.onDirty?()
     }
 
-    /// The surface gets another size: until it is laid out, no offset is the user's.
-    func sizeChanges() { contentLaidOutFor = .zero }
-
     func layoutChanged() {
         contentLaidOutFor = surface.bounds.size
         refresh(state)
@@ -305,7 +293,11 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         // back inside the old content before `layoutChanged` runs. That isn't the user scrolling:
         // sent on, it would leave a taller view scrolled into history. `layoutChanged` puts the
         // offset where the terminal is.
-        guard !applying, surface.bounds.size == contentLaidOutFor else { return }
+        guard !applying else { return }
+        guard surface.bounds.size == contentLaidOutFor else {
+            contentLaidOutFor = nil
+            return
+        }
         place = surface.contentOffset.y
         if userMoving { lastUserMove = CACurrentMediaTime() }
         noteReading()
