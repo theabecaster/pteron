@@ -1638,6 +1638,8 @@ public final class TerminalStream {
             if fromSnapshot, control.linkIsSlow, !isOnScreen {
                 let turn = SnapshotTurns.Turn()
                 snapshotTurn = turn
+                // It would grow too old behind another's snapshot, with nobody to close it.
+                if control.snapshotTurns.isHeld { carried?.close(); carried = nil }
                 await control.snapshotTurns.take(turn)
                 // Whatever moved the stream on while it waited gave the turn back. A pane that
                 // came on screen gave its place up and goes on from here.

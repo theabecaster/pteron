@@ -121,7 +121,8 @@ has sent no HELLO 5 s after its upgrade (REJECT `0x05`, close 1002), pinged or n
   start and counts toward no backoff.
 - A ticket refused with `conflict` keeps the socket open through the wait for the session's
   attach (Reconnect), for what is left of the 4 s; the ticket asked after the attach goes on it.
-  The age limit, the wait's cap and a cancelled wait close it.
+  The age limit, the wait's cap and a cancelled wait close it, and so does a start that has to
+  wait for another pane's snapshot (`SnapshotTurns`).
 - Any other ticket failure closes the socket at once, and the start fails.
 - `stop()`, `park()`, `restart()`, a newer start and the background close it. No socket outlives
   its start.

@@ -37,11 +37,11 @@ final class StreamSnapshotTurnTests: XCTestCase {
 
     /// A pane's stream on the one host, started.
     @discardableResult
-    private func start(_ block: String, onScreen: Bool = true) -> TerminalStream {
+    private func start(_ block: String, onScreen: Bool = true, log: SleepLog = SleepLog()) -> TerminalStream {
         let s = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: block)
         let sink = Sink()
         s.sink = sink
-        SleepLog().attach(to: s)
+        log.attach(to: s)
         s.isOnScreen = onScreen
         streams[block] = s
         sinks[block] = sink
@@ -94,6 +94,29 @@ final class StreamSnapshotTurnTests: XCTestCase {
         let free = await eventually { !self.turns.isHeld }
         XCTAssertTrue(free, "the last one gave its turn back")
         XCTAssertEqual(turns.waitingCount, 0)
+    }
+
+    /// A socket kept through the wait for the attach doesn't wait for a turn too: nobody would close it in time.
+    func testASocketKeptForItsTicketIsClosedBeforeAWaitForTheTurn() async {
+        cellular()
+        link.failures["data.connect"] = [RexError(code: "conflict", message: "not attached", status: 409)]
+        let log = SleepLog()
+        log.held = [TerminalStream.attachWaitCap]
+        start("h1", onScreen: false, log: log)
+        let waits = await eventually { self.link.attachWaits.waiting == 1 }
+        XCTAssertTrue(waits)
+        // The refused start gave its turn back, so the next pane has it as the attach is answered.
+        start("h2", onScreen: false)
+        await wait(["h1", "h2"])
+        XCTAssertFalse(link.sockets[0].closed, "kept for the attach")
+        link.attachWaits.attach(["session:test"])
+        let behind = await eventually { self.turns.waitingCount == 1 }
+        XCTAssertTrue(behind)
+        XCTAssertTrue(link.sockets[0].closed)
+        finishSnapshot(1)
+        await wait(["h1", "h2", "h1"])
+        XCTAssertEqual(link.sockets.count, 3, "its ticket goes on a socket of its own")
+        log.release(TerminalStream.attachWaitCap)
     }
 
     func testAPaneThatComesOnScreenWhileItWaitsStartsThen() async {
