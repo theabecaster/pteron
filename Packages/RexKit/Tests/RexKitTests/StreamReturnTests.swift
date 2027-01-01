@@ -141,6 +141,30 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(link.sockets[1].resumeCount, UInt64(Wire.opening.count) + 2)
     }
 
+    /// The socket failed, and nothing else says so. It has half a second, whatever comes, is asked or is
+    /// unread meanwhile.
+    func testASocketWhosePingFailedIsGoneAfterItsOneWait() async {
+        for meanwhile in ["nothing", "a byte", "another question", "nobody reads"] {
+            let link = FakeLink()
+            let (s, _, log) = await current(link)
+            if meanwhile == "nobody reads" { s.pauseReading() }
+            link.sockets[0].pingPlan = .failAlone
+            s.wake()
+            await settle()
+            link.sockets[0].pingPlan = .held
+            if meanwhile == "a byte" { link.sockets[0].push([0x61]) }
+            if meanwhile == "another question" { link.connect() }
+            await settle()
+            XCTAssertFalse(link.sockets[0].aborted, meanwhile)
+            log.release(s.wakeGrace)
+            await settle()
+            XCTAssertTrue(link.sockets[0].aborted, meanwhile)
+            s.resumeReading()
+            let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].isResume }
+            XCTAssertTrue(resumed, meanwhile)
+        }
+    }
+
     // MARK: The judgement
 
     func testASocketIsKeptWhileItsBytesComeAndForAMinuteAtMost() async {

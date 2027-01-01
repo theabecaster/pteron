@@ -1363,11 +1363,7 @@ public final class TerminalStream {
         Task { [weak self] in
             let answered = (try? await socket.pingBehindMessages()) != nil
             guard let self, self.ws === socket, let check = self.check else { return }
-            guard answered else {
-                // The socket failed. `receive` hands out what came before that, then fails too and handles the
-                // drop. An `abort` now would throw those messages away, and the RESUME ask for them again.
-                return check.ping == serial ? self.judge(after: self.wakeGrace) : ()
-            }
+            guard answered else { return check.ping == serial ? self.dropFailed(socket) : () }
             self.pongs &+= 1
             let took = self.now() - left, late = self.shortest.map { $0 + Self.latePong } ?? Self.lateFirstPong
             // Without output in front of it, or shorter than any other.
@@ -1382,6 +1378,19 @@ public final class TerminalStream {
             // next `wake()` checks anew.
             guard self.owesNothing, !self.keptFrame else { return }
             self.fence.arrived(still: check.after == .reconnect)
+        }
+    }
+
+    /// The ping of `socket` failed, so the socket did. `receive` hands out what came before that, then fails
+    /// too and handles the drop. An `abort` now would throw those messages away, and the RESUME ask for them
+    /// again. Nothing renews the time it has for that, and a reader that is paused doesn't stop it.
+    private func dropFailed(_ socket: any StreamSocket) {
+        let myGen = gen, sleep = self.sleep, grace = wakeGrace
+        Task { [weak self] in
+            await sleep(grace)
+            // In the background nothing is dropped: the return asks again.
+            guard let self, !self.control.suspended || self.control.policy.worksInBackground else { return }
+            self.drop(socket, gen: myGen)
         }
     }
 

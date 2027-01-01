@@ -252,6 +252,8 @@ final class FakeSocket: StreamSocket {
 
     enum PingPlan {
         case answer, fail, silent
+        /// The ping fails, and the socket says nothing else of it.
+        case failAlone
         /// Each ping waits for the test's `pong()`, or fails with the socket.
         case held
         /// The ping goes through `awaitPong()` to a task that calls its handler as URLSession
@@ -282,6 +284,7 @@ final class FakeSocket: StreamSocket {
             // A dead connection fails the waiting receive too.
             deliver(.failure(URLError(.networkConnectionLost)))
             throw URLError(.networkConnectionLost)
+        case .failAlone: throw URLError(.networkConnectionLost)
         case .silent:
             // A half-open connection: no answer, ever.
             try await Task.sleep(for: .seconds(3600))
