@@ -1,10 +1,18 @@
 import Foundation
+import os
 @testable import RexKit
 
 /// A clock that only moves when a test moves it. Waits and timers end in the order they fall due.
 @MainActor
 final class FakeControlClock: ControlClock {
-    private(set) var now = Date(timeIntervalSinceReferenceDate: 0)
+    private(set) var now = Date(timeIntervalSinceReferenceDate: 0) {
+        didSet {
+            let new = now.timeIntervalSinceReferenceDate
+            seconds.withLock { $0 = new }
+        }
+    }
+    private nonisolated let seconds = OSAllocatedUnfairLock(initialState: 0.0)
+    nonisolated var uptime: Double { seconds.withLock { $0 } }
     /// Every wait asked for, in seconds, in order.
     private(set) var asked: [Double] = []
     private var sleepers: [(id: Int, due: Date, wake: CheckedContinuation<Void, Never>)] = []

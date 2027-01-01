@@ -48,6 +48,12 @@ final class ServerEventsTests: XCTestCase {
                 get { lock.withLock { failing } }
                 set { lock.withLock { failing = newValue } }
             }
+            private var failingOnce: Set<String> = []
+            func failStatusOnce(_ block: String) { lock.withLock { _ = failingOnce.insert(block) } }
+            /// Whether the read that came now fails.
+            func failsStatus(_ block: String) -> Bool {
+                lock.withLock { failingOnce.remove(block) != nil || failing.contains(block) }
+            }
             private var refused = false
             /// The bootstrap answers with an error.
             var refusesSync: Bool {
@@ -104,6 +110,7 @@ final class ServerEventsTests: XCTestCase {
                                       notifier: model.notifier, deviceID: "a1b2c3d4",
                                       governor: ReconnectGovernor(policy: policy))
             script(creators: creators ?? .result(ServerEventsTests.creators()))
+            on3G(false)
         }
 
         private func script(creators: FakeRexServer.Reply) {
@@ -135,7 +142,7 @@ final class ServerEventsTests: XCTestCase {
                     return .result(["sessions": listed.value.map { ["session_id": $0, "label": "label \($0)"] }])
                 case "\(ServerEventsTests.terminal).program_status":
                     let block = r.payload.str("block_id") ?? ""
-                    if listed.failStatus.contains(block) { return .error(code: "internal", status: 500) }
+                    if listed.failsStatus(block) { return .error(code: "internal", status: 500) }
                     return listed.status(block).map { .result(["records": $0]) }
                 default:
                     return nil
@@ -161,6 +168,8 @@ final class ServerEventsTests: XCTestCase {
         func setAttach(_ session: String, _ reply: FakeRexServer.Reply?) { listed.setAttach(session, reply) }
         /// Makes these blocks' status reads fail.
         func failStatus(_ blocks: Set<String>) { listed.failStatus = blocks }
+        /// Makes this block's next status read fail, and no other.
+        func failStatusOnce(_ block: String) { listed.failStatusOnce(block) }
         /// Gives a block these status records; nil gives it the usual one again.
         func setStatus(_ block: String, _ records: [JSONObject]?) { listed.setStatus(block, records) }
         /// Places another pane in session 1's first tab, in a newer view.
@@ -178,6 +187,13 @@ final class ServerEventsTests: XCTestCase {
         func setInstance(_ id: String) { listed.instance = id }
         /// The configuration file the next bootstrap names.
         func setConfigHash(_ hash: String?) { listed.configHash = hash }
+
+        /// The phone is on 3G, or back on a quick Wi-Fi. How long a trip takes is told and not waited for, so a busy
+        /// machine is no slow link.
+        func on3G(_ on: Bool = true) {
+            server.control.tripForTesting = on ? 0.2 : 0.02
+            server.control.pathChanged(satisfied: true, expensive: on, interfaceChanged: false)
+        }
 
         /// Connects and waits until the sync has made its last call. On a busy machine the first
         /// connection to the fake has gone unanswered, and the app's retry was in more than 15 s
@@ -2152,7 +2168,7 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertNil(OfflineAction.secondary(for: .updateServer))
     }
 
-    // MARK: A sync's reads: all at once on Wi-Fi, four at a time on cellular
+    // MARK: A sync's reads: all at once on a fast link, in turns on a slow one
 
     private static let metaReads = ["program_status", "title", "process"]
 
@@ -2175,11 +2191,6 @@ final class ServerEventsTests: XCTestCase {
         return rig
     }
 
-    /// The phone moves to cellular, as `NetworkWatch` tells the connection.
-    private func cellular(_ rig: Rig, _ on: Bool = true) {
-        rig.server.control.pathChanged(satisfied: true, expensive: on, interfaceChanged: false)
-    }
-
     /// On Wi-Fi a sync is as it always was: 8 attaches in one turn, then 48 reads in one turn,
     /// and nothing goes through the gate.
     func testOnWiFiASyncGoesThroughNoGate() async throws {
@@ -2193,17 +2204,19 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(rig.server.views.count, 8)
     }
 
-    /// On cellular at most four are under way, the session on screen first, and every read is
+    /// On a slow link the reads take turns, sixteen at most, the session on screen first, and every read is
     /// still made.
-    func testOnCellularASyncKeepsAtMostFourReadsUnderWayAndReadsTheSessionOnScreenFirst() async throws {
+    func testOnASlowLinkASyncsReadsTakeTurnsAndTheSessionOnScreenComesFirst() async throws {
         let rig = try await eightSessions()
         defer { rig.stop() }
-        cellular(rig)
+        rig.on3G()
+        XCTAssertEqual(rig.server.syncCalls.limit, 4, "the link has shown nothing yet")
         XCTAssertTrue(rig.server.gatesSync)
         rig.fake.forget()
         await rig.server.bootstrap()
-        XCTAssertEqual(rig.server.syncCalls.limit, 4)
-        XCTAssertEqual(rig.server.syncCalls.peak, 4, "four at a time, never more")
+        XCTAssertEqual(rig.server.control.callWidth, 16, "no read waited behind the others")
+        XCTAssertEqual(rig.server.syncCalls.limit, 16)
+        XCTAssertEqual(rig.server.syncCalls.peak, 16, "never more")
         XCTAssertEqual(rig.server.syncCalls.total, 8 + 48)
         XCTAssertEqual(rig.server.syncCalls.inFlight, 0)
         XCTAssertEqual(rig.fake.count("session.attach"), 8)
@@ -2219,22 +2232,26 @@ final class ServerEventsTests: XCTestCase {
     func testAChangeOfPathInTheMiddleOfASyncStrandsNoRead() async throws {
         let rig = try await eightSessions()
         defer { rig.stop() }
-        cellular(rig)
+        rig.on3G()
         rig.fake.forget()
         let server = rig.server
+        rig.fake.hold(Self.metaReads.map { "\(Self.terminal).\($0)" })
         let sync = Task { @MainActor in await server.bootstrap() }
-        _ = await eventually { self.metaCount(rig) >= 6 }
-        XCTAssertLessThan(metaCount(rig), 48, "reads still wait")
-        cellular(rig, false)
+        await wait("the first four, with 44 behind them") { self.metaCount(rig) == 4 && rig.server.syncCalls.total == 8 + 5 }
+        rig.on3G(false)
+        await wait("as many as a fast link takes") { self.metaCount(rig) == 16 }
+        rig.fake.release()
         await sync.value
         XCTAssertEqual(metaCount(rig), 48, "every one was made")
         XCTAssertEqual(rig.server.syncCalls.inFlight, 0)
-        XCTAssertEqual(rig.server.syncCalls.peak, 4)
+        XCTAssertLessThanOrEqual(rig.server.syncCalls.peak, 16)
         // And back on cellular in the middle of a Wi-Fi sync: that one is not gated either way.
         rig.fake.forget()
+        rig.fake.hold(["session.attach"])
         let wifi = Task { @MainActor in await server.bootstrap() }
-        _ = await eventually { rig.fake.count("session.attach") >= 1 }
-        cellular(rig)
+        await wait("every attach") { rig.fake.count("session.attach") == 8 }
+        rig.on3G()
+        rig.fake.release()
         await wifi.value
         XCTAssertEqual(rig.fake.count("session.attach"), 8)
         XCTAssertEqual(rig.server.syncCalls.inFlight, 0)
@@ -2245,28 +2262,23 @@ final class ServerEventsTests: XCTestCase {
     func testReadsThatWaitedOnALostConnectionAreNotSentOnTheNextOne() async throws {
         let rig = try await eightSessions()
         defer { rig.stop() }
-        cellular(rig)
+        rig.on3G()
         rig.fake.forget()
         let server = rig.server
+        rig.fake.hold(Self.metaReads.map { "\(Self.terminal).\($0)" })
         let sync = Task { @MainActor in await server.bootstrap() }
-        _ = await eventually { self.metaCount(rig) >= 4 }
-        let before = metaCount(rig)
-        XCTAssertLessThan(before, 24, "most reads still wait")
+        await wait("the first four, with 44 behind them") { self.metaCount(rig) == 4 && rig.server.syncCalls.total == 8 + 5 }
         rig.fake.dropAll()
+        rig.fake.release()
         await sync.value
         _ = await eventually { server.connectionSerial == 2 && server.control.state == .connected }
-        // Until every sync that followed is done.
-        var last = -1
-        _ = await eventually {
-            let now = self.metaCount(rig) + rig.fake.count("client.keymap")
-            defer { last = now }
-            return now == last && server.syncCalls.inFlight == 0 && server.synced
-        }
+        // Until the sync that followed is done: the lost one never came to the keymap.
+        await rig.settle()
         try? await Task.sleep(for: .milliseconds(300))
         // Each sync on the new connection makes 8 attaches and 48 reads of its own.
         let syncs = (rig.fake.count("session.attach") - 8) / 8
         XCTAssertGreaterThanOrEqual(syncs, 1)
-        XCTAssertLessThanOrEqual(metaCount(rig), before + 4 + 48 * syncs,
+        XCTAssertLessThanOrEqual(metaCount(rig), 4 + 48 * syncs,
                                  "the lost sync's waiting reads were dropped, not sent")
     }
 

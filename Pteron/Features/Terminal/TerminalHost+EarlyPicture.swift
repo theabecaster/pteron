@@ -20,6 +20,8 @@ final class EarlyPicture {
     /// Whether the link to the pane's computer is slow: at once if it is, never, and no timer, if it is not.
     /// Nil while nobody knows: what comes after READY decides (`HistoryPace`).
     var linkIsSlow: () -> Bool? = { nil }
+    /// The picture on its way is made because the link is slow, and not because its history is late.
+    fileprivate var goesByLink = false
     /// The app's one picture (`TerminalHostPool`).
     var turn = EarlyPictureTurn()
 
@@ -180,7 +182,10 @@ extension TerminalHost {
         early.work = nil
         let slow = early.linkIsSlow()
         guard slow != false, isInUse, let next = early.pace?.next else { return }
-        if slow ?? own { return makePicture() }
+        if slow ?? own {
+            early.goesByLink = slow == true
+            return makePicture()
+        }
         lookForPicture(after: next - early.now())
     }
 
@@ -277,6 +282,8 @@ extension TerminalHost {
             guard let self, self.early.job === job else { return }
             self.early.job = nil
             guard let picture, self.bounds.width == width else { return self.early.ready = nil }
+            // The link turned out to be fast meanwhile: the history may be here in a moment.
+            if self.early.goesByLink, self.early.linkIsSlow() != true { return self.lookForPicture(slow: false) }
             guard self.mayCover() else { return }
             self.show(picture)
         }

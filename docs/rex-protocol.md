@@ -16,8 +16,8 @@ app relies on; update it when you use a new method or event.
   (`kind`, `platform`, `name` "Pteron", `version`, `label` = device name) and
   `reconnect_token` when resuming, and no `api_min_revision` (see API revisions). The server
   answers `welcome` with `client.id`, `client.reconnect_token`, `limits.max_message_bytes` and
-  the revisions. A welcome that answers a hello with a token also says `resumed`: true when the
-  server continued the client (same ID, attachments and streams), false or left out when it
+  the revisions. A welcome that answers a hello with a token also has `client.resumed`: true when the
+  server continued the client (same ID, attachments and streams), left out (Rex 1.0.1) or false when it
   started a new one with a new ID (the token was unknown or expired). The app counts the new
   clients (`RexControl.clientGeneration`): a pane's stream opened under an earlier client is not
   resumed (docs/terminal.md, Reconnect). A welcome that doesn't name
@@ -129,7 +129,10 @@ and 19 connect at their own revision and have no `program_resume_records` at all
 - `own_block` and `disown_block` need the caller attached to the session. Before the client's
   `session.bootstrap` the answer is `conflict` (409, "stream is not attached to session …");
   after it and before `session.attach` is answered it is `bad_request` (400, "the caller must be
-  a client attached to the session"). The app sends neither before the attach is answered.
+  a client attached to the session"). The app sends neither before the attach is answered
+  on this connection, also where the server went on with its client: `session_destroyed {session_id}`
+  detaches every client, and a session that was closed meanwhile and brought back has the same IDs and
+  nobody attached.
   - `reason` says why the owner changed (`BlockOwnerChange.Reason`): `create` (the new owner
     made the block), `take` or `request` (the new owner called `own_block` with that mode),
     `disown` (the previous owner called `disown_block`), `lost` (the previous owner's

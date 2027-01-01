@@ -623,6 +623,19 @@ final class NewTaskModelTests: XCTestCase {
         XCTAssertEqual(rig.fake.count("\(Self.terminal).list_dir"), 4, "once per connection")
     }
 
+    /// With an agent known, the lists are a matter of what they cost: cellular does without them, a slow Wi-Fi doesn't.
+    func testWithAnAgentKnownOnlyCellularLeavesTheLookOut() async throws {
+        try await connect()
+        let server = rig.server, control = server.control
+        server.prefs.taskAgents[PathRecents.key(server: server.id, host: nil)] = [AgentKind.claude.rawValue]
+        control.tripForTesting = 0.2
+        control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+        XCTAssertNil(server.agentLook())
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        await wait("the slow Wi-Fi to be measured") { control.linkIsSlow }
+        XCTAssertNotNil(server.agentLook())
+    }
+
     /// One folder never answers: what the others hold shows, and no sheet asks for it again.
     func testAnUnansweredListingHoldsNothingUp() async throws {
         try await connect()

@@ -760,12 +760,12 @@ public final class TerminalStream {
     /// - never for another creator's pane, which has no such method;
     /// - never when `marked`: the shell sends OSC 133, and its marks say where input is read;
     /// - otherwise one read, outside the input queue (its order against writes does not
-    ///   matter). On a costly path it goes through the sync's gate as a call for the user: at
+    ///   matter). On a slow link it goes through the sync's gate as a call for the user: at
     ///   once, ahead of every sync read, which yield a place to it.
     public func inputMode(marked: Bool) async -> EchoInputMode? {
         guard let gate = echoGate, gate.effective != .off, !marked, BlockCall.isShell(creator: creator) else { return nil }
         let reply: JSONObject?
-        if control.onExpensivePath, let syncCalls {
+        if control.linkIsSlow, let syncCalls {
             reply = await syncCalls.run(priority: .user) { try? await self.blockCall("com.superlogical.terminal.input_mode") }
         } else {
             reply = try? await blockCall("com.superlogical.terminal.input_mode")
@@ -1987,11 +1987,13 @@ public final class TerminalStream {
                 screenGiven()
             }
 
-            // On cellular, the unseen panes of a host get their fresh snapshots one at a time
-            // (`SnapshotTurns`). A pane on screen never waits here, and on Wi-Fi nothing does.
-            if fromSnapshot, control.onExpensivePath, !isOnScreen {
+            // On a slow link, the unseen panes of a host get their fresh snapshots one at a time
+            // (`SnapshotTurns`). A pane on screen never waits here, and on a fast link nothing does.
+            if fromSnapshot, control.linkIsSlow, !isOnScreen {
                 let turn = SnapshotTurns.Turn()
                 snapshotTurn = turn
+                // It would grow too old behind another's snapshot, with nobody to close it.
+                if control.snapshotTurns.isHeld { carried?.close(); carried = nil }
                 await control.snapshotTurns.take(turn)
                 // Whatever moved the stream on while it waited gave the turn back. A pane that
                 // came on screen gave its place up and goes on from here.

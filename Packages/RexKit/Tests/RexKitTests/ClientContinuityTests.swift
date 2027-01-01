@@ -47,15 +47,15 @@ final class ClientContinuityTests: XCTestCase {
         XCTAssertEqual(waits.waiting, 0)
     }
 
-    func testANewClientIsAttachedToNothingAndThoseWhoWaitKeepWaiting() {
+    func testANewConnectionHasNothingAttachedAndThoseWhoWaitKeepWaiting() {
         let waits = AttachWaits()
         waits.attach(["session:a"])
         var heard: [Bool] = []
         XCTAssertNotNil(waits.wait(for: "session:b") { heard.append($0) })
-        waits.newClient()
+        waits.newConnection()
         XCTAssertEqual(waits.attached, [])
         XCTAssertEqual(waits.waiting, 1)
-        XCTAssertNotNil(waits.wait(for: "session:a") { heard.append($0) }, "attached to the old client only")
+        XCTAssertNotNil(waits.wait(for: "session:a") { heard.append($0) }, "attached on the old connection only")
         waits.attach(["session:a", "session:b"])
         XCTAssertEqual(heard.count, 2)
         XCTAssertTrue(heard.allSatisfy { $0 })
@@ -77,7 +77,7 @@ final class ClientContinuityTests: XCTestCase {
         XCTAssertEqual(waits.waiting, 0)
     }
 
-    func testAWaitThatRanToItsCapLetsTheNextCallGoUntilANewClient() {
+    func testAWaitThatRanToItsCapLetsTheNextCallGoUntilANewConnection() {
         let waits = AttachWaits()
         XCTAssertFalse(waits.mayCall("session:a"))
         var heard: [Bool] = []
@@ -89,8 +89,8 @@ final class ClientContinuityTests: XCTestCase {
         waits.giveUp(id!)
         XCTAssertEqual(heard, [false], "a wait that has ended is left alone")
         XCTAssertNotNil(waits.wait(for: "session:a") { heard.append($0) }, "a stream's own wait is as before: not attached")
-        waits.newClient()
-        XCTAssertFalse(waits.mayCall("session:a"), "a new client: its attach is waited for again")
+        waits.newConnection()
+        XCTAssertFalse(waits.mayCall("session:a"), "a new connection: its attach is waited for again")
         waits.attach(["session:a"])
         XCTAssertTrue(waits.mayCall("session:a"))
         XCTAssertEqual(waits.unseen, [])
@@ -148,7 +148,7 @@ final class ControlClientTests: XCTestCase {
 
     private func welcome(id: String, resumed: Bool?) {
         let said = resumed.map { #","resumed":\#($0)"# } ?? ""
-        sockets.last.deliver(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"\#(id)","reconnect_token":"t"}\#(said)}"#)
+        sockets.last.deliver(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"\#(id)","reconnect_token":"t"\#(said)}}"#)
     }
 
     /// The connection is lost and the next attempt's socket is open, waiting for its welcome.
@@ -341,6 +341,50 @@ final class ControlClientTests: XCTestCase {
         await pump()
         XCTAssertEqual(said, [false], "waiting for the new client's attach")
         XCTAssertEqual(control.attachWaits.waiting, 1)
+    }
+
+    /// Also a client that is gone on with: while it was away another client may have closed the session and brought it
+    /// back, attached to nobody.
+    func testEveryWelcomeForgetsWhatWasAttachedAndWhatAWaitGaveUpOn() async {
+        let control = control!, cap = Cap()
+        await connect()
+        control.attachWaits.attach(["session:a"])
+        let waited = Task { @MainActor in await control.mayCall(attachedTo: "session:b", sleep: { await cap.sleep($0) }) }
+        await pump()
+        cap.pass()
+        let gaveUp = await waited.value
+        XCTAssertFalse(gaveUp)
+        XCTAssertTrue(control.attachWaits.mayCall("session:b"))
+        await dropAndDial()
+        welcome(id: "client:1", resumed: true)
+        await pump()
+        XCTAssertFalse(control.attachWaits.mayCall("session:a"))
+        XCTAssertFalse(control.attachWaits.mayCall("session:b"))
+    }
+
+    /// The server detaches everyone from a session that is closed, and Undo brings it back attached to nobody. Its event
+    /// may come ahead of the answer to an attach that was asked before.
+    func testAnAttachmentEndsWithItsSession() async throws {
+        let control = control!
+        await connect()
+        control.attachWaits.attach(["session:a", "session:b"])
+        for late in [false, true] {
+            if late {
+                Task { @MainActor in _ = try? await control.call("session.attach", ["session_id": "session:a"]) }
+                await pump()
+            }
+            sockets.last.deliver(#"{"type":"event","seq":1,"payload":{"type":"session_destroyed","payload":{"session_id":"session:a"}}}"#)
+            await pump()
+            if late { try answerLast() }
+            await pump()
+            XCTAssertFalse(control.attachWaits.mayCall("session:a"), "an attach asked before: \(late)")
+            XCTAssertTrue(control.attachWaits.mayCall("session:b"))
+        }
+        Task { @MainActor in _ = try? await control.call("session.attach", ["session_id": "session:a"]) }
+        await pump()
+        try answerLast()
+        await pump()
+        XCTAssertTrue(control.attachWaits.mayCall("session:a"), "asked since")
     }
 
     func testTheBackgroundAndAStopEndEveryWait() async {

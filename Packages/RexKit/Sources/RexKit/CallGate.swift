@@ -2,9 +2,10 @@ import Foundation
 
 /// Lets at most `limit` of a connection's sync calls be under way at once, in the order they
 /// were asked for. A sync sends one call for every session and three for every pane in one
-/// turn: a hundred requests and their answers at once. On cellular that goes through the
-/// phone's tunnel ahead of the pane on screen, so there the app sends them through this gate,
-/// four at a time, the tab on screen first. On Wi-Fi the app does not use it.
+/// turn: a hundred requests and their answers at once. On a slow link those go ahead of the pane on
+/// screen and of what the person types, so there the app sends them through this gate, the tab on
+/// screen first: four at a time, and up to sixteen as the link shows that it can take them
+/// (`RexControl.callWidth`). On a fast link the app does not use it.
 ///
 /// Only the reads of a sync wait here. What the user does (typing, a tap, an action) never does.
 /// A read made for what the user is typing (`Priority.user`) starts at once, however many sync
@@ -14,9 +15,31 @@ import Foundation
 /// A call that waits its turn starts when one ahead of it ends, and a control call always ends:
 /// with its answer, or with the connection (`RexControl` fails every waiting call on a drop). So
 /// the gate needs no timer.
+///
+/// The order is the order in which the gate lets them through. Where one call's end or a wider limit lets several
+/// through in one turn, one of `each` may reach the socket a turn after a `run` that stood behind it: no read of a
+/// sync depends on another's place.
 @MainActor
 public final class CallGate {
-    public let limit: Int
+    /// What a read has of a measured gate while it is out.
+    @MainActor private final class Place { var hasAsked = false }
+    @TaskLocal private static var place: Place?
+
+    /// Whether the call made now is the one a read of a measured gate has its place for: what it starts besides, or
+    /// makes of the answer, is no read of the gate. True once for each place.
+    static func takesPlace() -> Bool {
+        guard let place, !place.hasAsked else { return false }
+        place.hasAsked = true
+        return true
+    }
+
+    /// How many may be under way. Raised, those that wait start in this turn; lowered, those under way end first.
+    public var limit: Int {
+        didSet {
+            limit = max(1, limit)
+            admit()
+        }
+    }
     /// Sync calls under way now, and the most there have been at once.
     public private(set) var inFlight = 0
     public private(set) var peak = 0
@@ -25,6 +48,7 @@ public final class CallGate {
     /// Calls for the user under way now. They never wait.
     public private(set) var userInFlight = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let isMeasured: Bool
 
     public enum Priority: Sendable {
         /// A sync's read: at most `limit` at once, in the order asked.
@@ -33,8 +57,11 @@ public final class CallGate {
         case user
     }
 
-    public init(limit: Int = ReconnectPolicy.standard.syncCalls) {
+    /// `isMeasured`: its reads show how many calls the connection takes at once (`RexControl.callWidth`), which a
+    /// connection's one gate that follows that width asks for.
+    public init(limit: Int = ReconnectPolicy.standard.syncCalls, isMeasured: Bool = false) {
         self.limit = max(1, limit)
+        self.isMeasured = isMeasured
     }
 
     /// A sync read is under way or waits its turn.
@@ -57,7 +84,7 @@ public final class CallGate {
         }
         await enter()
         defer { leave() }
-        return try await body()
+        return try await Self.$place.withValue(isMeasured ? Place() : nil) { try await body() }
     }
 
     /// Runs `body` for every item, starting them in the items' order with at most `limit` under
@@ -68,7 +95,7 @@ public final class CallGate {
         for item in items {
             await enter()
             tasks.append(Task { @MainActor in
-                await body(item)
+                await Self.$place.withValue(self.isMeasured ? Place() : nil) { await body(item) }
                 self.leave()
             })
         }

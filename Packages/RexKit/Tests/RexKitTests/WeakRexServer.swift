@@ -148,9 +148,10 @@ final class WeakRexServer {
             clients.append(Client(id: id, token: next, socket: socket))
         }
         welcomes.append((id, known != nil))
+        var client: JSONObject = ["id": id, "reconnect_token": next]
+        if known != nil { client["resumed"] = true }
         socket.push(JSONCodec.data([
-            "type": "welcome", "protocol": "rex.control.v1", "api_revision": RexControl.apiRevision, "resumed": known != nil,
-            "client": ["id": id, "reconnect_token": next] as JSONObject,
+            "type": "welcome", "protocol": "rex.control.v1", "api_revision": RexControl.apiRevision, "client": client,
             "limits": ["max_message_bytes": 1 << 20] as JSONObject,
         ] as JSONObject))
     }

@@ -5,8 +5,8 @@ import Foundation
 /// A control connection that drops without a close frame leaves its client on the server for a
 /// while: the client keeps its ID, its attachments and the streams it opened, and the next
 /// connection continues it by sending the last welcome's reconnect token. The welcome then says
-/// `resumed: true`. A token the server no longer knows starts a new client instead, with a new
-/// ID and `resumed` false or left out: the old client has left the server, and the server
+/// `resumed: true` inside its `client`. A token the server no longer knows starts a new client instead,
+/// with a new ID and `resumed` left out (Rex 1.0.1) or false: the old client has left the server, and the server
 /// stops the streams a client opened when that client leaves. A RESUME for one of them is
 /// refused, with certainty.
 ///
@@ -47,6 +47,9 @@ final class AttachWaits {
     /// this connection's calls don't show (an older server, an attach by another call). A call
     /// for one of them is not held back again, so the server's own answer decides.
     private(set) var unseen: Set<String> = []
+    /// How often each session was closed on this connection. An attach asked before its last end is no attachment to
+    /// the session that Undo brings back under the same ID.
+    private(set) var endings: [String: Int] = [:]
     private var waiters: [Int: (session: String, done: @MainActor (Bool) -> Void)] = [:]
     private var nextID = 0
 
@@ -62,10 +65,16 @@ final class AttachWaits {
         }
     }
 
-    /// A new client: it is attached to nothing yet. Those who wait keep waiting for its attach.
-    func newClient() {
-        attached = []
-        unseen = []
+    /// A new connection: nothing is attached on it yet. What its client was attached to before a gap, if the server
+    /// went on with it, is no proof: another client may have closed the session meanwhile and brought it back,
+    /// attached to nobody. Those who wait keep waiting for this connection's attach.
+    func newConnection() { (attached, unseen, endings) = ([], [], [:]) }
+
+    /// The session was closed, which detaches everyone.
+    func ended(_ session: String) {
+        attached.remove(session)
+        unseen.remove(session)
+        endings[session, default: 0] += 1
     }
 
     /// Whether a call that needs `session` attached may leave now: the session is attached, or
