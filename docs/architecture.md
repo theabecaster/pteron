@@ -973,10 +973,12 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   the actions the app declares with this call by client. A server without a file, or one that named no client, is always asked.
 - **On a slow link a sync's reads take turns** (`CallGate`, `ServerConnection.syncCalls`): four at a time on a new
   connection or route and after a return, sixteen at most (`RexControl.callWidth`, `LinkSpeed.width`). The width doubles
-  each time as many reads as it lets through came back with none that waited behind the others (100 ms over the shortest
-  trip), and halves when one did wait, in the turn that shows it. Only the gate's own short reads say so, never another
-  call or a long one such as an attach. So 3G has sixteen under way after two round trips of them, and a link of one bar,
-  where each answer waits for the one before, stays near four. They are: one `session.attach` for each session the sync's answer lacks, then `program_status`,
+  each time as many reads as it lets through came back with none that waited behind the others (their trips differ by
+  100 ms at most), and halves when one did wait, in the turn that shows it. The next count then begins once none of its
+  reads is out: on a full link each read leaves as another is back, and they all take alike. Only this gate's own short
+  reads say so (`CallGate.isMeasured`), never another call or a long one such as an attach, and reads that came back
+  while a long answer was on its way, or after a large one they were asked before, don't count. So 3G has sixteen under way after two round trips of them, and a link of one bar,
+  where each answer waits for the one before, stays at four. They are: one `session.attach` for each session the sync's answer lacks, then `program_status`,
   `title` and `process` for each pane on screen, `program_status` for every other pane, their
   `title` and `process`, the creators' list, and each pane's `ports`. A pane's statuses are applied
   when they are in, its title and process when all three are. Whether a batch of reads is gated is asked once where

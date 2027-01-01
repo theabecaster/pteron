@@ -15,7 +15,7 @@ struct LinkSpeed {
     static let inARow = 3
     /// The slow ones take this long at least, with no longer gap between two of them.
     static let slowSpell = 5.0
-    /// An answer this much later than the shortest trip waited behind others.
+    /// A window's reads whose trips differ by more than this waited behind each other.
     static let queued = 0.1
     /// A longer answer takes its own time on the line, and the time of those right behind it.
     static let shortAnswer = 4096
@@ -28,7 +28,11 @@ struct LinkSpeed {
     /// The gate's reads that are out, by request, and those of them that have yet to come back for the width to
     /// double: all that were out as it was full.
     private var reads: Set<String> = [], window: Set<String> = []
-    private var shortest = Double.infinity
+    /// The window's shortest and longest trip so far.
+    private var shortest = Double.infinity, longest = 0.0
+    /// A window waited. On a full link each read then leaves as another is back, and their trips are alike however long
+    /// they wait, so the next window begins only once all of them are back.
+    private var isFull = false
     /// What was sent before this says nothing: it went another way, over another socket, or before the app was away.
     private var since = -Double.infinity
     /// When the last large answer was in.
@@ -65,40 +69,41 @@ struct LinkSpeed {
     }
 
     private mutating func forget(at now: Double) {
-        (since, row, shortest) = (now, nil, .infinity)
-        narrow(to: least)
+        (since, row) = (now, nil)
+        startNarrow()
     }
 
-    /// What is out now tells nothing of the new width.
-    private mutating func narrow(to width: Int) { (self.width, reads, window) = (max(least, width), [], []) }
+    /// What is out now tells nothing of the width.
+    private mutating func startNarrow() { (width, reads, window, isFull) = (least, [], [], false) }
 
     /// A read of the gate leaves, as request `id`.
     mutating func leaves(_ id: String) {
+        if reads.isEmpty { isFull = false }
         reads.insert(id)
-        if window.isEmpty, reads.count >= width { window = reads }
+        if !isFull, window.isEmpty, reads.count >= width { (window, shortest, longest) = (reads, .infinity, 0) }
     }
 
     /// A question that left at `sentAt` is answered at `now`, with `bytes`; `read`: one the gate let through, by its
     /// request. `mayBeLong`: its time may be a program's or another answer's, so only a short trip says something.
     mutating func answered(sentAt: Double, at now: Double, bytes: Int = 0, mayBeLong: Bool = false, read: String? = nil) {
         guard sentAt >= since else { return }
-        let trip = max(0, now - sentAt), large = bytes >= Self.shortAnswer
-        shortest = min(shortest, trip)
-        if large { largeCame = now }
-        if let read { cameBack(read, waited: trip > shortest + Self.queued, large: large) }
-        judge(trip, from: sentAt, to: now, mayBeLong: mayBeLong || sentAt < largeCame)
+        if bytes >= Self.shortAnswer { largeCame = now }
+        let trip = max(0, now - sentAt), mayBeLong = mayBeLong || sentAt < largeCame
+        if let read { cameBack(read, after: trip, mayBeLong: mayBeLong) }
+        judge(trip, from: sentAt, to: now, mayBeLong: mayBeLong)
     }
 
-    /// The width doubles once a whole window is back with no read that waited, and halves as soon as one did.
-    private mutating func cameBack(_ read: String, waited: Bool, large: Bool) {
-        guard reads.remove(read) != nil else { return }
-        let counted = window.remove(read) != nil
-        if !waited {
-            if counted, window.isEmpty { width = min(most, 2 * width) }
-        } else if large {
-            if counted { window = [] }
-        } else {
-            narrow(to: width / 2)
+    /// The width doubles once a whole window is back and none of it waited, and halves as soon as one did. A window with
+    /// an answer whose time may be another's is thrown away.
+    private mutating func cameBack(_ read: String, after trip: Double, mayBeLong: Bool) {
+        reads.remove(read)
+        guard window.remove(read) != nil else { return }
+        if mayBeLong { return window = [] }
+        (shortest, longest) = (min(shortest, trip), max(longest, trip))
+        if longest > shortest + Self.queued {
+            (width, window, isFull) = (max(least, width / 2), [], true)
+        } else if window.isEmpty {
+            width = min(most, 2 * width)
         }
     }
 
@@ -113,7 +118,7 @@ struct LinkSpeed {
         }
         let turns = row.map { $0.trips >= Self.inARow && (!slow || $0.back - $0.began >= Self.slowSpell) } ?? false
         guard isNew || trip < Self.fastTrip || turns else { return }
-        if slow, isSlow == false { narrow(to: least) }
+        if slow, isSlow == false { startNarrow() }
         (isSlow, isNew) = (slow, false)
     }
 }

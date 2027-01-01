@@ -488,7 +488,7 @@ final class SlowLinkTests: XCTestCase {
     func testAThinLinkStaysNarrow() async {
         await connect(answer: 0.2)
         let r = await sixtyReads(trip: 0.2, line: 0.125)
-        XCTAssertLessThanOrEqual(r.widest, 6)
+        XCTAssertEqual(r.widest, 4)
     }
 
     /// Nothing but the gate's own reads shows what the link takes, and only all of them together: seven calls may
@@ -536,17 +536,54 @@ final class SlowLinkTests: XCTestCase {
         }
     }
 
-    /// A large answer that is late took its own time: it neither narrows the gate nor completes a window.
-    func testALargeAnswerThatIsLateSaysNothingOfTheWidth() async {
+    /// A window with a large answer, or behind one or a call that may answer at length, shows nothing, late or not.
+    func testAWindowWithOrBehindALargeAnswerSaysNothingOfTheWidth() async {
         await connect(answer: 0.2)
+        _ = await sixtyReads(trip: 0.2, line: 0.002)
         let gate = gate()
-        for width in [4, 8] {
-            let reads = await send(4, through: gate)
+        // Down to eight, where it can go both ways.
+        let reads = await send(16, through: gate)
+        await clock.advance(by: 0.2)
+        await answer(reads.prefix(1))
+        await clock.advance(by: 0.2)
+        await answer(reads.dropFirst())
+        XCTAssertEqual(control.callWidth, 8)
+        let large = #""payload":{"x":"\#(String(repeating: "x", count: 5000))"}"#
+        for late in [0, 0.5] {
+            let within = await send(8, through: gate)
             await clock.advance(by: 0.2)
-            await answer(reads.prefix(3))
-            if width == 4 { await clock.advance(by: 0.5) }
-            await answer(reads.suffix(1), with: #""payload":{"x":"\#(String(repeating: "x", count: 5000))"}"#)
-            XCTAssertEqual(control.callWidth, width)
+            await answer(within.prefix(7))
+            await clock.advance(by: late)
+            await answer(within.suffix(1), with: large)
+            XCTAssertEqual(control.callWidth, 8, "its last answer is large, \(late) s late")
+
+            let other = await send(), behind = await send(8, through: gate)
+            await clock.advance(by: 0.2)
+            await answer(behind.prefix(1))
+            await clock.advance(by: late)
+            await answer(other, with: large)
+            await answer(behind.dropFirst())
+            XCTAssertEqual(control.callWidth, 8, "behind a large answer, \(late) s late")
+
+            let long = await send(1, "block_creator.list"), beside = await send(8, through: gate)
+            await clock.advance(by: 0.2)
+            await answer(beside.prefix(1))
+            await clock.advance(by: late)
+            await answer(beside.dropFirst())
+            XCTAssertEqual(control.callWidth, 8, "beside a long call, \(late) s late")
+            await answer(long)
+        }
+    }
+
+    /// The connection was fast, or quicker than it is now: what counts is how a window's answers come back together.
+    func testALinkWhoseTripsGrewLongerStillShowsWhatItTakes() async throws {
+        await connect(answer: 0.02)
+        for _ in 0..<3 { try await call(answeredAfter: 2.6) }
+        XCTAssertEqual(control.callWidth, 4)
+        for trip in [0.2, 0.4] {
+            let r = await sixtyReads(trip: trip, line: 0.002)
+            XCTAssertEqual(r.widest, 16, "\(trip)")
+            XCTAssertEqual(control.callWidth, 16, "\(trip)")
         }
     }
 
