@@ -516,7 +516,10 @@ public final class TerminalStream {
     /// Where a fresh stream's snapshot stands: expected, being passed to the sink, or going by
     /// unused (the old path takes over at the first Rex message, which follows the snapshot).
     private enum SnapshotState { case none, awaiting, restoring, refused }
-    private var snapshotState = SnapshotState.none
+    private var snapshotState = SnapshotState.none {
+        // Its watch sleeps for long: typed text needs one that looks sooner.
+        didSet { if snapshotState == .none, oldValue != .none { endSilenceWatch() } }
+    }
     /// Which stream's snapshot a restore's result belongs to. A RESUME goes on with the same one.
     public private(set) var snapshotSerial = 0
     /// Counts the screens given to the sink (`screenGiven`).
@@ -1471,6 +1474,10 @@ public final class TerminalStream {
     /// that nobody checked yet is.
     private func settleCheck() {
         if returning, check == nil, fence.isUp, !fence.hasArrived, !stopped, owesNothing { ask(after: .wake) }
+        if returning, live, snapshotState != .none {
+            lastByte = now()
+            runSilenceWatch()
+        }
         returning = false
         guard let check, check.wait == nil else { return }
         judge(after: check.after == .wake && snapshotState == .none ? wakeGrace : patience)
@@ -1508,6 +1515,8 @@ public final class TerminalStream {
     /// When the last message or WELCOME came on the data socket, or reading went on.
     private var lastByte: ContinuousClock.Instant = .now
     private static let restLimit: Duration = .seconds(10)
+    /// What a connection that all sockets share had brought at the last look at a snapshot.
+    private var linkHeard: UInt64 = 0
     /// How long after its ping a silent socket is dropped, when the control connection works.
     private static let silenceLimit: Duration = .seconds(10)
 
@@ -1551,6 +1560,7 @@ public final class TerminalStream {
     /// before it is whole. Then, and where all sockets share one connection, the socket has the patience
     /// of any other check.
     private func silenceStep() -> Duration? {
+        if snapshotState != .none { return snapshotStep() }
         if check == nil, let typed = unanswered {
             guard typed.received == received, !readingPaused else {
                 unanswered = nil
@@ -1577,6 +1587,22 @@ public final class TerminalStream {
         // What delayed the first answer may have been something else.
         if !open.linkIsFree, control.dataHandshakeWait.heard() == 0 { askControl(for: open.ping) }
         if !dropSilent() { judge(after: open.signs == signs ? max(patience - waited, .zero) : patience) }
+        return nil
+    }
+
+    /// The same for a snapshot on its way. Nothing is asked: a pong would come behind the message under
+    /// way, and says no more than that message does. So the socket is dropped once nothing came for the
+    /// connect deadline and then for the patience of any check, and the RESUME brings the rest.
+    private func snapshotStep() -> Duration? {
+        guard live, !readingPaused, let socket = ws else { return nil }
+        let heard = control.dataHandshakeWait.heard()
+        if heard != linkHeard {
+            linkHeard = heard
+            lastByte = now()
+        }
+        let left = lastByte + .seconds(control.dataHandshakeWait.seconds()) * 3 - now()
+        guard left <= .zero else { return left }
+        drop(socket, gen: gen)
         return nil
     }
 
@@ -1634,6 +1660,7 @@ public final class TerminalStream {
         }
         lastByte = now()
         readingPaused = false
+        if live, snapshotState != .none { runSilenceWatch() }
         wakeReader()
     }
 
@@ -2316,6 +2343,7 @@ public final class TerminalStream {
         } else {
             arriveIfCurrent()
         }
+        if snapshotState != .none { runSilenceWatch() }
     }
 
     /// Reads the socket until it fails or the stream moves on (`gen`). While reading is paused

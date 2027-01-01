@@ -245,4 +245,72 @@ final class SilentSocketTests: XCTestCase {
         XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings)
         await rig.stop()
     }
+
+    // MARK: A history that stops arriving
+
+    func testAHistoryThatFellSilentIsResumed() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.start(history: 1000)
+        rig.server.messageBytes = WeakRexServer.mostInAMessage
+        rig.server.snapshotBytes = 300_000
+        rig.pane.stream.restart()
+        await rig.until(20) { rig.pane.snapshotsBegun == 2 }
+        rig.sockets(of: rig.pane)[1].flow.down.isStuck = true
+        let t0 = rig.time
+        await rig.until(120) { rig.sockets(of: rig.pane).count == 3 }
+        XCTAssertEqual(rig.time - t0, 30.5, accuracy: 1)
+        await rig.until(30) { rig.pane.snapshotEnds.count == 2 }
+        XCTAssertEqual(rig.pane.snapshotEnds.count, 2, "the rest of the same history")
+        XCTAssertEqual(rig.server.snapshots, 2)
+        await rig.stop()
+    }
+
+    /// 400 KB at 8 KB/s, in messages that take 8 s each, and for two panes at once.
+    func testASlowHistoryIsNeverCut() async {
+        for panes in [1, 2] {
+            let rig = WeakRig(.sockets, .weak)
+            await rig.start(history: 1000, panes: panes)
+            rig.server.snapshotBytes = 400_000
+            for p in rig.panes { p.stream.restart() }
+            await rig.until(200, step: 1) { rig.panes.allSatisfy { $0.snapshotEnds.count == 2 } }
+            for p in rig.panes {
+                XCTAssertEqual(p.snapshotEnds.count, 2, "\(panes) panes")
+                XCTAssertEqual(rig.sockets(of: p).count, 2, "\(panes) panes")
+                XCTAssertEqual(rig.sockets(of: p)[1].pings.filter { $0.sent < p.snapshotEnds[1] }.count, 0, "nobody asks a pane that loads")
+                XCTAssertEqual(p.silenceWaits, 0, "no wait is left")
+            }
+            await rig.stop()
+        }
+    }
+
+    func testAHistoryThatIsNotReadIsNotSilent() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.start(history: 1000)
+        rig.server.snapshotBytes = 300_000
+        rig.pane.stream.restart()
+        await rig.until(20) { rig.pane.snapshotsBegun == 2 }
+        rig.pane.stream.pauseReading()
+        await rig.clock.advance(by: 100)
+        rig.pane.stream.resumeReading()
+        await rig.clock.advance(by: 20)
+        XCTAssertEqual(rig.sockets(of: rig.pane).count, 2)
+        XCTAssertEqual(rig.pane.snapshotEnds.count, 2)
+        await rig.stop()
+    }
+
+    /// Nothing waits in the background, and the time there is no silence.
+    func testAHistoryIsNotJudgedInTheBackground() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.start(history: 1000)
+        rig.server.snapshotBytes = 300_000
+        rig.pane.stream.restart()
+        await rig.until(20) { rig.pane.snapshotsBegun == 2 }
+        rig.link.isOut = true
+        rig.control.enteredBackground()
+        await rig.clock.advance(by: 0.1)
+        XCTAssertEqual(rig.pane.silenceWaits, 0)
+        await rig.clock.advance(by: 50)
+        XCTAssertEqual(rig.sockets(of: rig.pane).count, 2)
+        await rig.stop()
+    }
 }

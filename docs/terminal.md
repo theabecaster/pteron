@@ -276,6 +276,12 @@ socket to a host whose control connection has no welcome; it waits on
 
   The text that began it was written once and is never written again. Where programs answer, this
   costs one sleeping task and no packet.
+- **A snapshot that falls silent** is watched from the WELCOME to its end by one timer
+  (`TerminalStream.snapshotStep`), and nothing is asked: a pong would come behind the message under
+  way. Nothing for 30 s (45 s on cellular), which is the connect deadline and then the patience of
+  any check, drops the socket, and the RESUME brings the rest of the same snapshot. Any message
+  starts the time over, and over SSH any byte of the link. It doesn't run while reading is paused,
+  nor in the background.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
   host is dropped at once, without a status 1000 close: the fence goes up and
   the token is kept. If the server still has the client at the welcome (over SSH, or after a lost
