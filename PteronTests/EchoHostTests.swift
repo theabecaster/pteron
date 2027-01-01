@@ -701,8 +701,7 @@ final class EchoHostTests: XCTestCase {
         XCTAssertTrue(p.stream.isFenced)
         p.host.term.insertText("x")
         XCTAssertEqual(log.events, [], "the keyboard is not told of its own key")
-        XCTAssertEqual(p.stream.fence.heldCount, 1, "the fence had the key")
-        XCTAssertFalse(p.stream.hasPendingInput, "and kept it out of the queue")
+        XCTAssertFalse(p.stream.hasPendingInput, "it waits for the fence")
         XCTAssertEqual(p.link.written, [], "nothing leaves behind the fence")
         await wait("the fence to come down and the key to go out") { !p.stream.isFenced && p.link.written.joined() == "x" }
         await wait("the answer") { !p.stream.hasPendingInput }

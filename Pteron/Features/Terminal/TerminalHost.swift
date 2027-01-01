@@ -122,7 +122,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 let stamp = self?.stampNow()
                 return { [weak self] text in
                     guard let self, let stamp else { return }
-                    guard !self.stream.isFenced else { return self.stream.noteFenceDrop() }
+                    guard self.stream.isCurrent else { return self.stream.noteFenceDrop() }
                     // The text is in the form of the program that was asked about.
                     self.write(confirmed: text, since: stamp) { [weak self] in
                         self?.files?.insertDecision == decision ? nil : Messages.otherProgram
@@ -132,7 +132,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.moment = { [weak self] in
                 guard let self else { return (false, { Messages.paneChanged }) }
                 let stamp = self.stampNow()
-                return (stamp.input.connected && !self.stream.isFenced && !self.stream.isParked, { [weak self] in
+                return (stamp.input.connected && self.stream.isCurrent, { [weak self] in
                     if let self { self.changed(since: stamp) } else { Messages.paneChanged }
                 })
             }
@@ -3337,15 +3337,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let fences = fencesRaised
         stream.sendOnce(text: text, hold: { .seconds(hold()) }, still: { [weak self] in
             guard let self else { return false }
-            return self.fencesRaised == fences && !self.stream.isFenced && !self.underSaved && still()
+            return self.fencesRaised == fences && self.stream.isCurrent && !self.underSaved && still()
         }, ended: { delivered($0 == .delivered) })
     }
 
-    /// Insert Path: a path picked for the program on screen. Behind the fence it is dropped,
+    /// Insert Path: a path picked for the program on screen. While that isn't current it is dropped,
     /// and the user is told: the program may be another by now.
     func insertPath(_ text: String) {
         guard !refusesPaste() else { return }
-        guard !stream.isFenced else { return stream.noteFenceDrop() }
+        guard stream.isCurrent else { return stream.noteFenceDrop() }
         paste(text)
     }
 

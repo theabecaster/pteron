@@ -74,20 +74,20 @@ final class PortActions {
         /// The phone's own tailnet address, read when asked.
         var phoneAddress: @MainActor () -> String? = { PrivateNetwork.address() }
         var now: @MainActor () -> Date = { Date() }
-        /// The pane is on screen over a current screen: its stream runs and its fence is down.
+        /// The pane is on screen over a current screen (`TerminalStream.isCurrent`).
         var paneReady: @MainActor (ServerConnection, _ block: String) -> Bool = { server, bid in
             guard server.portWatch[bid] != nil, let stream = server.control.stream(block: bid) else { return false }
-            return !stream.isFenced
+            return stream.isCurrent
         }
         /// Puts the row's pane on screen. Nil: `showPane`, without its notice.
         var reveal: (@MainActor (ServerConnection, PortRow) -> Bool)?
         /// Types a Restart's command, once, through the pane's own input queue and nothing
-        /// else: a pane without a running stream, or behind its fence, gets nothing.
+        /// else: a pane without a running stream, or whose screen isn't current, gets nothing.
         var type: @MainActor (ServerConnection, _ text: String, _ block: String, _ limit: TimeInterval,
                               _ mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery = { server, text, bid, limit, may in
             // Not before a message for this pane that is being saved, now or as its turn comes.
             let activity = server.control.inputActivity
-            guard let stream = server.control.stream(block: bid), !stream.isFenced, !activity.expects(in: bid), may() else { return .unsent }
+            guard let stream = server.control.stream(block: bid), stream.isCurrent, !activity.expects(in: bid), may() else { return .unsent }
             return await withCheckedContinuation { done in
                 stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: { !activity.expects(in: bid) }) { done.resume(returning: $0) }
             }

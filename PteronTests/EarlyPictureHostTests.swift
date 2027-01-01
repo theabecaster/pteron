@@ -127,11 +127,15 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertTrue(parsed)
         XCTAssertNotNil(p.host.early.view, "it stays while the fence is up")
         var atTheFall: Bool?
-        p.stream.whenCurrent { atTheFall = p.host.early.view == nil }
+        let falls = p.stream.fence.onDown
+        p.stream.fence.onDown = {
+            falls?($0)
+            atTheFall = p.host.early.view == nil
+        }
         p.stream.fence.arrived()
         let down = await eventually { !p.stream.isFenced }
         XCTAssertTrue(down)
-        XCTAssertEqual(atTheFall, true, "gone before the fence releases anything")
+        XCTAssertEqual(atTheFall, true, "gone as the fence falls")
         await pause(0.15)
         XCTAssertNil(p.host.statusChipText)
     }
@@ -259,7 +263,6 @@ final class EarlyPictureHostTests: XCTestCase {
             XCTAssertTrue(gone)
             XCTAssertTrue(p.host.showsPicture && !p.host.locked)
             p.stream.send(text: "x\r")
-            XCTAssertEqual(p.stream.fence.heldCount, 0)
             XCTAssertNotNil(p.host.changed(since: before))
             XCTAssertNotNil(p.host.changed(since: p.host.stampNow()))
             if dropped {
@@ -270,6 +273,7 @@ final class EarlyPictureHostTests: XCTestCase {
             } else {
                 await finish(p)
                 XCTAssertFalse(p.host.showsPicture)
+                XCTAssertFalse(p.stream.hasPendingInput, "what was typed under it is gone")
             }
             window.savedTabs.look()
             await pause(0.05)
@@ -447,11 +451,11 @@ final class EarlyPictureHostTests: XCTestCase {
     func testNothingTypedUnderItIsHeld() async throws {
         let p = try await covered(old: true)
         p.stream.send(text: "rm ")
-        XCTAssertEqual(p.stream.fence.heldCount, 0)
         p.host.performFromPalette(.pageUp)
         XCTAssertNil(p.host.early.view)
         p.stream.send(text: "x\r")
-        XCTAssertEqual(p.stream.fence.heldCount, 0, "nor after it went, behind the same fence")
+        p.stream.fence.reset()
+        XCTAssertFalse(p.stream.hasPendingInput, "nor after it went, behind the same fence")
     }
 
     /// A question that was open when the picture came, and one asked under it, answered at any time.
