@@ -706,6 +706,7 @@ public final class RexControl {
             guard self.state == .connected, !self.pending.isEmpty else { return }
             if self.quiet >= self.policy.activityTimeout(expensive: self.pathExpensive) {
                 self.ping(deadline: self.policy.pongDeadline(expensive: self.pathExpensive))
+                for s in self.streams.values { s.stream?.showLife() }
             } else {
                 self.armWatchdog()
             }

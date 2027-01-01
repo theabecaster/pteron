@@ -286,6 +286,11 @@ socket to a host whose control connection has no welcome; it waits on
      SSH), and the control connection answered within a round trip and 150 ms. A message shows
      nothing before it is whole, and after an outage each connection recovers in its own time.
 
+  Text that is still out is the control connection's to ask after: 5 s without an answer (10 s on
+  cellular), and it pings. Over HTTPS the pane's socket is pinged with it
+  (`TerminalStream.showLife`): after a gap of ten seconds that one may recover first, and its pong
+  gives the control connection's the time to come.
+
   While reading is paused nothing is asked or judged, and the watch starts over when it goes on. The
   text that began it was written once and is never written again. Where programs answer, this costs
   one sleeping task and no packet.

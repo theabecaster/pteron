@@ -1670,6 +1670,14 @@ public final class TerminalStream {
         runSilenceWatch()
     }
 
+    /// The control connection got no answer to typed text for a while, and has asked whether the host is there. After
+    /// a gap each connection recovers in its own time, and a pong here, which is no verdict on this socket, gives
+    /// that one the time for its own (`PongWait`). Over SSH they are one connection.
+    func showLife() {
+        guard live, inFlight, textIsOut, !readingPaused, control.dataHandshakeWait.heard() == 0, let socket = ws else { return }
+        Task { try? await socket.ping() }
+    }
+
     private func runSilenceWatch() {
         guard silenceWatch == nil, maySilenceWatch else { return }
         let sleep = silenceSleep
