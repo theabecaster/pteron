@@ -193,6 +193,41 @@ final class PaneAheadTests: XCTestCase {
         XCTAssertNil(pool.hostToShow(for: c.key))
     }
 
+    /// As it parks it is the newest of the parked ones, and it still goes before one the person was at.
+    func testAPaneAheadNeverPushesOutOneThatWasVisited() async throws {
+        let visited = try await ahead(1)
+        show(visited)
+        await wait("the visit") { !visited.host.stream.isFenced }
+        visited.host.removeFromSuperview()
+        await wait("it to be off screen") { visited.host.isWarm || visited.host.isParked }
+        visited.host.park()
+        let a = try await ahead(2), b = try await ahead(3)
+        pool.aheadOrder = [a.key, b.key]
+        pool.limits.count = 2
+        for pane in [a, b] where pool.hostToShow(for: pane.key) != nil { pane.host.parkAhead() }
+        XCTAssertTrue(pool.host(for: visited.key) === visited.host)
+        XCTAssertEqual(pool.ahead, [a.key])
+    }
+
+    /// Its program writes more than a pane nobody sees may, before its screen came: there is nothing to keep.
+    func testOneWithoutAScreenThatWritesTooMuchIsLetGo() async throws {
+        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "loud")
+        pool.openAhead(key) {
+            TerminalHost(stream: ScriptedEchoLink(writeDelay: .zero, opening: [])
+                .stream(control: RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test")),
+                        sessionID: "s", blockID: key.block, echoGate: nil),
+                         sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        }
+        let host = try XCTUnwrap(pool.hostToShow(for: key)), chunk = [UInt8](repeating: 0x61, count: 90 * 1024)
+        for _ in 0..<4 {
+            chunk.withUnsafeBufferPointer { host.streamFeed($0) }
+            await pause(1.05)
+        }
+        await wait("an end") { host.isParked || self.pool.hostToShow(for: key) == nil }
+        XCTAssertFalse(host.hasScreen)
+        XCTAssertNil(pool.hostToShow(for: key))
+    }
+
     func testWithNothingLeftToSpendNoPaneOffScreenStreams() async throws {
         let pane = try await ahead()
         pool.unseenSpent = true
