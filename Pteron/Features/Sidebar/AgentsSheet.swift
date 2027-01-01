@@ -26,6 +26,7 @@ struct AgentsSheet: View {
         }
         .tint(theme.accent)
         .preferredColorScheme(theme.isDark ? .dark : .light)
+        .onAppear { appWindow.app.readEverythingNow() }
     }
 
     /// An agent was opened: the sheet goes, so its pane shows.

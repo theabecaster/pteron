@@ -110,6 +110,7 @@ struct PortsList: View {
                 PortRowView(server: server, rowID: id, dim: problem != nil, theme: theme, close: close)
             }
         }
+        .onAppear { server.readNow() }
     }
 
     #if DEBUG

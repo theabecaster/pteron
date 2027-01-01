@@ -166,9 +166,9 @@ private struct WindowRoot: View {
 
     @ViewBuilder private func root(_ window: WindowModel) -> some View {
         if window.later {
-            RootView()
+            RootView(mode: prefs.sidebarMode)
         } else {
-            RootView(launchHold: window.launchHold).launchTransition { window.savedTabs.splashOpens() }
+            RootView(launchHold: window.launchHold, mode: prefs.sidebarMode).launchTransition { window.savedTabs.splashOpens() }
         }
     }
 

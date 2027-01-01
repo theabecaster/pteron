@@ -868,6 +868,7 @@ final class AppModel {
             guard let self, let sel = self.front.selection ?? self.prefs.lastSelection, sel.serverID == s?.id else { return nil }
             return sel.sessionID
         }
+        s.savedSessions = { [weak self, weak s] in s.flatMap { self?.lastTab.sessions(of: $0).map(\.id) } ?? [] }
         s.keymap.actionsRead = { [weak self] in self?.actionList.changed() }
         questions.attach(s)
         s.prompts.onPerform = { [weak self, weak s] request in
@@ -895,8 +896,15 @@ final class AppModel {
     /// while the path has not been reported. Tests answer for it.
     @ObservationIgnored var launchPathExpensive: @MainActor () -> Bool? = { nil }
 
-    /// Starts every computer that still waits its turn, now: the user asked for something that
-    /// may be on any of them (the waiting agent, the palette, a pull to refresh).
+    /// The user went for something that may be on any computer (the waiting agent, the palette, a list
+    /// of agents): none waits its turn, and none keeps its reads behind the panes on screen.
+    func readEverythingNow() {
+        startAllWaiting()
+        for s in servers { s.readNow() }
+    }
+
+    /// Starts every computer that still waits its turn, now: `readEverythingNow`, a pull to refresh,
+    /// or a return from the background.
     func startAllWaiting() {
         leadWait?.cancel()
         lead = nil
@@ -1557,7 +1565,7 @@ final class AppModel {
         switch link {
         case .pane(let pane): if let id = UUID(uuidString: pane.server) { startNow(id) }
         case .action(let action): if let id = UUID(uuidString: action.server) { startNow(id) }
-        case .plain(.waiting): startAllWaiting()
+        case .plain(.waiting): readEverythingNow()
         case .plain(.sample): startNow(SampleComputer.id)
         case .plain: break
         }
@@ -1663,7 +1671,7 @@ final class AppModel {
     /// Returns the step that ended the wait.
     @discardableResult
     func openWaiting(in place: WindowModel? = nil, clock: OpenWaiting.Clock = .system, poll: TimeInterval = 0.1) async -> OpenWaiting.Step {
-        startAllWaiting()
+        readEverythingNow()
         let window = place ?? front
         var wait = OpenWaiting(began: clock.now(), arrived: Date(), before: window.selection)
         let landings = window.autoSelects

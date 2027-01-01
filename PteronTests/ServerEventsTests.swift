@@ -25,6 +25,12 @@ final class ServerEventsTests: XCTestCase {
             private let lock = NSLock()
             private var ids = ["session:1", "session:2"]
             private var process = "instance-1"
+            private var file: String?
+            /// The hash of the configuration file the bootstrap names; nil names no file.
+            var configHash: String? {
+                get { lock.withLock { file } }
+                set { lock.withLock { file = newValue } }
+            }
             private var more: [String] = []
             private var failing: Set<String> = []
             private var records: [String: [JSONObject]] = [:]
@@ -41,6 +47,22 @@ final class ServerEventsTests: XCTestCase {
             var failStatus: Set<String> {
                 get { lock.withLock { failing } }
                 set { lock.withLock { failing = newValue } }
+            }
+            private var refused = false
+            /// The bootstrap answers with an error.
+            var refusesSync: Bool {
+                get { lock.withLock { refused } }
+                set { lock.withLock { refused = newValue } }
+            }
+            private var attaches: [String: FakeRexServer.Reply] = [:]
+            /// What a session's attach gets in place of its view.
+            func attachReply(_ session: String) -> FakeRexServer.Reply? { lock.withLock { attaches[session] } }
+            func setAttach(_ session: String, _ reply: FakeRexServer.Reply?) { lock.withLock { attaches[session] = reply } }
+            private var named = false
+            /// Whether the bootstrap attaches the sessions it is given, as a real server does.
+            var attachesNamed: Bool {
+                get { lock.withLock { named } }
+                set { lock.withLock { named = newValue } }
             }
             private var moreTabs: [String] = []
             /// Tabs of one pane beside session 1's first, by number; a close takes them away.
@@ -90,6 +112,7 @@ final class ServerEventsTests: XCTestCase {
                 switch r.method {
                 case "session.attach", "session.view":
                     let sid = r.payload.str("session_id") ?? ""
+                    if r.method == "session.attach", let reply = listed.attachReply(sid) { return reply }
                     return .result(["view": ServerEventsTests.view(sid, extra: sid == "session:1" ? listed.extra : [],
                                                                            others: sid == "session:1" ? listed.otherBlocks : [],
                                                                            tabs: sid == "session:1" ? listed.tabs : [])])
@@ -97,7 +120,17 @@ final class ServerEventsTests: XCTestCase {
                     listed.closeTab(r.payload.str("window_id") ?? "")
                     return nil
                 case "session.bootstrap":
-                    return .result(ServerEventsTests.bootstrap(listed.value, instance: listed.instance))
+                    if listed.refusesSync { return .error(code: "internal", status: 500) }
+                    var answer = ServerEventsTests.bootstrap(listed.value, instance: listed.instance, configHash: listed.configHash)
+                    if listed.attachesNamed {
+                        let known = listed.value
+                        let named = (r.payload["attach_session_ids"] as? [String] ?? []).filter { known.contains($0) }
+                        answer["attached_sessions"] = named.map { id -> JSONObject in
+                            ["session": ["session_id": id, "label": "label \(id)"] as JSONObject,
+                             "view": ServerEventsTests.view(id, extra: id == "session:1" ? listed.extra : [])]
+                        }
+                    }
+                    return .result(answer)
                 case "session.list":
                     return .result(["sessions": listed.value.map { ["session_id": $0, "label": "label \($0)"] }])
                 case "\(ServerEventsTests.terminal).program_status":
@@ -120,6 +153,12 @@ final class ServerEventsTests: XCTestCase {
         }
 
         func setSessions(_ ids: [String]) { listed.value = ids }
+        /// The bootstrap attaches the sessions it is given and answers with their views.
+        func attachNamed() { listed.attachesNamed = true }
+        /// The bootstrap is refused from now on, or no longer.
+        func refuseSyncs(_ refuse: Bool) { listed.refusesSync = refuse }
+        /// A session's attach gets this in place of its view; nil gives it the view again.
+        func setAttach(_ session: String, _ reply: FakeRexServer.Reply?) { listed.setAttach(session, reply) }
         /// Makes these blocks' status reads fail.
         func failStatus(_ blocks: Set<String>) { listed.failStatus = blocks }
         /// Gives a block these status records; nil gives it the usual one again.
@@ -137,6 +176,8 @@ final class ServerEventsTests: XCTestCase {
         func setOther(_ block: JSONObject) { listed.otherBlocks.append(block) }
         /// The server process the next bootstrap names (`instance_id`).
         func setInstance(_ id: String) { listed.instance = id }
+        /// The configuration file the next bootstrap names.
+        func setConfigHash(_ hash: String?) { listed.configHash = hash }
 
         /// Connects and waits until the sync has made its last call. On a busy machine the first
         /// connection to the fake has gone unanswered, and the app's retry was in more than 15 s
@@ -190,10 +231,10 @@ final class ServerEventsTests: XCTestCase {
         ]
     }
 
-    nonisolated static func bootstrap(_ sessions: [String], instance: String = "instance-1") -> JSONObject {
-        ["client_id": "client:test",
-         "server_status": ["instance_id": instance, "host_id": "host-a",
-                           "tailscale": ["dns_name": "desk.example.ts.net"] as JSONObject] as JSONObject,
+    nonisolated static func bootstrap(_ sessions: [String], instance: String = "instance-1", configHash: String? = nil) -> JSONObject {
+        var status: JSONObject = ["instance_id": instance, "host_id": "host-a", "tailscale": ["dns_name": "desk.example.ts.net"] as JSONObject]
+        if let configHash { status["config"] = ["hash": configHash] as JSONObject }
+        return ["client_id": "client:test", "server_status": status,
          "attach_all": ["sessions": sessions.map { ["session_id": $0, "label": "label \($0)"] }] as JSONObject]
     }
 

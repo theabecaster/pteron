@@ -185,6 +185,9 @@ final class FakeControlSocket: ControlSocket, @unchecked Sendable {
         pongs.removeFirst()(error)
     }
 
+    /// The socket took the last message it was given.
+    func takeLastSend() { sendHandlers.last?(nil) }
+
     /// The socket did not take the last message it was given: its send ends with an error.
     func refuseLastSend(_ error: any Error = URLError(.networkConnectionLost)) {
         sendHandlers.last?(error)

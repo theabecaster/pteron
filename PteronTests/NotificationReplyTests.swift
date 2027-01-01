@@ -821,7 +821,7 @@ import UserNotifications
             let (w, target) = try await world(Pane())
             defer { w.fake.stop() }
             let activity = w.server.control.inputActivity
-            if live { try await w.server.control.connect() }
+            if live { try await w.connect() }
             defer { w.server.control.disconnect() }
             let channel: ActionChannel = live ? LiveActionChannel(w.server)
                 : OneShotActionChannel(control: RexControl(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t"))) { activity }
@@ -843,7 +843,7 @@ import UserNotifications
             let (w, target) = try await world(Pane())
             defer { w.fake.stop() }
             let activity = w.server.control.inputActivity
-            if live { try await w.server.control.connect() }
+            if live { try await w.connect() }
             defer { w.server.control.disconnect() }
             func key(_ meanwhile: () -> Void) async -> TerminalStream.Delivery {
                 let channel: ActionChannel = live ? LiveActionChannel(w.server)
@@ -890,7 +890,7 @@ import UserNotifications
     @Test func whatIsTypedOnThePhoneMeanwhileHoldsReturnBack() async throws {
         let (w, _) = try await world(Pane())
         defer { w.fake.stop() }
-        try await w.server.control.connect()
+        try await w.connect()
         defer { w.server.control.disconnect() }
         func open() -> TerminalStream {
             let stream = TerminalStream(control: w.server.control, sessionID: "session:1", blockID: "block:1a")

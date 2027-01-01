@@ -20,7 +20,7 @@ final class ControlTimingTests: XCTestCase {
     /// What `onRetryScheduled` reported, in order.
     private var retries: [Double] = []
     private var states: [RexControl.State] = []
-    private var reconnects = 0
+    private var connects: Int { states.filter { $0 == .connected }.count }
     /// What asked for each attempt, in order.
     private var triggers: [AttemptTrigger] = []
     private var unit = 0.5
@@ -35,11 +35,9 @@ final class ControlTimingTests: XCTestCase {
                              clock: clock, transport: sockets, governor: governor, random: { [unowned self] in unit })
         retries = []
         states = []
-        reconnects = 0
         triggers = []
         control.onRetryScheduled = { [unowned self] in retries.append($0) }
         control.onStateChange = { [unowned self] in states.append($0) }
-        control.onReconnected = { [unowned self] _ in reconnects += 1 }
         control.onAttempt = { [unowned self] in triggers.append($0) }
     }
 
@@ -235,7 +233,7 @@ final class ControlTimingTests: XCTestCase {
         sockets.last.welcome()
         await pump()
         XCTAssertEqual(control.state, .connected)
-        XCTAssertEqual(reconnects, 1)
+        XCTAssertEqual(connects, 1)
         await fail()
         XCTAssertEqual(retries, [10, 120, 0.5])
     }
@@ -378,7 +376,7 @@ final class ControlTimingTests: XCTestCase {
         _ = await first.value
         await clock.advance(by: 10)
         XCTAssertEqual(sockets.count, 2)
-        old.deliverLate(#"{"type":"welcome","client":{"id":"client:old","reconnect_token":"old"}}"#)
+        old.deliverLate(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"client:old","reconnect_token":"old"}}"#)
         await pump()
         XCTAssertEqual(control.state, .connecting, "only the current socket's welcome counts")
         XCTAssertNil(control.clientID)
@@ -989,7 +987,7 @@ final class ControlTimingTests: XCTestCase {
         XCTAssertEqual(clock.waiting, 0)
         XCTAssertFalse(control.dormant)
         // A welcome that comes late on the socket that was dropped changes nothing.
-        s.deliverLate(#"{"type":"welcome","client":{"id":"client:old","reconnect_token":"old"}}"#)
+        s.deliverLate(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"client:old","reconnect_token":"old"}}"#)
         await pump()
         XCTAssertTrue(isFailed)
         control.wake()

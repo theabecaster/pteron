@@ -69,10 +69,9 @@ final class WeakRig {
         var up = false
         control.onStateChange = { [unowned self] state in
             if up, state != .connected { drops.append(time) }
-            if !up, state == .connected { connected.append(time) }
+            if !up, state == .connected { connected.append(time); sync() }
             up = state == .connected
         }
-        control.onReconnected = { [unowned self] _ in sync() }
     }
 
     var time: Double { link.time }
@@ -96,10 +95,7 @@ final class WeakRig {
 
     /// Connects.
     func connect() async {
-        Task { [weak self, control] in
-            guard (try? await control.connect()) != nil else { return }
-            self?.sync()
-        }
+        Task { [control] in try? await control.connect() }
         await clock.advance(by: 0)
     }
 

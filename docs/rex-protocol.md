@@ -20,7 +20,9 @@ app relies on; update it when you use a new method or event.
   server continued the client (same ID, attachments and streams), false or left out when it
   started a new one with a new ID (the token was unknown or expired). The app counts the new
   clients (`RexControl.clientGeneration`): a pane's stream opened under an earlier client is not
-  resumed (docs/terminal.md, Reconnect).
+  resumed (docs/terminal.md, Reconnect). A welcome that doesn't name
+  `rex.control.v1` as its `protocol` is a failed attempt, nothing of it is kept, and nothing that comes before the
+  welcome counts. The client's ID and token are the latest welcome's: one that names none leaves none.
 - The app pings when nothing came in for a while and on each return to the foreground; a missed
   pong is a drop. On a drop, or a failed first connect, it reconnects with the token, then
   resyncs, since events may have been missed. Deadlines and waits are `ReconnectPolicy`'s
@@ -362,7 +364,9 @@ Back and Forward keep the phone's own history (docs/goto.md). Why, from probes:
 
 ## Methods used
 
-- Sessions: `session.bootstrap` (`event_scope: "all"`), `attach`, `view`, `list`, `create`,
+- Sessions: `session.bootstrap` (`event_scope: "all"`, `attach_session_ids`: the sessions the app knew;
+  the views come from `attached_sessions`; [architecture.md](architecture.md), What a launch and a
+  sync ask of the tunnel), `attach`, `view`, `list`, `create`,
   `destroy`, `set_label`, `new_window`, `close_window`, `set_window_label`, `focus_window`,
   `new_split`, `focus_block`, `zoom_block`, `resize_pane` (ratio 0.05–0.95), `own_block`
   (`mode: "take"`), `disown_block`, `transfer_window`, and for Arrange and the sidebar's reorder
@@ -647,6 +651,11 @@ binding, or goes to the pane (`KeymapStore.bindings(in:)`). From revision 69 the
 69 it says nothing, and the server refuses the action in another pane (`conflict`), with the key lost. There
 the app reads it off the action's name: a method of a creator in the creator list. Until that list is
 read, or for a name no creator has, the key is taken in every pane, as the server lists it.
+
+A sync reads it again only for another process, configuration hash (`server_status.config.hash`, empty
+without a file), client or revision than the last whole read's (`KeymapStore.load(ifNot:hash:)`). The
+client counts: the server keeps the actions this call declares by client, for `client.inspect` and
+`client.perform`.
 
 The request asks `server_actions: "configured"` (about 2 KB instead of about 20 KB for `all`),
 and the app keeps the reply's `actions` with `kind: "lua"` for the palette's rows

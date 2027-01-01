@@ -544,7 +544,11 @@ final class LiveActionChannel: ActionChannel {
         // Refused: no status, which the guard refuses too. Out of reach: no answer.
         if let no = refusal?() { return no == .refused ? [:] : nil }
         news = server.statusNews[block]
-        let statuses = await ActionCalls.statuses(server.control, session: current(session, block), block: block)
+        let session = current(session, block)
+        let statuses = await ActionCalls.statuses(server.control, session: session, block: block) { [self] in
+            _ = try? await server.readView(session, attaching: true)
+            news = server.statusNews[block]
+        }
         if let statuses { server.actionRead(block, statuses) }
         if let no = refusal?() { return no == .refused ? [:] : nil }
         read = statuses.flatMap(GlanceActions.current)
@@ -769,11 +773,18 @@ enum ActionCalls {
     /// How long a reply waits for what was typed on this phone to reach the pane, before it looks.
     static let settleLimit = Duration.seconds(2)
 
-    static func statuses(_ control: RexControl, session: String, block: String) async -> [String: ProgramStatus]? {
+    /// `attach` attaches the session to this connection. A new one may be refused as it isn't yet (`conflict`):
+    /// then the read, which changes nothing, is asked once more after it.
+    static func statuses(_ control: RexControl, session: String, block: String,
+                         attach: (@MainActor () async -> Void)? = nil) async -> [String: ProgramStatus]? {
         let r: JSONObject
         do {
             r = try await control.blockCall("com.superlogical.terminal.program_status", session: session, block: block)
         } catch {
+            if let attach, (error as? RexError)?.code == "conflict" {
+                await attach()
+                return await statuses(control, session: session, block: block)
+            }
             // The server answered that it can't (the pane is gone): it has no status. Anything
             // else is a connection that failed.
             return TerminalStream.Delivery(failure: error) == .refused ? [:] : nil

@@ -1,4 +1,5 @@
 import RexKit
+import SwiftUI
 import XCTest
 @testable import Pteron
 @testable import RexKit
@@ -110,6 +111,48 @@ final class EarlyPictureHostTests: XCTestCase {
         }
         host.early.linkIsSlow = { slow }
         return p
+    }
+
+    /// A pane as the app builds it asks its computer's connection, and one that is known to be slow has its picture
+    /// at READY, with no look later.
+    func testAPaneOnAComputerKnownToBeSlowHasItsPictureAtReady() async throws {
+        let rig = try await ServerEventsTests.Rig(revision: 18)
+        defer { rig.stop() }
+        rig.fake.reply("data.connect", .none)
+        let server = rig.server, control = rig.server.control, pool = TerminalHostPool()
+        let view = PaneView(server: server, sessionID: "session:1", blockID: "block:1a", active: true, onFocus: {})
+            .environment(rig.model).environment(rig.model.front).environment(rig.model.prefs).environment(pool)
+        window.rootViewController = UIHostingController(rootView: view)
+        func made() -> TerminalHost? { pool.host(for: .init(server: server.id, session: "session:1", block: "block:1a")) }
+        await wait("the pane") { made()?.window != nil && made()?.isActive == true }
+        let host = try XCTUnwrap(made()), stream = host.stream, maker = Maker()
+        defer {
+            window.rootViewController = nil
+            host.evict()
+        }
+        XCTAssertNil(host.early.linkIsSlow(), "not connected")
+        var looks = 0
+        host.voiceOver = { false }
+        host.early.make = { maker.asked.append(($0, $1, $2)) }
+        host.early.later = { _, _ in looks += 1 }
+
+        server.start()
+        control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+        await wait("the stream to ask for its ticket") { rig.fake.count("data.connect") >= 1 && stream.isFenced }
+        let source = GhosttyCore(cols: 40, rows: 10)
+        source.feed(Array("$ ".utf8))
+        source.sync()
+        let ready = try cutAtReady(try XCTUnwrap(source.encodeSnapshot())).ready
+        try stream.acceptWelcome(Self.welcome, gen: stream.gen, fresh: true, collectSnapshot: true)
+        _ = host.streamGhosttySnapshot(.begin)
+        ready.withUnsafeBufferPointer { _ = host.streamGhosttySnapshot(.bytes($0)) }
+        _ = host.streamGhosttySnapshot(.ready)
+        XCTAssertEqual(maker.asked.count, 1)
+        XCTAssertEqual(looks, 0)
+
+        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        _ = try? await control.call("session.list")
+        await wait("a fast answer") { host.early.linkIsSlow() == false }
     }
 
     /// The snapshot up to READY.

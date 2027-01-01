@@ -107,13 +107,17 @@ final class ClientContinuityTests: XCTestCase {
     }
 
     func testOnlyAnAttachCallsAnswerSaysASessionIsAttached() {
-        XCTAssertEqual(AttachWaits.attaches(method: "session.attach", payload: ["session_id": "session:a"]), ["session:a"])
-        XCTAssertEqual(AttachWaits.attaches(method: "session.bootstrap", payload: ["attach_session_ids": ["session:a", "session:b"]]),
-                       ["session:a", "session:b"])
-        XCTAssertEqual(AttachWaits.attaches(method: "session.bootstrap", payload: ["event_scope": "all", "attach_session_ids": [String]()]), [])
-        XCTAssertEqual(AttachWaits.attaches(method: "session.view", payload: ["session_id": "session:a"]), [])
-        XCTAssertEqual(AttachWaits.attaches(method: "data.connect", payload: ["session_id": "session:a"]), [])
-        XCTAssertEqual(AttachWaits.attaches(method: "session.attach", payload: nil), [])
+        func attaches(_ method: String, _ payload: JSONObject?, _ answer: JSONObject = [:]) -> [String] {
+            AttachWaits.attaches(method: method, payload: payload, answer: answer)
+        }
+        XCTAssertEqual(attaches("session.attach", ["session_id": "session:a"]), ["session:a"])
+        let asked: JSONObject = ["attach_session_ids": ["session:a", "session:gone", "session:b"]]
+        let given: JSONObject = ["attached_sessions": ["session:a", "session:b"].map { ["session": ["session_id": $0] as JSONObject] as JSONObject }]
+        XCTAssertEqual(attaches("session.bootstrap", asked, given), ["session:a", "session:b"], "those the answer names")
+        XCTAssertEqual(attaches("session.bootstrap", asked), [], "a server that attached none of them")
+        XCTAssertEqual(attaches("session.view", ["session_id": "session:a"]), [])
+        XCTAssertEqual(attaches("data.connect", ["session_id": "session:a"]), [])
+        XCTAssertEqual(attaches("session.attach", nil), [])
     }
 }
 

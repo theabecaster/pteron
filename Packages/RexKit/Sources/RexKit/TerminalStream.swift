@@ -508,6 +508,10 @@ public final class TerminalStream {
     /// The latest one, while the sink may still be decoding or parsing it. It outlives a park.
     private var decoding: Int?
 
+    /// The pane has yet to be given its first screen: from a fresh start until its snapshot can be drawn
+    /// (READY) or its text is read, also over a RESUME that goes on with that snapshot.
+    public private(set) var owesFirstScreen = false
+
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
     /// screen while it waits its turn gives the place up and starts now.
@@ -810,6 +814,7 @@ public final class TerminalStream {
         failedStarts = 0
         attachRetries = 0
         control.streamStarted(self)
+        owesFirstScreen = true
         fence.raise(exact: false)
         Task { await self.fullStart() }
     }
@@ -1234,7 +1239,7 @@ public final class TerminalStream {
     /// arrives. Rex sends one in messages of 65,536 bytes, and nothing shows of a message before it
     /// is whole: 8 s at 8 KB/s.
     private func silence(_ plain: Duration) -> Duration {
-        snapshotState == .none ? plain : max(plain, .seconds(control.dataHandshakeWait.seconds))
+        snapshotState == .none ? plain : max(plain, .seconds(control.dataHandshakeWait.seconds()))
     }
 
     /// Drops the checked socket if it stays silent for `first`. While its bytes come, its pong is
@@ -1491,6 +1496,7 @@ public final class TerminalStream {
                 return true
             }
         } else if ok {
+            if case .ready = part { owesFirstScreen = false }
             snapshotState = .restoring
             return true
         }
@@ -1504,6 +1510,7 @@ public final class TerminalStream {
     /// The sink was given a whole screen, a snapshot or a text. It may still be decoding or parsing
     /// it: the pane has a screen only once that is done and `worked`.
     private func screenGiven(worked: @escaping @MainActor (TerminalStream) -> Bool = { _ in true }) {
+        owesFirstScreen = false
         screensGiven += 1
         let mine = screensGiven
         decoding = mine
@@ -1606,6 +1613,7 @@ public final class TerminalStream {
         if !fromSnapshot { token = nil }
         // A fresh start needs a ticket, and so the control connection. It isn't tried without.
         guard mayOpen else { waitForControl(); return }
+        owesFirstScreen = true
         let epoch = connectEpoch
         sink?.streamStatus(.connecting)
         do {
@@ -1965,6 +1973,7 @@ public final class TerminalStream {
         droppedAt = nil
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
+        if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
         failedStarts = 0
         attachRetries = 0
         live = true
@@ -2123,6 +2132,7 @@ public final class TerminalStream {
     private func afterDrop(code: Int, gen myGen: Int) {
         if code == 4000 {
             token = nil
+            owesFirstScreen = false
             // Keys held for a pane that is gone are dropped, and say so.
             if fence.heldCount > 0 { fence.paneGone() }
             fence.reset()

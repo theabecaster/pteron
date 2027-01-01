@@ -31,6 +31,8 @@ struct SidebarView: View {
             bottomBar(theme)
         }
         .foregroundStyle(theme.fg)
+        // Its rows show every computer's agents and ports. Not at a launch that comes up with it.
+        .onChange(of: sidebarShown ? mode : nil) { _, shows in if shows != nil { model.readEverythingNow() } }
     }
 
     private func bottomBar(_ theme: TermTheme) -> some View {

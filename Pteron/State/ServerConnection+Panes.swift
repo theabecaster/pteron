@@ -29,8 +29,8 @@ extension ServerConnection {
     /// Reads a session's layout now, without the coalescing delay of `refreshView`, and applies
     /// it before returning: what the caller does next lands in the same update as the new layout.
     func reloadView(_ sid: String) async {
-        guard let r = try? await control.call("session.view", ["session_id": sid]) else { return }
-        apply(view: SessionView(r.obj("view") ?? r))
+        guard let v = try? await readView(sid) else { return }
+        apply(view: v)
     }
 
     /// Waits until the session's view passes `test`, for at most `timeout` seconds. Watches the

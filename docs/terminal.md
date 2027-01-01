@@ -48,8 +48,9 @@ seconds on a slow connection. On such a link the pane that is in use shows that 
 (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn: [ghostty-engine.md](ghostty-engine.md),
 Restoring the snapshot).
 
-- **When.** Where the computer's link is known to be slow (`EarlyPicture.linkIsSlow`), at READY. Where it is
-  known to be good, never. Where nobody knows, the pane reads it off its own bytes (`HistoryPace`): first
+- **When.** Where the computer's link is known to be slow (`EarlyPicture.linkIsSlow`, which `PaneView` takes from
+  `RexControl.linkIsSlow`), at READY. Where it is known to be good, never. Where nobody knows (the control
+  connection is down, and not on cellular), the pane reads it off its own bytes (`HistoryPace`): first
   0.5 s after READY, then every 0.25 s, it is slow if less than 512 KB a second came since READY, counted
   as unpacked (a colored transcript on 3G unpacks to 384 KB a second). A look that is over 0.1 s late
   says nothing: the main thread was busy, and what came may still wait for it. So a link known to be good
@@ -223,7 +224,8 @@ socket to a host whose control connection has no welcome; it waits on
 - **A ticket refused with `conflict`** right after a reconnect (the app hasn't attached the session
   again yet) waits for that attach and asks again the moment it is answered
   (`TerminalStream.awaitAttach`, `AttachWaits`), not every 250 ms. `RexControl` learns of an
-  attach from the answer to its own `session.attach` or `session.bootstrap`; a new client is
+  attach from the answer to its own `session.attach` or `session.bootstrap`, which lists the
+  sessions it attached; a new client is
   attached to nothing.
   - The wait only waits: nothing is opened or asked until the ticket, which goes through the
     usual gate. The refused start's early socket stays open while young enough and takes the
