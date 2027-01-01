@@ -53,9 +53,9 @@ export function content(folder) {
 
 /// Every session shows its first tab again, zz-link-a's last: the app opens the tab a session shows, and
 /// a run before may have left another.
-export function first(folder) {
+export function first(folder, layout = LAYOUT) {
   const all = JSON.parse(rex(folder, 'ls', '--json')), list = Array.isArray(all) ? all : all.sessions;
-  for (const [label] of [...LAYOUT].reverse()) rex(folder, 'window', 'focus', '-s', list.find((s) => s.label === label).session_id, '1');
+  for (const [label] of [...layout].reverse()) rex(folder, 'window', 'focus', '-s', list.find((s) => s.label === label).session_id, '1');
 }
 
 export async function start(folder, made, layout = LAYOUT) {
@@ -85,7 +85,7 @@ export async function start(folder, made, layout = LAYOUT) {
       for (const kind of panes.slice(1)) rex(folder, 'run', '-s', session, '--split=right', '--cwd', folder, ...program(kind));
     }
   }
-  first(folder);
+  first(folder, layout);
   await new Promise((r) => setTimeout(r, 2000));
   return socket;
 }
