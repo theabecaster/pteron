@@ -509,8 +509,8 @@ public final class TerminalStream {
     /// True once a Ghostty snapshot could not be restored. The stream then reads the screen with
     /// `terminal.format` for the rest of its life. Until then the terminal is restored from the
     /// snapshot that starts every fresh data stream: no `terminal.size`, `terminal.format` and
-    /// `blob_read` round trips, and the server places the snapshot exactly in the stream, so no
-    /// output is lost or repeated around it.
+    /// `blob_read` round trips. Rex itself can skip or repeat lines when a stream opens while the
+    /// program floods it.
     public private(set) var ghosttySnapshotFailed = false
     /// Where a fresh stream's snapshot stands: expected, being passed to the sink, or going by
     /// unused (the old path takes over at the first Rex message, which follows the snapshot).
