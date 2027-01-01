@@ -310,6 +310,64 @@ final class StreamHandshakeTests: XCTestCase {
         }
     }
 
+    /// The answer is there and the stream hasn't taken it: the socket still ends, once, and in the handshake's way.
+    func testAnAnswerNobodyTookYetLeavesNoSocketOpen() async {
+        let ways: [(String, (TerminalStream) -> Void)] = [
+            ("park", { $0.park() }), ("stop", { $0.stop() }), ("restart", { $0.restart() }), ("a dead host", { $0.hostDied() }),
+        ]
+        for (name, end) in ways {
+            for fresh in [true, false] {
+                for turns in 0..<12 {
+                    let link = FakeLink(), what = "\(name), fresh: \(fresh), \(turns) turns"
+                    let r: Rig
+                    if fresh {
+                        link.plans = [.silent]
+                        r = rig(link)
+                        r.stream.start()
+                        let sent = await eventually { link.sockets.first?.isHello == true }
+                        XCTAssertTrue(sent)
+                    } else {
+                        r = await silentResume(link)
+                    }
+                    let socket = link.sockets[link.sockets.count - 1]
+                    await settle()
+                    link.held = ["data.connect"]
+                    link.defaultPlan = .silent
+                    let live = r.sink.statuses.filter { $0 == .live }.count
+                    socket.push(FakeLink.welcome())
+                    for _ in 0..<turns { await Task.yield() }
+                    let taken = r.sink.statuses.filter { $0 == .live }.count > live
+                    end(r.stream)
+                    await settle()
+                    XCTAssertEqual(socket.ends, 1, what)
+                    if !taken { XCTAssertEqual(socket.closed, fresh, what) }
+                    XCTAssertFalse(r.stream.isLive, what)
+                    r.stream.stop()
+                }
+            }
+        }
+    }
+
+    /// The computer is gone in the middle of a handshake: its socket ends once, a HELLO's and a RESUME's in its own way.
+    func testADeadHostEndsAHandshakeOnce() async {
+        for fresh in [true, false] {
+            let rig = WeakRig(.sockets, .threeG), what = "fresh: \(fresh)"
+            await rig.start(history: 1000)
+            let before = rig.transport.panes.count
+            if fresh { rig.pane.stream.restart() } else { rig.transport.panes[0].push(close: 1001) }
+            await rig.until(5, step: 0.01) { rig.transport.panes.count > before }
+            let socket = rig.transport.panes[before]
+            socket.flow.down.isStuck = true
+            await rig.clock.advance(by: 1)
+            XCTAssertFalse(rig.pane.stream.isLive, what)
+            XCTAssertEqual(socket.ends, [], what)
+            rig.control.dropForTesting(unreachable: true)
+            await rig.clock.advance(by: 0.5)
+            XCTAssertEqual(socket.ends, [fresh ? .frame(1000) : .frame(nil)], what)
+            await rig.stop()
+        }
+    }
+
     /// A RESUME that failed is dropped without status 1000, which would end the stream at the server.
     func testAResumeWithABadAnswerIsNotClosed() async {
         let link = FakeLink()

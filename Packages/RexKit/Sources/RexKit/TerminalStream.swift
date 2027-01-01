@@ -1105,16 +1105,15 @@ public final class TerminalStream {
     /// The wait of a handshake's deadline. Apart from `sleep`, which tests skip: skipping this
     /// one would end every handshake at once. A test ends it by hand.
     var handshakeSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
-    /// The deadline of the handshake under way. One scheduled wait, ended with the handshake.
+    /// The deadline of the handshake under way, and its socket's one owner until the WELCOME is taken.
     private var handshakeClock: HandshakeClock?
 
     /// The stream stops, parks or starts again: nothing waits for an answer any more, and the handshake's socket
     /// ends as its deadline would end it.
     private func leaveHandshake() {
         guard let clock = handshakeClock else { return }
-        handshakeClock = nil
         clock.leave()
-        ws = nil
+        (handshakeClock, ws) = (nil, nil)
     }
 
     /// A data socket that is open and has sent no HELLO or RESUME yet, with its deadline.
@@ -1128,9 +1127,8 @@ public final class TerminalStream {
         var first: Task<Result<Data?, Error>, Never>?
         /// The first message came. Before a HELLO it can only be the socket's end.
         private var answered = false
-        private var closed = false
         /// No HELLO can go on it any more.
-        var ended: Bool { answered || closed || clock.expired }
+        var ended: Bool { answered || clock.isOver }
 
         init(_ socket: any StreamSocket, at: ContinuousClock.Instant, clock: HandshakeClock) {
             self.socket = socket
@@ -1148,11 +1146,7 @@ public final class TerminalStream {
             }
         }
 
-        func close() {
-            guard !closed, !clock.expired else { return }
-            closed = true
-            clock.leave()
-        }
+        func close() { clock.leave() }
     }
 
     /// The socket a fresh start opened beside its ticket request, until its HELLO goes
@@ -1385,10 +1379,15 @@ public final class TerminalStream {
 
     /// The host's control socket got no answer (`RexControl.hostDied`): this stream's socket is
     /// as dead. It is dropped with no close frame, so the server keeps the stream and the token
-    /// stays good; the drop raises the fence and the stream waits for the control connection.
-    func hostDied() {
+    /// stays good; the drop raises the fence and the stream waits for the control connection. Returns the sockets it
+    /// has ended.
+    @discardableResult func hostDied() -> [any StreamSocket] {
+        let mine = [ws, early?.socket].compactMap { $0 }
         endSnapshotTurn()
+        dropEarly()
+        handshakeClock?.expireNow()
         drop()
+        return mine
     }
 
     /// Ends a socket that is of no use any more. Nothing it says counts from here on: the stream isn't live. Its
@@ -1399,9 +1398,9 @@ public final class TerminalStream {
         live = false
         socket.abort()
     }
+
     /// The stream runs on this socket: it was welcomed, and nobody gave it up.
     private func runs(on socket: any StreamSocket) -> Bool { live && ws === socket }
-
 
     /// The control connection's ping passed its deadline and waits on (`RexControl.controlLate`),
     /// because bytes come on some socket of the computer. That says nothing about this one: the
@@ -2052,7 +2051,6 @@ public final class TerminalStream {
         leaveHandshake()
         handshakeClock = clock
         ws = socket
-        defer { if handshakeClock === clock { handshakeClock = nil } }
         do {
             // `stop()` or `restart()` may run during either wait. A handshake that finishes
             // after that must change nothing.
@@ -2063,14 +2061,14 @@ public final class TerminalStream {
                 if let first { return try await first.value.get() }
                 return try await socket.receive()
             }
+            // Given up since it came.
+            if clock.expired { throw HandshakeTimeout() }
             guard let d = answer else { throw RexError.local("bad handshake") }
             try acceptWelcome([UInt8](d), gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
         } catch {
-            // Whatever moved the stream on has ended the socket, and so has the deadline.
-            if ws === socket {
-                ws = nil
-                if !clock.expired { clock.endSocket() }
-            }
+            // Nothing, if the deadline or whatever moved the stream on has ended the socket.
+            clock.leave()
+            if handshakeClock === clock { (handshakeClock, ws) = (nil, nil) }
             throw error
         }
         receive(socket, gen: myGen)
@@ -2098,6 +2096,8 @@ public final class TerminalStream {
         if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
         failedStarts = 0
         attachRetries = 0
+        // From here on the socket is the stream's.
+        handshakeClock = nil
         live = true
         sink?.streamStatus(.live)
         // A resume goes on where it stopped, and a stream without a snapshot was just seeded:

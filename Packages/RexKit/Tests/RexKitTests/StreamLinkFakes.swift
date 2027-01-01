@@ -212,6 +212,8 @@ final class FakeSocket: StreamSocket {
     private let plan: FakeLink.SocketPlan
     private(set) var sent: [[UInt8]] = []
     private(set) var closed = false
+    /// How often this end closed or aborted it.
+    private(set) var ends = 0
     private(set) var closeCode = 0
     /// How often the stream asked for a message (the handshake's answer included).
     private(set) var receives = 0
@@ -259,6 +261,7 @@ final class FakeSocket: StreamSocket {
 
     func close() {
         closed = true
+        ends += 1
         endPongs()
         deliver(.failure(URLError(.cancelled)))
     }
@@ -312,6 +315,7 @@ final class FakeSocket: StreamSocket {
 
     func abort() {
         aborted = true
+        ends += 1
         endPongs()
         deliver(.failure(URLError(.cancelled)))
     }

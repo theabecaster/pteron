@@ -79,7 +79,8 @@ extension StreamLink {
 struct HandshakeTimeout: Error {}
 
 /// The one wait for the answer to a HELLO or RESUME, and the one end it has: the answer, the deadline, or the
-/// stream moving on. Whichever comes first counts, in one turn of the main actor, and the others then do nothing.
+/// stream moving on. Whichever comes first counts, in one turn of the main actor, and the others then do nothing. But
+/// an answer that nobody has taken yet leaves the socket here, and the stream can still move on.
 @MainActor
 final class HandshakeClock {
     private enum End { case answered, expired, left }
@@ -92,6 +93,7 @@ final class HandshakeClock {
 
     /// The deadline has passed.
     var expired: Bool { end == .expired }
+    var isOver: Bool { end != nil }
 
     /// The deadline starts here. `fresh`: the socket is for a HELLO (`endSocket`).
     init(_ socket: any StreamSocket, fresh: Bool, within wait: ProgressWait,
@@ -119,7 +121,7 @@ final class HandshakeClock {
         }
     }
 
-    /// Ends the wait as the deadline would, now. Nothing if it is over already.
+    /// Ends the wait and the socket as the deadline would, now.
     func expireNow() { over(.expired, .failure(HandshakeTimeout())) }
 
     /// The stream moves on, and the socket ends as the deadline would end it.
@@ -127,12 +129,12 @@ final class HandshakeClock {
 
     /// A RESUME's socket is dropped with no close frame, so the server keeps the stream and the token stays good.
     /// A HELLO's is closed with status 1000, which also ends a stream the server may have opened for it.
-    func endSocket() {
+    private func endSocket() {
         if fresh { socket.close() } else { socket.abort() }
     }
 
     private func over(_ how: End, _ answer: Result<Data?, any Error>) {
-        guard end == nil else { return }
+        guard end == nil || end == .answered && how != .answered else { return }
         end = how
         deadline?.cancel()
         deadline = nil

@@ -1104,10 +1104,10 @@ public final class RexControl {
     /// is away. A stream keeps its RESUME token and raises its fence as on any drop, and comes
     /// back with the control connection's welcome, with only the bytes it missed.
     private func hostDied() {
-        for s in streams.values { s.stream?.hostDied() }
-        let sockets = dataSockets
+        // Each stream ends its own, as the handshake or the stream on it needs.
+        let ended = streams.values.flatMap { $0.stream?.hostDied() ?? [] }, sockets = dataSockets.compactMap(\.socket)
         dataSockets = []
-        for s in sockets { s.socket?.abort() }
+        for s in sockets where !ended.contains(where: { $0 === s }) { s.abort() }
         tunnelSessions.removeAll { $0.session == nil }
         for t in tunnelSessions { t.session?.abortAll() }
     }
