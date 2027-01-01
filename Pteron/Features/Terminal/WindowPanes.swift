@@ -99,11 +99,15 @@ final class WindowPanes {
     }
 
     /// A pane has news of its screen: it is current, shows an early picture, or closed. The saved text
-    /// over it may go.
+    /// over it may go, and a launch's splash sooner.
     func screenNews() {
-        guard underSaved else { return }
+        guard underSaved || appWindow?.launchLive.isWaiting == true else { return }
         // Not in the stream's own turn.
-        Task { [weak self] in self?.appWindow?.savedTabs.look() }
+        Task { [weak self] in
+            guard let self, let appWindow = self.appWindow else { return }
+            if self.underSaved { appWindow.savedTabs.look() }
+            appWindow.launchLive.look()
+        }
     }
 
     /// The sidebar's drawer came over the panes with the software keyboard up, or went

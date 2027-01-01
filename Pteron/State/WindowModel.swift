@@ -199,10 +199,12 @@ final class WindowModel {
             guard (saved == nil) != (oldValue == nil) else { return }
             LinkMarks.mark("saved", saved == nil ? "off" : "on")  // PERF
             panes?.setUnderSaved(saved != nil)
-            if saved != nil { goTo?.dropTarget() }
+            if saved != nil { goTo?.dropTarget() } else { launchLive.look() }
         }
     }
     @ObservationIgnored private(set) lazy var savedTabs = SavedTabs(appWindow: self)
+    /// For the launch's splash over it.
+    @ObservationIgnored private(set) lazy var launchLive = LaunchLive(appWindow: self)
     /// The area the panes of the tab on screen have. Written by `WindowScreen`, read as they are saved.
     @ObservationIgnored var paneArea: PaneArea?
 
@@ -212,6 +214,7 @@ final class WindowModel {
     var selection: Selection? {
         didSet {
             guard let selection, selection != oldValue else { return }
+            if oldValue != nil { launchLive.end() }
             // Whatever tab shows now, it is no longer on its way from Navigate Back.
             arriving = nil
             noteVisit()
