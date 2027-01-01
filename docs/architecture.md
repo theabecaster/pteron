@@ -672,8 +672,9 @@ writer.
   and after a lost connection, the server keeps the client for 60 s and the stream resumes with
   the welcome. Over HTTPS the app's cancel of a control socket sends a close frame, which would end
   the client if it arrived. So a socket that only fell silent is kept, one and unread, until the next
-  welcome, `disconnect()`, the background, or 60 s (`RexControl.keep`), and the streams resume there
-  too. A close the server answered with leaves them alone.
+  welcome, `disconnect()`, the background, the end of retrying, or 60 s (`RexControl.keep`), and the
+  streams resume there too. Nothing is kept where no later attempt goes on with the client: a one-shot
+  connection, or one whose set-up was refused. A close the server answered with leaves them alone.
 - The watch's and a notification's one-shot channel makes one attempt for one user action and
   never retries, also when the connection drops during the action (`RexControl.triesOnce`). For the watch, with a server that is dormant or while the breaker is open, it opens nothing
   and answers as a connection that failed (`UnreachableActionChannel`). A button tapped on a notification
