@@ -301,6 +301,7 @@ final class CatchUpFenceHostTests: XCTestCase {
         host.term.core.sync()
         bringToFront(host)
         XCTAssertTrue(host.term.programFocus.said, "told while the stream was current")
+        host.term.programFocus.gainedLeft(at: 0)
         // Whatever waited goes with the stop; the stream starts again behind its fence.
         stream.stop()
         stream.start()
@@ -351,17 +352,21 @@ final class CatchUpFenceHostTests: XCTestCase {
             XCTAssertFalse(stream.hasPendingInput, "round \(round)")
             stream.stop()
         }
-        // In front at last, it says so, and from then on also that it left.
+        // In front at last, it says so, and once that left, also that it is no more.
         stream.start()
         stream.fence.reset()
         bringToFront(host)
-        XCTAssertTrue(stream.hasPendingInput)
-        XCTAssertTrue(host.term.programFocus.said)
-        stream.stop()
-        host.isActive = false
-        stream.start()
-        stream.fence.reset()
-        XCTAssertTrue(stream.hasPendingInput)
+        for left in [false, true] {
+            host.isActive = true
+            XCTAssertTrue(stream.hasPendingInput)
+            XCTAssertTrue(host.term.programFocus.said)
+            if left { host.term.programFocus.gainedLeft(at: 0) }
+            stream.stop()
+            host.isActive = false
+            stream.start()
+            stream.fence.reset()
+            XCTAssertEqual(stream.hasPendingInput, left)
+        }
         stream.stop()
         leave(host)
     }

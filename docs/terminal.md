@@ -480,7 +480,7 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     (each window's active pane counts; the rule knows the app, not the window).
   - A program that turns focus reports on while front is told `CSI I`. One that never asked is
     told nothing.
-  - A pane that never said `CSI I` never says `CSI O` (`ProgramFocus.hasGained`), also as its fence comes
+  - A pane whose `CSI I` never left, as one that was dropped, never says `CSI O` (`ProgramFocus.tellsLoss`), also as its fence comes
     down or its stream is back after a drop: its program may be in use at the computer. Such a pane is one of
     a split that was never the active one, or one left before its stream was current.
   - The right to write the pasteboard (OSC 52) asks the same question, so a covered pane has
