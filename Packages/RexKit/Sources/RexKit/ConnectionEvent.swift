@@ -56,6 +56,19 @@ public struct ConnectionEvent: Equatable, Sendable {
         /// What fit mode did with a pane on screen. `flags`: a `Fit`. `code`: for `lost`, a
         /// `FitLoss`.
         case fit
+        /// A pane came on screen, recorded once a key could go to it or as it was left before. `flags`: a `Visit`.
+        /// `code`: 1 on a link measured slow. `value`: milliseconds until that key could go, -1 when it was left first.
+        case visit
+    }
+
+    /// What the phone still had of a pane that came on screen.
+    public enum Visit: UInt8, Sendable, CaseIterable {
+        /// Nothing: its stream started from the beginning.
+        case cold = 1
+        /// Its last screen: its stream resumed.
+        case parked
+        /// Everything: its stream had gone on.
+        case warm
     }
 
     /// Why a connection ended, as far as the error's codes say.
@@ -220,6 +233,15 @@ public struct ConnectionEvent: Equatable, Sendable {
         return e
     }
 
+    /// `milliseconds`: until a key could go to the pane, nil when it was left first.
+    public static func visit(_ how: Visit, slow: Bool, milliseconds: Int64?) -> ConnectionEvent {
+        var e = ConnectionEvent(kind: .visit)
+        e.flags = how.rawValue
+        e.code = slow ? 1 : 0
+        e.value = milliseconds.map { max(0, $0) } ?? -1
+        return e
+    }
+
     public static func connecting(by trigger: AttemptTrigger) -> ConnectionEvent {
         var e = ConnectionEvent(kind: .connecting)
         e.flags = trigger.rawValue
@@ -380,6 +402,9 @@ public struct ConnectionEvent: Equatable, Sendable {
             case .givenBack: return "pane fit given back"
             case nil: return "pane fit \(flags)"
             }
+        case .visit:
+            let how = Visit(rawValue: flags).map { "\($0)" } ?? "\(flags)"
+            return "pane shown \(how) slow=\(code == 1 ? "yes" : "no") \(value < 0 ? "left before a key could go" : "key after=\(value)ms")"
         }
     }
 }

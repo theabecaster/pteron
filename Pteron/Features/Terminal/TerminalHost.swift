@@ -560,6 +560,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Writes a line about this pane's computer into the connection log (`ownerChanged`,
     /// `resizedElsewhere`). Nil where there is no log.
     var note: ((ConnectionEvent) -> Void)?
+    /// How the pane came on screen and when, until the connection log has its line (`visitEnds`).
+    private var visit: (how: ConnectionEvent.Visit, at: CFTimeInterval)?
     /// Hears the computer's owner and typing-aid news for this pane again, as at the start: a
     /// tab that another client moved closed the pane's news here first (`moved(to:)`).
     var reobserve: (() -> Void)?
@@ -2014,6 +2016,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // It left with its window.
         guard !windowAway else { return }
         backgroundedAt = CACurrentMediaTime()
+        visitEnds(left: true)
         // First of all: no GPU work of a picture may follow.
         pictureFollowsUse()
         leftAt = Date()
@@ -2257,6 +2260,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             cancelStopWork()
             cancelGraceWork()
             if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)") }  // PERF
+            if !started, visit == nil { visit = (.cold, CACurrentMediaTime()) }
             cameBackOnScreen()
             // Claim again what was paused, if the size still isn't the one that fits, and take
             // the pane first: another client may have it now.
@@ -2372,6 +2376,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func park() {
         guard !isParked else { return }
         isParked = true
+        visitEnds(left: true)
         dropPicture()
         runCopy.drop()
         isWarm = false
@@ -2405,6 +2410,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func warm() {
         guard !isWarm, !isParked else { return }
         isWarm = true
+        visitEnds(left: true)
         pictureFollowsUse()
         if away.end() { endAway() }
         term.core.dropFrameEcho()
@@ -2424,6 +2430,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         onUnparked?()
         term.restoreDrawables()
         PerfProbe.active?.mounted(self, kind: .warm); LinkMarks.mark("mount", "warm \(stream.blockID)")  // PERF
+        visit = (.warm, CACurrentMediaTime())
         stream.returnedWarm()
         // Only a claim about to be made changes the screen of a pane that streamed all along
         // (`WarmReturn`). A claim that lapsed is known now, and the fence goes up at once.
@@ -2456,6 +2463,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         showLoader()
         term.restoreDrawables()
         PerfProbe.active?.mounted(self, kind: .parked); LinkMarks.mark("mount", "parked \(stream.blockID)")  // PERF
+        visit = (.parked, CACurrentMediaTime())
         stream.unpark()
     }
 
@@ -2492,6 +2500,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func stop() {
         isParked = false
         isWarm = false
+        visitEnds(left: true)
         dropPicture()
         if away.end() { endAway() }
         loader?.removeFromSuperview()
@@ -2587,6 +2596,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Back from warm: this layout decides whether a claim follows, once.
         let back = returnedWarm
         returnedWarm = false
+        defer { if back, !stream.isFenced { visitEnds() } }
         switch sizing {
         case .fit:
             guard !lostOwnership else { return }
@@ -2673,6 +2683,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Its text may be saved as the tab's last: the screen is live, or the stream dropped and nothing
     /// has come since, so it is whole and has a date.
     var hasScreenToKeep: Bool { hasLiveScreen || hasScreen && !paneClosed && lastCurrent != nil && !changedSinceCurrent }
+
+    /// Keys go to the pane now, or it was left before they could: the connection log gets its line for this visit.
+    private func visitEnds(left: Bool = false) {
+        guard let v = visit else { return }
+        visit = nil
+        note?(.visit(v.how, slow: stream.control.linkIsMeasuredSlow,
+                     milliseconds: left ? nil : Int64((CACurrentMediaTime() - v.at) * 1000)))
+    }
 
     private func noteNotCurrent() {
         guard hasScreen, lastCurrent == nil else { return }
@@ -3168,6 +3186,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 term.sayFocus(.current)
                 PerfProbe.active?.caughtUp(self)  // PERF
                 LinkMarks.mark("current", stream.blockID)  // PERF
+                visitEnds()
             }
         }
     }

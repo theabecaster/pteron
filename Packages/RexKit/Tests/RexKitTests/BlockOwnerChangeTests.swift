@@ -87,11 +87,17 @@ final class BlockOwnerChangeTests: XCTestCase {
         }
     }
 
+    func testHowAPaneCameOnScreenIsALine() {
+        XCTAssertEqual(ConnectionEvent.visit(.cold, slow: true, milliseconds: 2100).summary, "pane shown cold slow=yes key after=2100ms")
+        XCTAssertEqual(ConnectionEvent.visit(.parked, slow: true, milliseconds: nil).summary, "pane shown parked slow=yes left before a key could go")
+        XCTAssertEqual(ConnectionEvent.visit(.warm, slow: false, milliseconds: 0).summary, "pane shown warm slow=no key after=0ms")
+    }
+
     func testTheLinesReadBackTheSameFromTheirBytes() throws {
         var events = BlockOwnerChange.Reason.allCases.map {
             ConnectionEvent.owner(BlockOwnerChange(blockID: "b", owner: "me", previous: "you", reason: $0), me: "me")
         }
-        events += [.fit(.takenBack), .fit(.givenBack), .fit(.lost, loss: .owner)]
+        events += [.fit(.takenBack), .fit(.givenBack), .fit(.lost, loss: .owner), .visit(.parked, slow: true, milliseconds: nil)]
         for var e in events {
             e.time = 1_700_000_000_000
             e.server = 42
@@ -105,5 +111,6 @@ final class BlockOwnerChangeTests: XCTestCase {
         // The file holds the numbers: a kind added before these must not move them.
         XCTAssertEqual(ConnectionEvent.Kind.owner.rawValue, 40)
         XCTAssertEqual(ConnectionEvent.Kind.fit.rawValue, 41)
+        XCTAssertEqual(ConnectionEvent.Kind.visit.rawValue, 42)
     }
 }

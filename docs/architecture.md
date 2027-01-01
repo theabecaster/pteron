@@ -814,7 +814,10 @@ user shares.
     client none, phone or other) and what fit mode did about another client's size
     (`pane fit lost how=…`, `pane fit taken back`, `pane fit given back`;
     [terminal.md](terminal.md), Fit and mirror), so a diagnostics file says why a pane changed
-    size.
+    size;
+  - each time a pane comes on screen, one line (`pane shown cold|parked|warm slow=… key after=…ms`): what the phone
+    still had of it ([terminal.md](terminal.md), Parking), whether the link is measured slow, and how long it took
+    until a key could go to it, or that it was left first.
 
   Plus 200 events of the app: each launch with its build number, each scene phase, the breaker
   opening and closing, the `TunnelProbe` result, and each network path change as four yes-or-no
@@ -828,7 +831,7 @@ user shares.
   `ConnectionLogTests.testNoNameOrAddressReachesTheFileOrTheExport` holds the rule. A new kind of
   event keeps it: add a number, never a string.
 - **Cost:** only a change of connection state, of the network path, of the scene's phase or of a
-  pane's owner records; nothing per frame, per key or on the terminal's feed path. `record`
+  pane's owner, and a pane that comes on screen, records; nothing per frame, per key or on the terminal's feed path. `record`
   reads the time and hands the event to a serial utility queue (under a microsecond on the
   caller). The file is written on that queue at most once per 0.5 s, and at once when the app
   goes to the background. A write appends 32 bytes per event; every 400 appended events the file

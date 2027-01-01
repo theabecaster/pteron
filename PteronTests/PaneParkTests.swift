@@ -850,6 +850,29 @@ final class PaneParkTests: XCTestCase {
         }
     }
 
+    /// The connection log gets one line for each time a pane comes on screen, however often its fence moves.
+    func testEveryVisitIsOneLineOfTheConnectionLog() {
+        let pool = warmPool(), host = pooledHost(pool, key(1), trip: 0.3)
+        var lines: [String] = []
+        host.note = { lines.append($0.summary.replacingOccurrences(of: #"\d+ms"#, with: "Nms", options: .regularExpression)) }
+        show(host)
+        XCTAssertEqual(lines, [], "no key could go yet")
+        giveScreen(host)
+        for _ in 0..<2 { host.streamFence(false, screen: false) }
+        XCTAssertEqual(lines, ["pane shown cold slow=yes key after=Nms"])
+        host.removeFromSuperview()
+        XCTAssertTrue(eventuallyOnRunLoop { host.isWarm })
+        show(host)
+        host.streamFence(false, screen: false)
+        XCTAssertEqual(lines.dropFirst(), ["pane shown warm slow=yes key after=Nms"])
+        host.removeFromSuperview()
+        host.park()
+        show(host)
+        host.removeFromSuperview()
+        host.park()
+        XCTAssertEqual(lines.dropFirst(2), ["pane shown parked slow=yes left before a key could go"])
+    }
+
     /// The tab's active pane ends its load in the turn another one is in front. Back at once, it is the same pane.
     func testATabThatIsLeftForOneThatOpensStopsLoadingAtOnce() {
         let pool = warmPool()
