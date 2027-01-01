@@ -66,7 +66,7 @@ struct PaneHostView: UIViewRepresentable {
             return c
         }
         let host = HostFactory(server: server, sessionID: sessionID, blockID: blockID, model: model, pool: pool, prefs: prefs,
-                               theme: prefs.theme(for: scheme), appWindow: appWindow).make()
+                               theme: prefs.theme(for: scheme), appWindow: appWindow).make(ahead: false)
         apply(host)
         let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
         connect(c)

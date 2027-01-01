@@ -15,7 +15,8 @@ struct HostFactory {
     /// The window it is made in, for as long as no window shows it (`TerminalHost.windowPanes`).
     weak var appWindow: WindowModel?
 
-    func make() -> TerminalHost {
+    /// `ahead`: for a pane nobody looks at yet (`TerminalHost.isAhead`).
+    func make(ahead: Bool) -> TerminalHost {
         let block = server.blockInfo(session: sessionID, block: blockID)
         let stream = TerminalStream(control: server.control, sessionID: sessionID, blockID: blockID, creator: block?.creator ?? "",
                                     echoGate: server.echoGate, syncCalls: server.syncCalls)
@@ -24,7 +25,7 @@ struct HostFactory {
         // A tab that moves).
         stream.closesMayBeMoves = { [weak server] in server?.capabilities.paneSupport.has(.transferTab) == true }
         let host = TerminalHost(stream: stream, sizing: prefs.sizing, face: model?.fonts.face, waitsForFont: model?.fonts.waiting ?? false,
-                                fontSize: prefs.fontSize, theme: theme)
+                                fontSize: prefs.fontSize, theme: theme, ahead: ahead)
         host.keymap = server.keymap
         // Nobody knows while the connection is down, except that cellular is slow.
         host.early.linkIsSlow = { [weak server] in
@@ -50,6 +51,8 @@ struct HostFactory {
                 host.ownerChanged(change)
                 return true
             }
+            // Nobody types there yet. Its first showing observes again (`TerminalHost.shownFirst`).
+            guard !host.isAhead else { return }
             // The keyboard's aids follow the program in front (`TypingAids`), told only when they change.
             host.term.wantTypingAids(TypingAids.for(server.currentMeta(blockID)))
             server.typingAids.observe(block: blockID) { [weak host] aids in

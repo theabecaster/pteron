@@ -654,8 +654,11 @@ is not a cold start.
 - **Panes ahead** (`TerminalHost.isAhead`): a pane can be loaded before anybody has looked at it
   (`TerminalHostPool.openAhead`). It is warm or parked, and nothing but its stream runs until it is on screen for the
   first time (`cameBackOnScreen`).
-  - Nothing changes on the computer: no claim, no size, no focus report. Its stream sends nothing
-    (`TerminalStream.wasShown`).
+  - Nothing changes on the computer: no claim, no size, no focus report. Its stream sends nothing, and refuses what is
+    typed as it comes (`TerminalStream.wasShown`), so nothing counts as typed there or leaves later.
+  - It is made that way (`HostFactory.make(ahead:)`). The questions about how its computer takes files, the upload of its
+    draft's files, the typing aids and the benchmark's probe leave it alone. The first showing starts them
+    (`TerminalHost.shownFirst`).
   - Nobody takes it for an open pane. `TerminalHostPool.host(for:)` and `RexControl.stream(block:)` don't give it out,
     so the palette, Compose, notification and watch answers, ports and seen marks act as if it had no terminal here.
     Only the view that is about to show it finds it (`hostToShow`).

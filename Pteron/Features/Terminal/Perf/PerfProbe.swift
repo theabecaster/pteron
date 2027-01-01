@@ -295,10 +295,10 @@ final class PerfProbe: Sendable {
         state.withLock { if $0.opening == nil { $0.opening = now } }
     }
 
-    /// End of `TerminalHost.init`. The first host is the one measured.
+    /// End of `TerminalHost.init`. The first host is the one measured, but for one that is made before anybody looks at it.
     @MainActor
     func paneOpened(_ host: TerminalHost) {
-        guard !main.installed else { return }
+        guard !main.installed, !host.isAhead else { return }
         main.installed = true
         main.host = host
         let core = host.term.core
@@ -315,7 +315,7 @@ final class PerfProbe: Sendable {
     }
 
     @MainActor
-    private func tracks(_ host: TerminalHost) -> Bool { main.host === host }
+    func tracks(_ host: TerminalHost) -> Bool { main.host === host }
 
     @MainActor
     func status(_ status: TerminalStream.Status, host: TerminalHost) {

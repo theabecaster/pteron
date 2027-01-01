@@ -383,7 +383,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // On cellular a pane that streams unseen takes its turn for a fresh snapshot behind those on screen.
         didSet { stream.isOnScreen = !isWarm }
     }
-    /// Loaded before anybody has looked at it (`loadAhead`). Until the pane is on screen for the first time nothing
+    /// Made, and then loaded (`loadAhead`), before anybody has looked at it. Until the pane is on screen for the first time nothing
     /// but its stream runs: nothing changes on the computer for it, its program hears nothing, and it counts nowhere
     /// as a pane of the person's. It is warm or parked meanwhile.
     private(set) var isAhead = false
@@ -607,8 +607,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     #endif
 
     init(stream: TerminalStream, sizing: SizingMode, face: TerminalFace? = nil, waitsForFont: Bool = false, fontSize: CGFloat,
-         theme: TermTheme, claim: FitClaim? = nil) {
-        PerfProbe.active?.paneOpening()  // PERF: pane open, before the engine view is made
+         theme: TermTheme, claim: FitClaim? = nil, ahead: Bool = false) {
+        if !ahead { PerfProbe.active?.paneOpening() }  // PERF: pane open, before the engine view is made
         self.stream = stream
         self.sizing = sizing
         self.face = face
@@ -618,6 +618,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), face: face, fontSize: fontSize)
         keyBar = KeyBar()
         self.claim = claim ?? FitClaim(transport: AttachGatedFitTransport(stream: stream))
+        isAhead = ahead
         super.init(frame: .zero)
         appActive = UIApplication.shared.applicationState == .active
         self.claim.onClaimed = { [weak self] cols, rows in self?.claimed(cols: cols, rows: rows) }
@@ -2489,6 +2490,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.markedPane = stream.blockID  // PERF
         // A parked one resumes as what is shown first (`unpark`), a running one is asked (`unwarm`).
         if isParked { stream.firstShown() }
+        // What was held back until somebody looks: the typing aids, the questions about files, a draft's upload.
+        reobserve?()
+        refreshFiles()
         applyComposeSlot()
         onFirstShown?()
     }
@@ -3583,6 +3587,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Shows the attach key once the pane's host is known to take files or to list folders.
     func refreshFiles() {
+        guard !isAhead else { return }
         files?.checkSupport()
         keyBar.attachAvailable = files?.showsAttachKey == true
         // The computer may be back, or say for the first time how it takes files.

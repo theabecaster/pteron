@@ -59,7 +59,7 @@ extension TerminalHost {
         showsMessages()
         keyBar.compose.maybeTyped = composeSlot.draft.maybeTyped == true
         keyBar.hasDraft = composeSlot.hasDraft
-        files?.drafts.poke()
+        if !isAhead { files?.drafts.poke() }
     }
 
     /// ↑ is off while a message can't go: the pane closed, an early picture shows, the stream isn't live or
