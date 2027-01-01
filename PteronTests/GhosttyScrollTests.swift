@@ -1907,9 +1907,11 @@ extension GhosttyScrollTests {
             _ = frame.update(core: core)
             XCTAssertEqual(frame.scrollOffset, 3 * cell, "after redraw \(tick)")
         }
-        // Further down than the last row: the view stops at the last row with content.
+        // Further down than the last row, and the scroll view brings it back to the last row with content.
         s = core.scroll.snapshot
         core.scrollViewport(.position(px: s.position + 5 * cell, rebaseSeen: s.rebase))
+        _ = frame.update(core: core)
+        core.scrollViewport(.position(px: s.position + 4 * cell, rebaseSeen: s.rebase))
         _ = frame.update(core: core)
         _ = frame.update(core: core)
         XCTAssertEqual(frame.scrollOffset, 4 * cell)

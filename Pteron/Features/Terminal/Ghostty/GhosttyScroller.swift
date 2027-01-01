@@ -261,6 +261,7 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     func setCover(_ points: CGFloat) {
         let c = max(0, points)
         guard abs(c - cover) > 0.01 else { return }
+        endRubberBand()
         cover = c
         core.scroll.setCover(px: Int((c * scale).rounded()))
         core.onDirty?()
@@ -272,6 +273,7 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     func setFindInset(_ points: CGFloat) {
         let c = max(0, points)
         guard abs(c - findInset) > 0.01 else { return }
+        endRubberBand()
         findInset = c
         core.scroll.setFindInset(px: Int((c * scale).rounded()))
         core.onDirty?()
@@ -280,6 +282,24 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     func layoutChanged() {
         contentLaidOutFor = surface.bounds.size
         refresh(state)
+    }
+
+    /// The end that a rubber band at the bottom goes back to is about to move: the scroll ends there
+    /// now, under a finger too, for which UIKit would put the band back with the next move. Gone on
+    /// with, it ended rows off, or past a program's prompt.
+    private func endRubberBand() {
+        let end = CGFloat(state.maxRow * state.cellHeight + state.covered) / scale
+        guard interacting, place > end + 0.01 else { return }
+        applying = true
+        if surface.isDragging {
+            surface.panGestureRecognizer.isEnabled = false
+            surface.panGestureRecognizer.isEnabled = true
+        }
+        surface.setContentOffset(CGPoint(x: 0, y: end), animated: false)
+        applying = false
+        animating = false
+        place = surface.contentOffset.y
+        sendOffset()
     }
 
     /// A scroll indicator that shows on the theme's background.

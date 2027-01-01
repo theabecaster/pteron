@@ -617,9 +617,9 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
       counts only if rows with content were below it when the cursor last showed there, so a
       shell prompt's row never holds the view while output streams. On the alternate screen the
       cursor doesn't count.
-  - Whether a view at the bottom follows is decided against the pin of the frame that applies the
-    scroll, so a cover change in the same frame (the keyboard's top measured again, the emoji
-    keyboard) can't leave the shift short.
+  - A scroll at the bottom follows if it is at the pin of the frame that applies it or at the last
+    frame's, which the finger saw: a cover change (the keyboard's top measured again, the emoji
+    keyboard) or output that moves the pin in the same frame is no scroll off it.
   - On the alternate screen (an editor, a pager) the grid fits above the keyboard, since its rows
     can't scroll: one resize when the program enters or leaves it with the keyboard up, and one
     when the keyboard moves while it is there. The host hears of the screen from each frame
@@ -646,8 +646,10 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     decided against (`GhosttyScrollState.Snapshot.covered`), and the main thread corrects a shift
     only inside that cover and gives the scroll view its room (`contentInset`) with that
     snapshot, never before it. Otherwise a late snapshot takes the shift off twice, leaving the
-    view rows up in the scrollback. A rubber band past the cover is left to the scroll view,
-    which brings it back.
+    view rows up in the scrollback.
+  - A rubber band at the bottom starts at the cover, where the scroll view's room ends, not at the
+    pin. Output leaves it to the scroll view, which brings it back. A cover change moves that end, so
+    the band ends first (`GhosttyScroller.endRubberBand`) and the view goes to the new pin.
   - The scroll view's own offset is never taken for the terminal's place. UIKit pulls it inside
     the content at once when the content, the inset or the room shrinks, also under a finger and
     while it decelerates, and the terminal reports the same rows as a rebase. So
