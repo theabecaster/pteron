@@ -45,7 +45,7 @@ final class KeyOrderLog: NSObject, UITextInputDelegate, TerminalEngineDelegate {
 
 /// A phrase as dictation hands it over.
 @MainActor
-private final class Phrase: UIDictationPhrase {
+final class Phrase: UIDictationPhrase {
     private let said: String
     init(_ said: String) {
         self.said = said

@@ -213,6 +213,10 @@ enum KeyInput {
         }
     }
 
+    /// The keys `commandInput` has an input for, by HID usage, and the ISO keyboards' key beside Return (50),
+    /// which the table has no name for. No modifier, and no Caps Lock, which may count as down while it is on.
+    static let commandUsages: [Int] = (table.filter { commandInput(KeyChord(mods: [], key: "[\($0.value.code)]")) != nil }.keys + [50]).sorted()
+
     static func flags(_ m: KeyMods) -> UIKeyModifierFlags {
         var f: UIKeyModifierFlags = []
         if m.contains(.shift) { f.insert(.shift) }

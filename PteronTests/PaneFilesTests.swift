@@ -271,6 +271,106 @@ final class PaneFilesTests: XCTestCase {
         files.cancel()
     }
 
+    /// Under an early picture nothing is taken for the pane, however long the item takes to read, and
+    /// nothing of it goes later. What was picked before keeps its copy.
+    func testNothingPastedDroppedOrPickedUnderAPictureIsSent() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin", "download_begin", "list_dir"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        files.checkSupport()
+        var picture = true, asked = 0
+        files.refusesUnseen = { _ in
+            asked += 1
+            return picture
+        }
+        let read = Mutex(0)
+        files.prepare = { f in
+            read.withLock { $0 += 1 }
+            return .ready(f)
+        }
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
+        func paste() {
+            files.send(providers: [NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)],
+                       unnamed: "Pasted Image", empty: "Nothing on the clipboard to send.")
+        }
+        paste()
+        let view = UIView()
+        defer { withExtendedLifetime(view) {} }
+        files.view = view
+        files.pickPhotos()
+        files.pickFiles()
+        XCTAssertEqual(asked, 3)
+        let picked = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        files.sendAsFiles([picked])
+        XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["zz.txt"]))
+        Notice.shared.runAction()
+        XCTAssertEqual(Notice.shared.message, PaneFiles.notSentText(["zz.txt"]), "Try Again is no other way in")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: picked.url.path))
+        picture = false
+        paste()
+        let went = await eventually { rig.fake.count(Self.upload) == 1 }
+        XCTAssertTrue(went)
+        XCTAssertEqual(read.withLock { $0 }, 1, "only the live pane's was read")
+        files.cancel()
+    }
+
+    /// A photo takes a while to read, a send may wait for the pane, and a picker covers it: meanwhile a picture
+    /// came and went. Try Again sends to the screen that is there now.
+    func testWhatWasPickedAtAnotherScreenIsNotSent() async throws {
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
+        let inPlace = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        defer { FileStaging.discard([inPlace]) }
+        let view = UIView()
+        let ways: [(name: String, open: (@MainActor (AttachPicker) -> Void)?, pick: @MainActor (PaneFiles) throws -> Void)] = [
+            ("paste", nil, {
+                $0.send(providers: [NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)],
+                        unnamed: "Pasted Image", empty: "Nothing on the clipboard to send.")
+            }),
+            ("camera", { $0.takePhoto(over: view) }, {
+                $0.picker.imagePickerController(UIImagePickerController(), didFinishPickingMediaWithInfo: [.originalImage: UIImage(data: png) as Any])
+            }),
+            ("file", { $0.pickFiles(over: view) }, {
+                let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+                $0.picker.documentPicker(UIDocumentPickerViewController(forOpeningContentTypes: [.item]), didPickDocumentsAt: [copy.url])
+            }),
+            ("file in place", { $0.pickFiles(over: view, folders: true) }, {
+                $0.picker.documentPicker(UIDocumentPickerViewController(forOpeningContentTypes: [.item]), didPickDocumentsAt: [inPlace.url])
+            }),
+            ("waiting", nil, { files in
+                files.whenCurrent = { turn in Task { @MainActor in turn() } }
+                files.send([try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")])
+            }),
+        ]
+        let cases = ways.map { ($0, false) } + ways.filter { $0.open != nil }.map { ($0, true) }
+        for (way, whileOpen) in cases {
+            let name = way.name + (whileOpen ? ", the picker open" : "")
+            let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+            defer { rig.stop(); Notice.shared.dismiss() }
+            files.checkSupport()
+            var screen = 1
+            files.screen = { screen }
+            files.refusesUnseen = { $0 ?? screen != screen }
+            Notice.shared.dismiss()
+            way.open?(files.picker)
+            if whileOpen { screen = 3 }
+            try way.pick(files)
+            screen = 3
+            let said = await eventually { Notice.shared.actionTitle == "Try Again" }
+            XCTAssertTrue(said, name)
+            XCTAssertEqual(rig.fake.count(Self.upload), 0, name)
+            Notice.shared.runAction()
+            let went = await eventually { rig.fake.count(Self.upload) == 1 }
+            XCTAssertTrue(went, name)
+            files.cancel()
+        }
+        // What Photos gives can't be made here: only which screen it is for.
+        let photos = AttachPicker()
+        var screen = 1
+        photos.screen = { screen }
+        photos.pickPhotos(over: view)
+        screen = 3
+        XCTAssertEqual(photos.opened, 1)
+    }
+
     /// A parked pane has no fence, so its turn would come at once: a new send, or a Try Again, is refused
     /// there and keeps its copy.
     func testANewSendIntoAParkedPaneIsRefused() async throws {
@@ -939,6 +1039,47 @@ final class BrowserKeyboardTests: XCTestCase {
         try await openAndClose(files)
         let back = try await eventually(after: trace.giveBack) { KeyboardRecord.capture(host) == .shown }
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host))")
+    }
+
+    /// None is picked for an early picture, and none is typed at a screen that came under the browser, also as it
+    /// closes.
+    func testAPathPickedForAnotherScreenIsNotInserted() async throws {
+        hardware = false
+        let (host, files) = makeHost()
+        defer { Notice.shared.dismiss() }
+        var inserted: [String] = []
+        files.insertText = { inserted.append($0) }
+        files.insertAfterQuestion = nil
+        files.confirmInsert = { _, _, answer in answer(true) }
+        func up() async throws -> Bool {
+            try await eventually(after: trace.giveBack) {
+                guard let sheet = self.window.rootViewController?.presentedViewController, files.browserModel != nil else { return false }
+                return !sheet.isBeingPresented && sheet.transitionCoordinator == nil
+            }
+        }
+        for (name, before, after) in [("nothing came", false, false), ("before the pick", true, false), ("after it", false, true)] {
+            inserted = []
+            Notice.shared.dismiss()
+            XCTAssertTrue(files.browse(.insert), name)
+            let shown = try await up()
+            XCTAssertTrue(shown, name)
+            // A picture came and went.
+            if before { for _ in 0..<2 { host.term.letGoOfTyping() } }
+            files.browserModel?.onInsert("/tmp/zz")
+            if after { for _ in 0..<2 { host.term.letGoOfTyping() } }
+            let gone = try await eventually(after: trace.giveBack) { files.browser == nil && self.window.rootViewController?.presentedViewController == nil }
+            XCTAssertTrue(gone, name)
+            XCTAssertEqual(inserted.count, before || after ? 0 : 1, name)
+            XCTAssertEqual(Notice.shared.message, before || after ? Messages.paneChanged : nil, name)
+        }
+        files.refusesUnseen = { _ in true }
+        XCTAssertFalse(files.browse(.insert), "not over a picture")
+        XCTAssertTrue(files.browse(.browse), "folders can be read meanwhile")
+        let shown = try await up()
+        XCTAssertTrue(shown)
+        files.browserModel?.onClose()
+        let closed = try await eventually(after: trace.giveBack) { files.browser == nil }
+        XCTAssertTrue(closed)
     }
 
     func testAQuietKeyboardComesBackQuiet() async throws {

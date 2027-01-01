@@ -221,6 +221,7 @@ struct PaneHostView: UIViewRepresentable {
         host.handleStrips = handleStrips
         // After a reconnect the server is asked again whether it takes files.
         if server.phase == .online { host.refreshFiles() }
+        host.composeWaits()
         let crease = division.flatMap { $0.isVertical ? $0.frame.offsetBy(dx: rootOrigin.x, dy: rootOrigin.y) : nil }
         host.setKeyBarSurroundings(barColumn: barColumn, crease: crease)
     }
@@ -341,6 +342,8 @@ final class TerminalHostPool {
     /// Each pane's compose, open or not, and its draft, whether or not the pane has a host
     /// (`ComposeIntake`'s).
     @ObservationIgnored let composeSlots: ComposeSlots
+    /// Whose turn it is to show an early picture.
+    @ObservationIgnored private let pictureTurn = EarlyPictureTurn()
     @ObservationIgnored private var containers: [Key: [Weak]] = [:]
     /// The parked panes, oldest first.
     @ObservationIgnored private(set) var parked: [Key] = []
@@ -543,6 +546,7 @@ final class TerminalHostPool {
         hosts[key] = host
         hostsChanged &+= 1
         host.setLocked(locked)
+        host.early.turn = pictureTurn
         host.keyBar.alpha = keyBarsHidden ? 0 : 1
         host.takeOwedKeyboard = { [weak host] asked in host?.windowPanes?.takeOwed(key, asked: asked) }
         // A pane on its way out (its tab was left) loses the focus as the next one of its window gains it.

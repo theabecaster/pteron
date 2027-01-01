@@ -376,6 +376,15 @@ final class GhosttyInputState {
     /// It is also where dictation shows ("dictation"; `GhosttyPlainInsertion`).
     /// Nil: the view's input mode says. Tests set it.
     var layoutLanguage: String?
+    /// Which screen the hands type at: goes up as an early picture comes over the pane and as it goes
+    /// (`GhosttyTerminalView.letGoOfTyping`).
+    var screens = 0
+    /// The text key of a keyboard that is down, by HID usage: UIKit repeats it.
+    var textKey: Int?
+    /// Any key a keyboard says is down: a ⌘ shortcut can come without its press.
+    var keyDown: @MainActor () -> Int? = { KeyRepeater.keyDown() }
+    /// Runs, and sends nothing, while a key that was down as the screen changed still is (`repeatsHeldKey`).
+    var heldOver = KeyRepeater()
     /// Last point of a space-bar trackpad drag.
     var floatingCursor: CGPoint?
     /// True while `insertDictationResult` puts its text in.
