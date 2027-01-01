@@ -958,6 +958,27 @@ final class PaneParkTests: XCTestCase {
         for host in [moves, there] { host.evict() }
     }
 
+    // MARK: A pane that is opened again while its old claim is out
+
+    func testAPaneOpenedAgainTakesItOnceTheOldHostGaveItBack() {
+        let pool = warmPool(), transport = FakeFitTransport()
+        let old = claimedHost(pool, transport)
+        transport.held = ["disown"]
+        old.removeFromSuperview()
+        old.evict()
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
+        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+        show(new)
+        pause(0.1)
+        XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "the server tells no claim of this phone from another")
+        XCTAssertTrue(new.stream.isClaimPending)
+        transport.finish("disown")
+        XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending })
+        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"])
+        XCTAssertEqual(transport.mostInFlight, 1)
+        new.evict()
+    }
+
     /// The tab's active pane ends its load in the turn another one is in front. Back at once, it is the same pane.
     func testATabThatIsLeftForOneThatOpensStopsLoadingAtOnce() {
         let pool = warmPool()

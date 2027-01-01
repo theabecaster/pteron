@@ -3592,12 +3592,6 @@ public final class TerminalStream {
         }
         enqueue(Work(method: "client.key", payload: ["session_id": sessionID, "block_id": blockID, "key": key]))
     }
-
-    // MARK: Ownership
-
-    public func release() async {
-        _ = try? await link.call("session.disown_block", ["session_id": sessionID, "block_ids": [blockID]])
-    }
 }
 
 /// What typed input was meant for: the screen and the connection of one moment

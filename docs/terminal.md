@@ -736,6 +736,11 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     its way and the fence waits. `conflict` (session not attached again yet) is retried after
     250 ms, up to 8 times; a server's no ends the claim with the chip; a server from before
     ownership (`method_not_found`) is resized only.
+  - A release the connection lost is sent once it is back (`FitClaim`), as the server gives a client that returns its
+    panes back. Not when the phone wants the pane again by then.
+  - The server tells clients apart, not the claims of one. A pane that is let go and opened again at once has a new
+    host, whose claim sends nothing until the old one's calls and release are through (`FitClaim.follows`): the
+    release would take the pane from it.
   - No take, resize or disown leaves before the pane's session is attached on the connection
     (`AttachGatedFitTransport`, `RexControl.mayCall`, `AttachWaits`). After a reconnect that
     started a new client, the server answers an early take with `conflict` before the app's

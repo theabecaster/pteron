@@ -232,7 +232,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// connection's own count (`RexControl.clientGeneration`). Tests put their own here.
     var clientGeneration: (() -> Int)?
     /// Own, resize, give back: every fit-mode call to the server goes through here, in order.
-    private let claim: FitClaim
+    let claim: FitClaim
     private var started = false
     private var lastBounds: CGSize = .zero
     private var serverSize: (Int, Int) = (80, 24)
