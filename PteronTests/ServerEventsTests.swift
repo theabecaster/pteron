@@ -2259,13 +2259,8 @@ final class ServerEventsTests: XCTestCase {
         rig.fake.dropAll()
         await sync.value
         _ = await eventually { server.connectionSerial == 2 && server.control.state == .connected }
-        // Until every sync that followed is done.
-        var last = -1
-        _ = await eventually {
-            let now = self.metaCount(rig) + rig.fake.count("client.keymap")
-            defer { last = now }
-            return now == last && server.syncCalls.inFlight == 0 && server.synced
-        }
+        // Until the sync that followed is done: the lost one never came to the keymap.
+        await rig.settle()
         try? await Task.sleep(for: .milliseconds(300))
         // Each sync on the new connection makes 8 attaches and 48 reads of its own.
         let syncs = (rig.fake.count("session.attach") - 8) / 8
