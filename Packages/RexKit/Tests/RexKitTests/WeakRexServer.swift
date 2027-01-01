@@ -26,6 +26,9 @@ final class WeakRexServer {
         var token: [UInt8]
         /// Everything the stream ever said: a RESUME goes on in it.
         var log: [UInt8]
+        /// How much of it was written to a socket. A RESUME that counts less is refused, whatever became of the
+        /// rest: Rex keeps only what it said since (1.0.1, measured).
+        var written = 0
         var socket: WeakSocket?
         /// Counts its sockets, so an old one's end says nothing about a new one.
         var turn = 0
@@ -36,6 +39,8 @@ final class WeakRexServer {
     private let clock: FakeControlClock
     /// The size of the whole reply to a method, where it isn't small.
     var replyBytes: [String: Int] = [:]
+    /// It turns every client away for good.
+    var admitsNobody = false
     /// The history in a new stream's snapshot.
     var snapshotBytes = 300_000
     /// Rex cuts what a stream has to say at once, a snapshot or what a RESUME missed, every so many bytes.
@@ -136,6 +141,7 @@ final class WeakRexServer {
     }
 
     private func hello(token: String?, on socket: WeakSocket) {
+        if admitsNobody { return socket.push(close: 4001) }
         let next = "token-\(welcomes.count + 1)"
         let known = token.flatMap { t in clients.firstIndex { $0.token == t } }
         let id: String
@@ -192,7 +198,9 @@ final class WeakRexServer {
             attach(socket, to: streams.count - 1, from: 0)
         } else {
             let count = b.dropFirst(17).reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-            guard let i = streams.firstIndex(where: { $0.token == key }), count <= streams[i].log.count else {
+            guard let i = streams.firstIndex(where: { $0.token == key }) else { return refuse(socket, 0x03) }
+            guard count >= streams[i].written, count <= streams[i].log.count else {
+                streams.remove(at: i)
                 return refuse(socket, 0x03)
             }
             resumes += 1
@@ -212,12 +220,13 @@ final class WeakRexServer {
         clock.after(beforeReplay) { [self] in
             guard let i = streams.firstIndex(where: { $0.nonce == nonce && $0.turn == turn && $0.socket === socket }) else { return }
             streams[i].speaks = true
-            say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)
+            say(from: from, of: i, on: socket, cut: Self.mostInAMessage)
         }
     }
 
-    private func say(_ bytes: ArraySlice<UInt8>, on socket: WeakSocket, cut: Int) {
-        var rest = bytes
+    private func say(from: Int, of i: Int, on socket: WeakSocket, cut: Int) {
+        streams[i].written = streams[i].log.count
+        var rest = streams[i].log[from...]
         while !rest.isEmpty {
             socket.push(Data(rest.prefix(cut)))
             rest = rest.dropFirst(cut)
@@ -227,9 +236,9 @@ final class WeakRexServer {
     /// A program in the pane writes `count` bytes now.
     func write(_ count: Int, in block: String) {
         for i in streams.indices where streams[i].block == block {
-            let out = [UInt8](repeating: 0x2e, count: count)
-            streams[i].log += out
-            if streams[i].speaks, let socket = streams[i].socket { say(out[...], on: socket, cut: messageBytes) }
+            let from = streams[i].log.count
+            streams[i].log += [UInt8](repeating: 0x2e, count: count)
+            if streams[i].speaks, let socket = streams[i].socket { say(from: from, of: i, on: socket, cut: messageBytes) }
         }
     }
 }

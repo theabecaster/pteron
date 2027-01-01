@@ -11,6 +11,8 @@ final class WeakRig {
         let stream: TerminalStream
         private let clock: FakeControlClock
         private(set) var statuses: [TerminalStream.Status] = []
+        /// What the person was told of input that was dropped.
+        private(set) var notices: [TerminalStream.Notice] = []
         private(set) var snapshotsBegun = 0
         private(set) var snapshotEnds: [Double] = []
         private(set) var fence: [(up: Bool, at: Double)] = []
@@ -36,6 +38,8 @@ final class WeakRig {
             }
             stream.now = { start + .seconds(clock.now.timeIntervalSinceReferenceDate) }
             stream.sink = self
+            stream.onFenceNotice = { [unowned self] in notices.append($0) }
+            stream.onActionFailed = { [unowned self] in notices.append($0) }
         }
 
         func streamReset(cols: Int, rows: Int) {}
@@ -132,6 +136,17 @@ final class WeakRig {
             await until(60) { !self.panes[i - 1].stream.isFenced }
         }
         await clock.advance(by: 10)
+    }
+
+    /// At rest on this link, and its round trip is known: `start` ran on a better one, whose measure says
+    /// nothing of this one.
+    func measured(history: Int = 1000, panes count: Int = 1) async {
+        await start(history: history, panes: count)
+        control.pathChanged(satisfied: true, expensive: control.onExpensivePath, interfaceChanged: true)
+        await clock.advance(by: link.shape.roundTrip + 1)
+        for p in panes { p.stream.wake() }
+        await until(20) { panes.allSatisfy { $0.stream.isCurrent } }
+        await clock.advance(by: 5)
     }
 
     /// The data sockets that carried this pane's streams, in order.

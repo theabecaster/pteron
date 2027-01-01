@@ -6,9 +6,10 @@ import XCTest
 @MainActor
 final class KeptControlTests: XCTestCase {
     /// At rest, then the link is gone and the connection is asked. Returns once it was given up.
-    private func lost(_ kind: WeakTransport.Kind = .sockets) async -> WeakRig {
+    private func lost(_ kind: WeakTransport.Kind = .sockets, _ before: (WeakRig) -> Void = { _ in }) async -> WeakRig {
         let rig = WeakRig(kind, .threeG)
         await rig.start(history: 20_000)
+        before(rig)
         rig.link.isOut = true
         rig.control.checkLiveness()
         await rig.until(60) { rig.drops.count == 1 }
@@ -56,6 +57,30 @@ final class KeptControlTests: XCTestCase {
     /// Over SSH the next control socket is a link of its own, and nothing is sent at the end of the old one.
     func testOverSSHNothingIsKept() async {
         let rig = await lost(.channels)
+        XCTAssertTrue(rig.transport.controls[0].isOver)
+        await rig.stop()
+    }
+
+    /// Nobody goes on with its client: a connection for one short job, and a client that was refused its set-up.
+    func testNothingIsKeptForAClientThatNobodyGoesOnWith() async {
+        let ways: [(String, (WeakRig) -> Void)] = [
+            ("one-shot", { $0.control.triesOnce = true }),
+            ("refused", { $0.control.refusal = RexError(code: "forbidden", message: "", status: 403) }),
+        ]
+        for (name, before) in ways {
+            let rig = await lost(.sockets, before)
+            XCTAssertTrue(rig.transport.controls[0].isOver, name)
+            await rig.stop()
+        }
+    }
+
+    func testItEndsWhenNothingIsTriedAnyMore() async {
+        let rig = await lost()
+        XCTAssertFalse(rig.transport.controls[0].isOver)
+        rig.server.admitsNobody = true
+        rig.link.isOut = false
+        await rig.until(40) { rig.control.retryStopped }
+        XCTAssertTrue(rig.control.retryStopped)
         XCTAssertTrue(rig.transport.controls[0].isOver)
         await rig.stop()
     }

@@ -782,8 +782,8 @@ public final class RexControl {
     /// Leaves a silent socket open, for nothing but its silence. URLSession's `cancel()` sends a close frame,
     /// and where only the way was gone for a while, that arrives with all the rest: the server then ends the
     /// client and all its streams, which the next hello would have continued. Nobody hears of what still
-    /// comes on it (`generation`). It ends with the next welcome, `disconnect()`, the background, or after
-    /// `keepsFor`.
+    /// comes on it (`generation`). It ends with the next welcome, `disconnect()`, the background, once nothing
+    /// is tried any more, or after `keepsFor`.
     private func keep(_ socket: any ControlSocket) {
         endKept()
         kept = (socket, Task { [weak self, clock] in
@@ -810,7 +810,7 @@ public final class RexControl {
         let wasConnected = state == .connected
         welcomeDeadline?.cancel()
         welcomeDeadline = nil
-        if keeps, wantConnected, reconnectToken != nil, let task { keep(task) } else { task?.cancel() }
+        if keeps, wantConnected, reconnectToken != nil, !triesOnce, refusal == nil, let task { keep(task) } else { task?.cancel() }
         task = nil
         attachWaits.cancelAll()
         failAll(RexError.local("connection lost"))
@@ -871,6 +871,7 @@ public final class RexControl {
         onSocketDead?()
         guard wantConnected else { return }
         if retryStopped {
+            endKept()
             cancelRetry()
             governor.stopped(governorID)
             return
@@ -1507,6 +1508,17 @@ public final class RexControl {
 
     func streamStopped(_ stream: TerminalStream) {
         if streams[stream.blockID]?.stream === stream { streams[stream.blockID] = nil }
+    }
+
+    /// The data sockets that carry a stream now, and those of them whose snapshot is on its way.
+    var streamsLive: Int { streams.values.count { $0.stream?.isLive == true } }
+    var streamsLoading: Int { streams.values.count { $0.stream?.isLoading == true } }
+
+    /// On a link that was measured to be fast, nothing but `stream` can have a large message under way: one shows
+    /// nothing before it is whole, and the others wait behind it.
+    func carriesOnly(_ stream: TerminalStream) -> Bool {
+        link.isSlow == false && sentAt.isEmpty && (transport?.heard ?? 0) == 0
+            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isLive } ?? false }
     }
 
     /// The running stream of a block, whose queue every input to that pane goes through. Nil
