@@ -48,13 +48,14 @@ final class WakeLoopTests: XCTestCase {
             link.connect()
             await settle()
             // The wake's own ping left before that, and may be answered from before it.
-            XCTAssertEqual(socket.pings, pings + 2, "round \(round): the wake pinged once, the connection that is back once")
-            // A socket that says nothing is given that long behind a connection that is back.
-            if answer == .never { log.release(longSilence) }
+            // A socket that dropped meanwhile isn't asked any more.
+            XCTAssertTrue((dropped ? 1...2 : 2...2).contains(socket.pings - pings), "round \(round): the wake pinged once, the connection that is back once")
             // A socket that answered stays; any other is replaced by a RESUME.
             let keeps = answer == .pong && !dropped
             let back = await eventually {
-                sink.statuses.last == .live && !stream.waitingForControl
+                // A socket that says nothing is given that long behind a connection that is back.
+                if answer == .never { log.release(longSilence) }
+                return sink.statuses.last == .live && !stream.waitingForControl
                     && link.sockets.count == before + (keeps ? 0 : 1)
                     // A new one's own ping, behind its welcome, is not the next round's.
                     && (keeps || link.sockets.last!.pings == 1)

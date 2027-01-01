@@ -629,7 +629,7 @@ final class StreamCurrentTests: XCTestCase {
     /// The link says only after a boundary that it never took a key. The key goes again if the screen it was typed
     /// at is there still, and nothing but that fence stood between.
     func testAKeyTheLinkNeverTookGoesOnlyOverItsOwnScreen() async {
-        for since in ["nothing", "a question", "a fence", "a client"] {
+        for since in ["nothing", "a question", "a pong", "a client"] {
             notices = []
             let link = FakeLink()
             let (s, sink, _) = await current(link)
@@ -644,10 +644,10 @@ final class StreamCurrentTests: XCTestCase {
             XCTAssertTrue(s.isFenced, "\(since): its screen is kept")
             if since == "a question" { link.sockets[0].push([0x3f]) }
             await settle()
-            if since == "a fence" {
+            if since == "a pong" {
                 link.sockets[0].pong()
-                let down = await isDown(s)
-                XCTAssertTrue(down, since)
+                await settle()
+                XCTAssertTrue(s.isFenced, "nobody knows yet what the key did")
             }
             link.held = []
             link.fail(RexError.unsent("socket is not connected"))
@@ -660,9 +660,10 @@ final class StreamCurrentTests: XCTestCase {
             XCTAssertTrue(back, since)
             await settle()
             // The fake counts the first time too.
-            XCTAssertEqual(link.written, since == "nothing" ? ["y", "y"] : ["y"], since)
-            XCTAssertEqual(notices.count, since == "nothing" ? 0 : 1, since)
-            if since == "a question" || since == "a fence" { XCTAssertEqual(notices, [.paneChanged], since) }
+            let goes = since == "nothing" || since == "a pong"
+            XCTAssertEqual(link.written, goes ? ["y", "y"] : ["y"], since)
+            XCTAssertEqual(notices.count, goes ? 0 : 1, since)
+            if since == "a question" { XCTAssertEqual(notices, [.paneChanged], since) }
         }
     }
 

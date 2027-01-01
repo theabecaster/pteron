@@ -82,8 +82,8 @@ final class SocketWatchOverlapTests: XCTestCase {
         rig.pane.stream.send(text: "a")
         await rig.clock.advance(by: 6.1)
         let control = rig.transport.controls[0].flow
-        rig.pane.stream.send(text: "b")
         control.up.isStuck = true
+        rig.pane.stream.send(text: "b")
         await rig.until(5) { !rig.pane.stream.isCurrent }
         rig.pane.stream.send(text: "\r")
         rig.pane.stream.wake()

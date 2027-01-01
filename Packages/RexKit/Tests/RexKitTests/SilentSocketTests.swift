@@ -22,10 +22,9 @@ final class SilentSocketTests: XCTestCase {
 
     // MARK: Typed text that nothing answers
 
-    /// Ten seconds of silence prove a dead socket only where nothing else can be on the line. Anywhere else it has
-    /// the patience of any check.
+    /// Three seconds for the program, three for its ping, and the socket has the patience of any check.
     func testTypingFindsADeadSocketAndIsWrittenOnce() async {
-        for (shape, panes, ends) in [(LinkShape.good, 1, 13.0), (.good, 2, 23), (.threeG, 1, 23.2)] {
+        for (shape, panes, ends) in [(LinkShape.good, 1, 23.0), (.good, 2, 23), (.threeG, 1, 23.2)] {
             let rig = await dead(.sockets, shape, panes: panes), what = "\(shape.oneWay) s, \(panes) panes"
             let t0 = rig.time
             rig.pane.stream.send(text: "a")
@@ -42,6 +41,31 @@ final class SilentSocketTests: XCTestCase {
             XCTAssertEqual(typed(rig).count + rig.pane.notices.count, 2, "sent after all or said to be lost, \(what)")
             XCTAssertEqual(rig.server.resumes, 1, what)
             XCTAssertEqual(rig.server.snapshots, panes, "no history again, \(what)")
+            await rig.stop()
+        }
+    }
+
+    /// Who types on sees the fence with the first key behind it, and is told once, after the connect deadline, that
+    /// nothing was sent. Until then it may still go.
+    func testWhoTypesOnAtADeadSocketIsTold() async {
+        for (expensive, deadline) in [(false, 10.0), (true, 15)] {
+            let rig = WeakRig(.sockets, .threeG, expensive: expensive)
+            await rig.measured()
+            swallow(rig)
+            let t0 = rig.time
+            var shown: Double?, told: Double?, sent = 0
+            while rig.sockets(of: rig.pane).count == 1, rig.time - t0 < 60 {
+                let begun = shown != nil
+                rig.pane.stream.send(text: "a")
+                await rig.clock.advance(by: 0.3)
+                if !begun { sent = typed(rig).count }
+                if shown == nil, rig.pane.fence.last?.up == true { shown = rig.time - t0 }
+                if told == nil, !rig.pane.notices.isEmpty { told = rig.time - t0 }
+            }
+            XCTAssertEqual(shown ?? 0, 6.3, accuracy: 0.7, "expensive: \(expensive)")
+            XCTAssertEqual((told ?? 0) - (shown ?? 0), deadline, accuracy: 0.7)
+            XCTAssertEqual(rig.pane.notices, [.stillReconnecting])
+            XCTAssertLessThanOrEqual(typed(rig).count, sent + 1, "nothing leaves behind the fence")
             await rig.stop()
         }
     }
@@ -76,7 +100,7 @@ final class SilentSocketTests: XCTestCase {
         let t0 = rig.time
         await rig.until(60) { rig.sockets(of: rig.pane).count == 2 }
         XCTAssertGreaterThanOrEqual(rig.time - t0, 20)
-        XCTAssertLessThanOrEqual(rig.transport.controls[0].pings.count - asked, 1 + Int((rig.time - t0) / 30), "one question at most, and the keepalive")
+        XCTAssertLessThanOrEqual(rig.transport.controls[0].pings.count - asked, 1 + Int((rig.time - t0) / 30), "the keepalive")
         await rig.stop()
     }
 
@@ -105,7 +129,7 @@ final class SilentSocketTests: XCTestCase {
     func testAWriteThatIsOutAsTheFenceGoesUpIsAskedAfterToo() async {
         let rig = await dead()
         rig.pane.stream.send(text: "a")
-        await rig.until(5) { rig.pane.silenceWaits == 1 }
+        await rig.until(5) { rig.pane.watchWaits == 1 }
         let control = rig.transport.controls[0].flow
         await rig.clock.advance(by: 5.9)
         control.up.isStuck = true
@@ -170,7 +194,7 @@ final class SilentSocketTests: XCTestCase {
     func testASilentProgramCostsAPingAndNoFence() async {
         for kind in [WeakTransport.Kind.sockets, .channels] {
             let rig = WeakRig(kind, .threeG)
-            await rig.start(history: 1000)
+            await rig.measured()
             let pings = rig.sockets(of: rig.pane)[0].pings.count, count = rig.pane.stream.fenceCount
             for _ in 0..<20 {
                 rig.pane.stream.send(text: "x")
@@ -189,17 +213,17 @@ final class SilentSocketTests: XCTestCase {
     /// A program that answers costs nothing but the one wait.
     func testAProgramThatAnswersIsNeverAsked() async {
         let rig = WeakRig(.sockets, .threeG)
-        await rig.start(history: 1000)
+        await rig.measured()
         let pings = rig.sockets(of: rig.pane)[0].pings.count
         for _ in 0..<40 {
             rig.pane.stream.send(text: "x")
             rig.server.write(3, in: "block:1")
             await rig.clock.advance(by: 0.25)
-            XCTAssertLessThanOrEqual(rig.pane.silenceWaits, 1)
+            XCTAssertLessThanOrEqual(rig.pane.watchWaits, 1)
         }
         await rig.clock.advance(by: 30)
         XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings)
-        XCTAssertEqual(rig.pane.silenceWaits, 0)
+        XCTAssertEqual(rig.pane.watchWaits, 0)
         await rig.stop()
     }
 
@@ -241,9 +265,24 @@ final class SilentSocketTests: XCTestCase {
         await rig.stop()
     }
 
+    /// Four panes with a message each on the slowest link: none shows before 32 s.
+    func testAPaneAmongFourThatWriteIsNotASilentSocket() async {
+        let rig = WeakRig(.sockets, Self.thin)
+        await rig.measured(panes: 4)
+        rig.server.messageBytes = WeakRexServer.mostInAMessage
+        for i in 1...4 { rig.server.write(65_536, in: "block:\(i)") }
+        for p in rig.panes { p.stream.send(text: "x") }
+        await rig.clock.advance(by: 45)
+        for p in rig.panes {
+            XCTAssertEqual(rig.sockets(of: p).count, 1)
+            XCTAssertEqual(p.fed, 65_536)
+        }
+        await rig.stop()
+    }
+
     func testASocketThatIsNotReadIsNotSilent() async {
         let rig = WeakRig(.sockets, .threeG)
-        await rig.start(history: 1000)
+        await rig.measured()
         for before in [0.0, 1, 4, 7, 12] {
             rig.pane.stream.send(text: "x")
             await rig.clock.advance(by: before)
@@ -355,7 +394,7 @@ final class SilentSocketTests: XCTestCase {
                 leave(rig)
                 await rig.clock.advance(by: 0.1)
                 let pings = rig.sockets(of: rig.pane)[0].pings.count
-                XCTAssertEqual(rig.pane.silenceWaits, 0, "\(name) after \(after) s")
+                XCTAssertEqual(rig.pane.watchWaits, 0, "\(name) after \(after) s")
                 await rig.clock.advance(by: 40)
                 XCTAssertEqual(rig.sockets(of: rig.pane).count, 1, "\(name) after \(after) s")
                 XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings, "\(name) after \(after) s")
@@ -393,7 +432,8 @@ final class SilentSocketTests: XCTestCase {
     func testAWarmPaneThatWasQuietIsAskedOnce() async {
         for (claims, types) in [(false, false), (false, true), (true, true)] {
             let rig = WeakRig(.sockets, .threeG)
-            await rig.start(history: 1000)
+            await rig.measured()
+            await rig.clock.advance(by: 10)
             let shown = rig.pane.fence.count, pings = rig.sockets(of: rig.pane)[0].pings.count
             comeBack(rig, claims: claims)
             if types { rig.pane.stream.send(text: "a") }
@@ -468,7 +508,7 @@ final class SilentSocketTests: XCTestCase {
 
     func testAWarmPaneThatJustHeardSomethingIsNotAsked() async {
         let rig = WeakRig(.sockets, .threeG)
-        await rig.start(history: 1000)
+        await rig.measured()
         rig.server.write(10, in: "block:1")
         await rig.clock.advance(by: 9)
         let pings = rig.sockets(of: rig.pane)[0].pings.count
@@ -510,11 +550,12 @@ final class SilentSocketTests: XCTestCase {
             for p in rig.panes { p.stream.restart() }
             await rig.until(300, step: 1) { rig.panes.allSatisfy { $0.snapshotEnds.count == 2 } }
             XCTAssertEqual(rig.server.refusals, [], "\(panes) panes")
+            await rig.until(20) { rig.panes.allSatisfy { $0.stream.isCurrent } }
             for p in rig.panes {
                 XCTAssertEqual(p.snapshotEnds.count, 2, "\(panes) panes")
                 XCTAssertEqual(rig.sockets(of: p).count, 2, "\(panes) panes")
                 XCTAssertEqual(rig.sockets(of: p)[1].pings.filter { $0.sent < p.snapshotEnds[1] }.count, 0, "nobody asks a pane that loads")
-                XCTAssertEqual(p.silenceWaits, 0, "no wait is left")
+                XCTAssertEqual(p.watchWaits, 0, "no wait is left")
             }
             await rig.stop()
         }
@@ -522,7 +563,7 @@ final class SilentSocketTests: XCTestCase {
 
     func testAHistoryThatIsNotReadIsNotSilent() async {
         let rig = WeakRig(.sockets, .threeG)
-        await rig.start(history: 1000)
+        await rig.measured()
         rig.server.snapshotBytes = 300_000
         rig.pane.stream.restart()
         await rig.until(20) { rig.pane.snapshotsBegun == 2 }
@@ -538,14 +579,14 @@ final class SilentSocketTests: XCTestCase {
     /// Nothing waits in the background, and the time there is no silence.
     func testAHistoryIsNotJudgedInTheBackground() async {
         let rig = WeakRig(.sockets, .threeG)
-        await rig.start(history: 1000)
+        await rig.measured()
         rig.server.snapshotBytes = 300_000
         rig.pane.stream.restart()
         await rig.until(20) { rig.pane.snapshotsBegun == 2 }
         rig.link.isOut = true
         rig.control.enteredBackground()
         await rig.clock.advance(by: 0.1)
-        XCTAssertEqual(rig.pane.silenceWaits, 0)
+        XCTAssertEqual(rig.pane.watchWaits, 0)
         await rig.clock.advance(by: 50)
         XCTAssertEqual(rig.sockets(of: rig.pane).count, 2)
         await rig.stop()
@@ -563,7 +604,7 @@ final class SilentSocketTests: XCTestCase {
         rig.control.enteredBackground()
         rig.pane.stream.resumeReading()
         await rig.clock.advance(by: 0.1)
-        XCTAssertEqual(rig.pane.silenceWaits, 0)
+        XCTAssertEqual(rig.pane.watchWaits, 0)
         await rig.clock.advance(by: 100)
         XCTAssertFalse(rig.sockets(of: rig.pane)[1].isOver)
         await rig.stop()

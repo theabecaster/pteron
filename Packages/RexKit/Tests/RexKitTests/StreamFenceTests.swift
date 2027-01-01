@@ -426,8 +426,9 @@ final class StreamFenceTests: XCTestCase {
         s.park()
         XCTAssertEqual(told, 1)
         s.unpark()
-        let back = await eventually { !s.isFenced }
+        let back = await eventually { link.sockets.count == 2 }
         XCTAssertTrue(back)
+        await settle()
         link.disconnect()
         await settle()
         XCTAssertEqual(told, 1)
@@ -991,7 +992,7 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertTrue(done)
     }
 
-    func testStopDropsHeldKeysAndWaitingWorkAndSaysNothing() async {
+    func testStopDropsWaitingWorkAndHeldKeysAndSaysSo() async {
         let link = FakeLink()
         let (s, sink, _) = await current(link)
         _ = await dropAndWaitForResume(link, s)
@@ -1004,7 +1005,7 @@ final class StreamFenceTests: XCTestCase {
         await settle()
         XCTAssertFalse(ran)
         XCTAssertEqual(link.written, [])
-        XCTAssertEqual(notices, [])
+        XCTAssertEqual(notices, [waiting])
     }
 
     func testAClosedPaneDropsHeldKeysAndSaysSo() async {
@@ -1331,8 +1332,7 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(told, [])
     }
 
-    /// The same with the answer after the fence came down, and a Return typed between the two: it
-    /// would submit the part that arrived.
+    /// The same with a Return typed before the answer: it would submit the part that arrived.
     func testAReturnTypedBeforeTheAnswerOfACutMessageGoesWithIt() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
@@ -1343,14 +1343,16 @@ final class StreamFenceTests: XCTestCase {
         let socket = await dropAndWaitForResume(link, s)
         socket.push(FakeLink.welcome())
         socket.push(Array("out".utf8))
-        let down = await eventually { !s.isFenced }
-        XCTAssertTrue(down)
+        await settle()
+        XCTAssertTrue(s.isFenced, "nobody knows yet what the part did")
         XCTAssertEqual(ends, [])
         s.send(text: "\r")
         link.held = []
         link.release()
         let ended = await eventually { ends == [.partial] }
         XCTAssertTrue(ended, "\(ends)")
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
         await settle()
         XCTAssertEqual(link.written, ["message"])
         s.send(text: "y")

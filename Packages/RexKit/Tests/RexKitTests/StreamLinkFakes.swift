@@ -21,7 +21,7 @@ final class FakeLink: StreamLink {
         case fail
         /// Takes the handshake and answers nothing until the test does.
         case silent
-        /// The socket never opens: the HELLO or RESUME waits, and its end is told to nobody.
+        /// The socket never opens: the HELLO or RESUME waits until this end gives the socket up.
         case stuck
     }
 
@@ -54,6 +54,8 @@ final class FakeLink: StreamLink {
     private var waiting: [(Call, CheckedContinuation<Void, Error>)] = []
 
     private(set) var sockets: [FakeSocket] = []
+    /// False: only the stream holds its sockets.
+    var keepsSockets = true
     /// What the next sockets do, in order; `defaultPlan` after that.
     var plans: [SocketPlan] = []
     var defaultPlan = SocketPlan.welcome()
@@ -192,7 +194,7 @@ final class FakeLink: StreamLink {
         subprotocols.append(subprotocol)
         let plan = plans.isEmpty ? defaultPlan : plans.removeFirst()
         let s = FakeSocket(plan)
-        sockets.append(s)
+        if keepsSockets { sockets.append(s) }
         onOpen?(s)
         return s
     }
@@ -218,6 +220,10 @@ final class FakeSocket: StreamSocket {
     /// Hears every message after the handshake.
     var onSend: ((Data) -> Void)?
 
+    /// A send that waits for the socket to open (`SocketPlan.stuck`), and how many do on any socket.
+    private var stuckSend: CheckedContinuation<Void, Error>?
+    private(set) static var stuckSends = 0
+
     init(_ plan: FakeLink.SocketPlan) { self.plan = plan }
 
     var isHello: Bool { sent.first?.first == 0x01 }
@@ -231,7 +237,11 @@ final class FakeSocket: StreamSocket {
     func send(_ data: Data) async throws {
         if case .fail = plan { throw URLError(.notConnectedToInternet) }
         sent.append([UInt8](data))
-        if case .stuck = plan { let _: Void = await withUnsafeContinuation { _ in } }
+        if case .stuck = plan {
+            Self.stuckSends += 1
+            defer { Self.stuckSends -= 1 }
+            try await withCheckedThrowingContinuation { stuckSend = $0 }
+        }
         // Only the handshake is answered; a file's bytes after it are not.
         guard sent.count == 1 else { return onSend?(data) ?? () }
         switch plan {
@@ -306,8 +316,10 @@ final class FakeSocket: StreamSocket {
         deliver(.failure(URLError(.cancelled)))
     }
 
-    /// The socket ended: URLSession calls each pong handler (again) with an error.
+    /// The socket ended: URLSession calls each pong handler (again) with an error, and its send ends (`SendWaits`).
     private func endPongs() {
+        stuckSend?.resume(throwing: CancellationError())
+        stuckSend = nil
         for t in pongTasks { t.callAgain(URLError(.cancelled)) }
         let failed = heldPings
         heldPings = []
@@ -450,6 +462,13 @@ final class SleepLog {
             } else {
                 await Task.yield()
             }
+        }
+        // The same for its socket's watch, but all that is longer than a return's wait really passes, and what is
+        // left of a long one is held as all of it.
+        let sleep = stream.sleep
+        stream.watchSleep = { left in
+            let d = left > typedLife && left < longSilence ? longSilence : left
+            if d > .milliseconds(2500), !self.held.contains(d) { try? await Task.sleep(for: d) } else { await sleep(d) }
         }
     }
 

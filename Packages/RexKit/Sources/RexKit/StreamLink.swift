@@ -90,7 +90,7 @@ final class HandshakeClock {
     /// Wakes what waits in `run`.
     private var wake: ((Result<Data?, any Error>) -> Void)?
 
-    /// The deadline has passed, and has ended the socket.
+    /// The deadline has passed.
     var expired: Bool { end == .expired }
 
     /// The deadline starts here. `fresh`: the socket is for a HELLO (`endSocket`).
@@ -122,7 +122,7 @@ final class HandshakeClock {
     /// Ends the wait as the deadline would, now. Nothing if it is over already.
     func expireNow() { over(.expired, .failure(HandshakeTimeout())) }
 
-    /// The stream moves on, and ends the socket as it means to.
+    /// The stream moves on, and the socket ends as the deadline would end it.
     func leave() { over(.left, .failure(CancellationError())) }
 
     /// A RESUME's socket is dropped with no close frame, so the server keeps the stream and the token stays good.
@@ -136,7 +136,7 @@ final class HandshakeClock {
         end = how
         deadline?.cancel()
         deadline = nil
-        if how == .expired { endSocket() }
+        if how != .answered { endSocket() }
         wake?(answer)
         wake = nil
     }

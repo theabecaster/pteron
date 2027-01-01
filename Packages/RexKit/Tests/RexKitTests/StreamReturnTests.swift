@@ -1,7 +1,7 @@
 import XCTest
 @testable import RexKit
 
-/// A pane's return to the front: the check of its data socket (`SocketCheck`), which alone says when
+/// A pane's return to the front: the question to its data socket (`SocketWatch`), which alone says when
 /// the pane is current, and the comparison with the frame that was kept on show meanwhile.
 @MainActor
 final class StreamReturnTests: XCTestCase {
@@ -43,6 +43,14 @@ final class StreamReturnTests: XCTestCase {
     }
 
     private func isDown(_ s: TerminalStream) async -> Bool { await eventually { !s.isFenced } }
+
+    /// The socket answers every ping from here on, until the fence is down.
+    private func answers(_ link: FakeLink, _ s: TerminalStream) async -> Bool {
+        await eventually {
+            while let socket = link.sockets.last, socket.waitingPings > 0 { socket.pong() }
+            return !s.isFenced
+        }
+    }
 
     // MARK: What lowers the fence
 
@@ -112,14 +120,14 @@ final class StreamReturnTests: XCTestCase {
         let (s, _, log) = await current(link)
         s.wake()
         await settle()
-        s.wakeTimeout = .milliseconds(2600)
-        log.held.insert(.milliseconds(2600))
+        pass(.seconds(1), s)
+        log.held.insert(.seconds(1))
         s.wake()
         await settle()
-        log.release(.milliseconds(2500))
+        log.release(s.wakeTimeout)
         await settle()
         XCTAssertFalse(link.sockets[0].aborted)
-        log.release(.milliseconds(2600))
+        log.release(.seconds(1))
         let dropped = await eventually { link.sockets[0].aborted }
         XCTAssertTrue(dropped)
     }
@@ -147,10 +155,10 @@ final class StreamReturnTests: XCTestCase {
         for meanwhile in ["nothing", "a byte", "another question", "nobody reads"] {
             let link = FakeLink()
             let (s, _, log) = await current(link)
-            if meanwhile == "nobody reads" { s.pauseReading() }
             link.sockets[0].pingPlan = .failAlone
             s.wake()
             await settle()
+            if meanwhile == "nobody reads" { s.pauseReading() }
             link.sockets[0].pingPlan = .held
             if meanwhile == "a byte" { link.sockets[0].push([0x61]) }
             if meanwhile == "another question" { link.connect() }
@@ -668,7 +676,8 @@ final class StreamReturnTests: XCTestCase {
         log.release(typedLife)
         await settle()
         XCTAssertFalse(link.sockets[1].aborted)
-        log.release(longSilence)
+        // It has as long again.
+        log.release(typedLife)
         let dropped = await eventually { link.sockets[1].aborted }
         XCTAssertTrue(dropped)
     }
@@ -681,13 +690,16 @@ final class StreamReturnTests: XCTestCase {
             link.disconnect()
             link.connect()
             await settle()
-            pass(.seconds(31), s)
+            pass(.seconds(25), s)
             // It lives, and never answers.
             link.sockets[0].push([0x61])
             await settle()
         }
-        XCTAssertFalse(link.sockets[0].aborted)
         log.release(longSilence)
+        await settle()
+        XCTAssertFalse(link.sockets[0].aborted)
+        // Ten seconds are left of it.
+        log.release(typedLife)
         let dropped = await eventually { link.sockets[0].aborted }
         XCTAssertTrue(dropped)
     }
@@ -823,7 +835,9 @@ final class StreamReturnTests: XCTestCase {
         link.sockets[0].pong()
         let sent = await eventually { link.written == ["x"] }
         XCTAssertTrue(sent)
-        // And one that can't.
+        // And one that can't, after the program answered that key: nothing typed is open.
+        link.sockets[0].push([0x78])
+        await settle()
         s.controlLate()
         await settle()
         log.release(s.wakeTimeout)
@@ -879,7 +893,8 @@ final class StreamReturnTests: XCTestCase {
     /// The pong is there, or the fence down, before the key is let go or its press has left.
     func testAReleaseFollowsItsPressPastTheEndOfTheFlood() async {
         for fenceIsDown in [false, true] {
-            for pressIsOut in [false, true] {
+            // While the press is out the fence stays up.
+            for pressIsOut in fenceIsDown ? [false] : [false, true] {
                 notices = []
                 let what = "fence down: \(fenceIsDown), press out: \(pressIsOut)"
                 let link = FakeLink()
@@ -892,16 +907,24 @@ final class StreamReturnTests: XCTestCase {
                 if pressIsOut { link.held = [Self.write] }
                 s.send(text: Self.press)
                 await settle()
-                await pongs(link)
+                if pressIsOut { link.sockets[0].pong() } else { await pongs(link) }
                 await settle()
                 XCTAssertTrue(s.isFenced, what)
                 if !fenceIsDown { s.send(text: Self.release) }
+                if pressIsOut {
+                    link.held = []
+                    link.release()
+                    await settle()
+                    XCTAssertTrue(s.isFenced, what)
+                    while link.sockets[0].waitingPings > 0 {
+                        link.sockets[0].pong()
+                        await settle()
+                    }
+                }
                 log.release(s.fence.timing.quiet)
                 let down = await isDown(s)
                 XCTAssertTrue(down, what)
                 if fenceIsDown { s.send(text: Self.release) }
-                link.held = []
-                if pressIsOut { link.release() }
                 await settle()
                 XCTAssertEqual(link.written, [Self.press, Self.release], what)
                 XCTAssertEqual(notices, [], what)
@@ -1057,8 +1080,7 @@ final class StreamReturnTests: XCTestCase {
             let asked = await eventually { link.sockets[1].pings == 1 }
             XCTAssertTrue(asked)
         }
-        link.sockets.last?.pong()
-        let down = await isDown(s)
+        let down = await answers(link, s)
         XCTAssertTrue(down)
         await settle()
         return (link, sink)
@@ -1096,8 +1118,7 @@ final class StreamReturnTests: XCTestCase {
         link.held = []
         link.release()
         await settle()
-        link.sockets[0].pong()
-        let down = await isDown(s)
+        let down = await answers(link, s)
         XCTAssertTrue(down)
         await settle()
         XCTAssertEqual(link.written, ["a", "x"])
