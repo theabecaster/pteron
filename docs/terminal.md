@@ -48,8 +48,9 @@ seconds on a slow connection. On such a link the pane that is in use shows that 
 (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn: [ghostty-engine.md](ghostty-engine.md),
 Restoring the snapshot).
 
-- **When.** Where the computer's link is known to be slow (`EarlyPicture.linkIsSlow`), at READY. Where it is
-  known to be good, never. Where nobody knows, the pane reads it off its own bytes (`HistoryPace`): first
+- **When.** Where the computer's link is known to be slow (`EarlyPicture.linkIsSlow`, which `PaneView` takes from
+  `RexControl.linkIsSlow`), at READY. Where it is known to be good, never. Where nobody knows (the control
+  connection is down, and not on cellular), the pane reads it off its own bytes (`HistoryPace`): first
   0.5 s after READY, then every 0.25 s, it is slow if less than 512 KB a second came since READY, counted
   as unpacked (a colored transcript on 3G unpacks to 384 KB a second). A look that is over 0.1 s late
   says nothing: the main thread was busy, and what came may still wait for it. So a link known to be good

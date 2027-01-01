@@ -76,6 +76,11 @@ struct PaneHostView: UIViewRepresentable {
         let host = TerminalHost(stream: stream, sizing: p.sizing, face: model?.fonts.face, waitsForFont: model?.fonts.waiting ?? false,
                                 fontSize: p.fontSize, theme: prefs.theme(for: scheme))
         host.keymap = server.keymap
+        // Nobody knows while the connection is down, except that cellular is slow.
+        host.early.linkIsSlow = { [weak server] in
+            guard let control = server?.control, control.linkIsSlow || control.state == .connected else { return nil }
+            return control.linkIsSlow
+        }
         // Read when the pane checks its fit (`TerminalHost.checkFit`), never per frame.
         // Through the session the stream goes through now: a tab can move to another session.
         host.blockOwner = { [weak server, weak stream, blockID] in
