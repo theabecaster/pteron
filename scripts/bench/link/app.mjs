@@ -15,6 +15,8 @@
 //   back:<pane>    back to it after four other panes, which park it (`mount` says how it came)
 //   return:<s>     back from the background after that many seconds
 //   visit:<pane>@<s>  the same so many seconds after the first tab became current, which is when others begin to load
+//   tour:<s>       the same for the plain, the coloured and an empty pane one after another in one launch, for a start at
+//                  which nothing loads any more; each is kept as a `visit` of its own. The empty one is another session's
 //   memory         a minute on the first tab, then what the app's memory comes to (with LINK_LAYOUT=long: server.mjs)
 //   sample         two cold launches with a saved tab under `sample`, every millisecond for 4 s: the call trees of
 //                  the second are in <out>/launch-<run>.txt. Its times are the sampler's too: not for a table
@@ -92,6 +94,12 @@ const SCENARIOS = {
     const [kind, seconds] = arg.split('@');
     fresh(true); const t = launch(); await mark('current', t, pane('shell').block); await sleep(Number(seconds) * 1000); return open(pane(kind, kind === 'shell' ? 1 : 0));
   },
+  async tour(seconds) {
+    fresh(true); const t = launch(); await mark('current', t, pane('shell').block); await sleep(Number(seconds) * 1000);
+    const parts = [];
+    for (const [kind, n] of [['plain', 0], ['colour', 0], ['shell', 1]]) { parts.push({ pane: `${kind}@${seconds}`, asked: await open(pane(kind, n)) }); await sleep(2500); }
+    return { t, parts };
+  },
   async memory() {
     fresh(true); const t = launch(); await mark('current', t, pane('shell').block); await sleep(60000);
     const pid = /^(\d+)\s.*UIKitApplication:dev\.abrahamgonzalez\.rexduo\b/m.exec(sim('spawn', o.sim, 'launchctl', 'list'))[1];
@@ -136,9 +144,12 @@ for (const [path, dir] of run % 2 ? APPS : [...APPS].reverse()) {
   first(o.rex);
   const proxy = await startProxy({ to: socket, listen: PORT, profile, tls: 'charge', deflate: o.deflate !== 'no' });
   const r = { profile, scenario: `app-${scenario}`, pane: arg, run };
-  try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; if (v.echo) r.echo = v.echo; if (v.memory) r.memory = v.memory; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
+  try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; if (v.echo) r.echo = v.echo; if (v.memory) r.memory = v.memory; r.parts = v.parts; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
   quietly('terminate', o.sim, BUNDLE);
-  fs.writeFileSync(out, JSON.stringify({ ...r, app: marks(), wire: proxy.wire(), events: proxy.events }));
+  const { parts = [], ...whole } = r, all = marks();
+  fs.writeFileSync(out, JSON.stringify({ ...whole, app: all, wire: proxy.wire(), events: proxy.events }));
+  parts.forEach((p, i) => fs.writeFileSync(`${dir}/${profile}__app-visit-${p.pane.replace('@', '-')}__${run}.json`,
+    JSON.stringify({ profile, scenario: 'app-visit', ...p, run, app: all.filter((m) => m.t < (parts[i + 1]?.asked ?? Infinity)) })));
   console.log(...(o.against ? [dir === `${o.out}/new` ? 'new ' : 'base'] : []), profile, one, run, r.error ?? marks().filter((m) => m.t >= r.asked - 5000 && (m.t >= r.asked || m.m === 'process')).map((m) => `${m.m}${m.m === 'mount' || m.m === 'saved' ? ':' + m.d.split(' ')[0] : ''}=${Math.round(m.t - r.asked)}`).join(' '));
   await proxy.close();
 }
