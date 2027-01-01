@@ -275,6 +275,25 @@ A launch opens no connection until the app is on its way to the screen.
   (`StickerPeel.prewarm`) and the terminal's (`GhosttyMetal.warm`), so the first pane's first
   frame doesn't wait for them. Both shader files are compiled with the app.
 
+### The opening
+
+The splash peels off and the hole it leaves grows over the app (`LaunchSplashView`): 1.42 s, begun 0.6 s after the
+process at the soonest. On a good link the tab is live while that runs, and the splash was all that hid it.
+
+- **It gets shorter once the tab is live, and only shorter.** `LaunchPace` (pure) turns the time since the start into a
+  position in the choreography: 1 to 1, until the tab is live, then 1.9 times as fast to the end. The sticker's renderer and
+  the hole's Core Animation keyframes (`LaunchHole`) are both drawn for that position, so they stay together, and nothing
+  jumps or is left out. A change under way eases in over 0.12 s. A tab that is live before the peel has the whole opening
+  over in 0.75 s, with the hole opening after 0.33 s.
+- **Live** (`LaunchLive`) is a frame of the active pane, drawn while the pane is current (`TerminalHost.hasLiveScreen`), in the
+  launch's window. An early picture or the saved text is not: where the saved text shows, it goes first. It is said
+  once, and kept if it comes before the splash moves.
+- **As ever, in 1.42 s:** with nothing live in time, with no computer, under the app's cover (Require Face ID), and once the
+  launch's tab was changed for another. The Core Animation fold, which stands in when Metal isn't ready, and the fade of
+  Reduce Motion have one pace.
+- **One end.** A change of pace puts new keyframes in the place of the old, whose transaction then ends at once.
+  `Run.serial` tells that end from the last one. `opens` runs once, as the hole begins to open.
+
 ## Return to the front
 
 A return to the front reads a connected computer again unless `ReturnRead` (pure) says that what
@@ -1050,7 +1069,7 @@ disk, until the computer answers.
   been read, whichever is later: in the app's first window, if the tab is the one the launch opens
   (`LaunchTab.last`), its computer is still at that address, no other tab was opened, and its pane shows
   no screen and no early picture. So a launch that is ready under the splash pays one read of a file and makes no second
-  terminal. With no tab picked yet the view waits; what the launch opens is `LaunchTab`'s to say, as
+  terminal. If the pane is live while it shows, it goes, and then the rest of the opening is faster (The opening, above). With no tab picked yet the view waits; what the launch opens is `LaunchTab`'s to say, as
   without a file, and no request changes.
 - **Layout** (`SavedTabLayout`). In the area and with the font the text was saved with, every pane is
   where it was, at its grid: the swap moves nothing. Otherwise the active pane alone fills the area

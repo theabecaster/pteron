@@ -6,22 +6,24 @@ extension View {
     /// Covers the app with the launch splash, then peels Glide off the screen like a sticker and
     /// flies the app out of the Glide-shaped hole it leaves (iris-out). Apply once, to the root view.
     /// The first call, during the app's first body, starts making the peel's
-    /// pipelines, and the terminal's for the first pane. `opens`: the app starts to show.
-    func launchTransition(opens: @escaping @MainActor () -> Void) -> some View {
+    /// pipelines, and the terminal's for the first pane. `opens`: the app starts to show. `live`: the
+    /// tab under it is live, which shortens the transition.
+    func launchTransition(live: LaunchLive, opens: @escaping @MainActor () -> Void) -> some View {
         StickerPeel.prewarm()
         GhosttyMetal.warm()
-        return modifier(LaunchTransition(opens: opens))
+        return modifier(LaunchTransition(live: live, opens: opens))
     }
 }
 
 struct LaunchTransition: ViewModifier {
+    let live: LaunchLive
     let opens: @MainActor () -> Void
     @State private var finished = false
 
     func body(content: Content) -> some View {
         content.background {
             if !finished {
-                LaunchSplashAnchor(opens: opens) { finished = true }
+                LaunchSplashAnchor(live: live, opens: opens) { live.end(); finished = true }
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -33,11 +35,13 @@ struct LaunchTransition: ViewModifier {
 /// Zero-size view whose only job is to find the window on the first frame. The splash itself lives
 /// on the window, above the SwiftUI root, so the root can be scaled without scaling the splash.
 private struct LaunchSplashAnchor: UIViewRepresentable {
+    let live: LaunchLive
     let opens: @MainActor () -> Void
     var onFinish: () -> Void
 
     func makeUIView(context: Context) -> AnchorView {
         let v = AnchorView()
+        v.live = live
         v.opens = opens
         v.onFinish = onFinish
         return v
@@ -46,6 +50,7 @@ private struct LaunchSplashAnchor: UIViewRepresentable {
     func updateUIView(_ uiView: AnchorView, context: Context) {}
 
     final class AnchorView: UIView {
+        var live: LaunchLive?
         var opens: (@MainActor () -> Void)?
         var onFinish: (() -> Void)?
         private var started = false
@@ -57,10 +62,10 @@ private struct LaunchSplashAnchor: UIViewRepresentable {
             let splash = LaunchSplashView(frame: window.bounds)
             window.addSubview(splash)
             splash.layoutIfNeeded()
-            let opens = opens, finish = onFinish
+            let live = live, opens = opens, finish = onFinish
             // Schedule once the first frame is committed, so the clock starts from what is on screen.
             DispatchQueue.main.async { [weak window] in
-                splash.run(content: window?.rootViewController?.view, opens: { opens?() }) { finish?() }
+                splash.run(content: window?.rootViewController?.view, live: live, opens: { opens?() }) { finish?() }
             }
         }
     }
@@ -84,6 +89,9 @@ private struct LaunchSplashAnchor: UIViewRepresentable {
 /// Glide peels off from the bottom-left corner and flies away, leaving the hole; the hole then grows
 /// around a point deep inside Glide's head until the app fills the screen. Without Metal in time, the
 /// flat cutout folds forward about its bottom edge and drops past the viewer instead.
+///
+/// Once the pane under it is live (`LaunchLive`), the rest of the peel's transition runs faster (`LaunchPace`).
+/// The fold and the fade of Reduce Motion always take their time.
 final class LaunchSplashView: UIView {
     /// The clear space the hole's bitmap keeps around the art, in points. The art's outline has to
     /// leave at least this much room inside its own bounds, which a test holds it to; that is why
@@ -110,6 +118,8 @@ final class LaunchSplashView: UIView {
     static let handoff: CFTimeInterval = 0.3
     /// The Metal kit must arrive this long before the start, or the Core Animation fold runs.
     static let metalLead: CFTimeInterval = 0.1
+    /// How far ahead a change of pace begins.
+    private static let paceLead: CFTimeInterval = 0.034
     /// How long the hole takes to open, after the Metal peel and after the fold. The hole has
     /// further to grow than the art before it had (its pivot circle is smaller), so it takes a
     /// little longer, which keeps the opening's pace frame by frame close to what it was.
@@ -118,9 +128,23 @@ final class LaunchSplashView: UIView {
 
     private struct Pending {
         let content: UIView?
+        let live: LaunchLive?
         let opens: @MainActor () -> Void
         let completion: () -> Void
         let t0: CFTimeInterval
+    }
+
+    /// The transition while it runs: what it is drawn from, and its one end.
+    struct Run {
+        let hole: LaunchHole
+        let t0: CFTimeInterval
+        weak var content: UIView?
+        /// Nil once the app has started to show.
+        var opens: (@MainActor () -> Void)?
+        let completion: () -> Void
+        var pace = LaunchPace()
+        /// Counts the animations put on, which a change of pace replaces: the end of replaced ones says nothing.
+        var serial = 0
     }
 
     /// Carries an immutable Core Graphics object (a finished `CGPath`, a `CGImage`) to another
@@ -134,6 +158,7 @@ final class LaunchSplashView: UIView {
     private var pending: Pending?
     /// The Metal peel while it runs.
     private var peel: StickerPeelRenderer?
+    private(set) var running: Run?
 
     /// Debug-build launch arguments: `-launchPeel fold` forces the Core Animation fold,
     /// `-launchSlow 5` plays the transition five times slower, `-launchHold 2` waits 2 s longer first.
@@ -235,7 +260,7 @@ final class LaunchSplashView: UIView {
     }
 
     /// Where iOS draws the launch art on the static launch screen: centered, on the pixel grid.
-    private var artRect: CGRect {
+    var artRect: CGRect {
         let s = max(traitCollection.displayScale, 1)
         let size = LaunchArt.size
         let x = ((bounds.midX - size.width / 2) * s).rounded() / s
@@ -292,13 +317,14 @@ final class LaunchSplashView: UIView {
     /// Metal when its kit is ready a little before the start; otherwise Core Animation folds the
     /// cutout. Everything else (iris, app zoom) runs on Core Animation's clock either way. `opens` runs
     /// as the app starts to show, through the hole or the fade.
-    func run(content: UIView?, opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
+    func run(content: UIView?, live: LaunchLive?, reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled,
+             opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
         let elapsed = Self.processUptime() ?? 0
         let delay = max(Self.minimumSplash - elapsed, Self.handoff) + Debug.hold
         let t0 = CACurrentMediaTime() + delay
         PerfProbe.active?.launchStep("splash")  // PERF
 
-        if UIAccessibility.isReduceMotionEnabled {
+        if reduceMotion {
             Self.at(t0, opens)
             CATransaction.begin()
             CATransaction.setCompletionBlock { [weak self] in
@@ -312,7 +338,7 @@ final class LaunchSplashView: UIView {
             return
         }
 
-        pending = Pending(content: content, opens: opens, completion: completion, t0: t0)
+        pending = Pending(content: content, live: live, opens: opens, completion: completion, t0: t0)
         if Debug.foldOnly {
             begin(with: nil)
             return
@@ -364,7 +390,7 @@ final class LaunchSplashView: UIView {
         }
         PerfProbe.active?.launchStep("decided", at: now)  // PERF
         // A main thread blocked past the start would skip the beginning: start a beat later instead.
-        animate(t0: max(p.t0, now + 0.03), renderer: renderer, content: p.content, opens: p.opens, completion: p.completion)
+        animate(t0: max(p.t0, now + 0.03), renderer: renderer, content: p.content, live: p.live, opens: p.opens, completion: p.completion)
     }
 
     private static func at(_ time: CFTimeInterval, _ body: @escaping @MainActor () -> Void) {
@@ -379,32 +405,12 @@ final class LaunchSplashView: UIView {
         peel = nil
     }
 
-    private func animate(t0: CFTimeInterval, renderer: StickerPeelRenderer?, content: UIView?,
-                         opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
-        let k = Debug.slow
+    /// Starts the transition at `t0`. (Internal for tests.)
+    func animate(t0: CFTimeInterval, renderer: StickerPeelRenderer?, content: UIView?, live: LaunchLive?,
+                 opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
         PerfProbe.active?.launchStep("start", at: t0)  // PERF
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { [weak self] in
-            PerfProbe.active?.launchStep("done"); LinkMarks.mark("opened")  // PERF
-            self?.peel?.cancel()
-            self?.removeFromSuperview()
-            completion()
-        }
-
-        // Metal: swap the static art for the renderer's identical first frame in this transaction,
-        // then let the render thread take over.
-        let metal = renderer
-        let swapStart = CACurrentMediaTime()
-        if let metal {
-            layer.insertSublayer(metal.layer, above: piece)
-            metal.presentFirstFrame()
-            piece.isHidden = true
-            shadow.isHidden = true
-        }
-
         // Timeline (seconds after t0):
-        //   Metal peel (StickerPeelTimeline):
+        //   Metal peel (StickerPeelTimeline), at the plain pace:
         //     0.00–0.76  Glide peels from the bottom-left corner toward the top right, curling over itself
         //     0.62–1.00  the loose sticker flies off toward the top right; its shadow fades by 0.92
         //     0.62–1.42  hole grows around the pivot until the app fills the screen; app settles 1.2x -> 1.0x
@@ -412,67 +418,100 @@ final class LaunchSplashView: UIView {
         //     0.00–0.60  cutout folds forward about its bottom edge (top toward the viewer), darkening
         //     0.25–0.65  ...and drops past the bottom of the screen, leaving a Glide-shaped hole
         //     0.45–1.32  hole grows as above
-        let irisStart = (metal == nil ? 0.45 : StickerPeelTimeline.flightStart) * k
-        let irisDuration = (metal == nil ? Self.foldIris : Self.metalIris) * k
-        if metal == nil { fold(t0: t0) }
-        Self.at(t0 + irisStart, opens)
-
-        let art = artRect
-        let pivot = pivotPoint(in: art)
         // The smallest scale at which the hole has cleared the whole screen, and a little more.
-        let holeEnd = LaunchClearing.scale(pivot: pivot, in: bounds, extent: LaunchArt.extent.map { $0 * LaunchArt.pointsPerUnit })
+        let clear = LaunchClearing.scale(pivot: pivotPoint(in: artRect), in: bounds,
+                                         extent: LaunchArt.extent.map { $0 * LaunchArt.pointsPerUnit })
+        let hole = LaunchHole(start: renderer == nil ? 0.45 : StickerPeelTimeline.flightStart,
+                              duration: renderer == nil ? Self.foldIris : Self.metalIris, clear: clear)
+        running = Run(hole: hole, t0: t0, content: content, opens: opens, completion: completion)
 
-        // Zooming reads as constant speed when the scale moves evenly in log space, so the keyframes ease
-        // the exponent (smoothstep): the hole opens gently, rushes through the screen edges, then lands.
-        let iris = CAKeyframeAnimation(keyPath: "transform.scale")
-        let steps = 48
-        let span = log(holeEnd)
-        iris.values = (0...steps).map { i -> CGFloat in
-            let u = CGFloat(i) / CGFloat(steps)
-            return exp(span * u * u * (3 - 2 * u))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Metal: swap the static art for the renderer's identical first frame in this transaction,
+        // then let the render thread take over.
+        let swapStart = CACurrentMediaTime()
+        if let renderer {
+            layer.insertSublayer(renderer.layer, above: piece)
+            renderer.presentFirstFrame()
+            piece.isHidden = true
+            shadow.isHidden = true
+        } else {
+            fold(t0: t0)
         }
-        iris.calculationMode = .linear
-        iris.beginTime = t0 + irisStart
-        iris.duration = irisDuration
-        iris.fillMode = .backwards
-        cover.add(iris, forKey: "iris")
-        cover.transform = CATransform3DMakeScale(holeEnd, holeEnd, 1)
-        // The bitmap edge softens at large scale; by then it is leaving the screen, so fade the last bit.
-        cover.add(anim("opacity", from: 1, to: 0, start: t0 + irisStart + irisDuration * 0.85,
-                       duration: irisDuration * 0.15, .linear), forKey: "fade")
-        cover.opacity = 0
-
-        // The hole's depth: in as the sticker starts to lift, there for the whole peel, then lifting
-        // while the hole opens, so the app comes up into the light and nothing of it is left by the
-        // time the edge is large and soft.
-        let depthEnd = irisStart + irisDuration * 0.45
-        let shade = CAKeyframeAnimation(keyPath: "opacity")
-        shade.values = [0, 1, 1, 0]
-        shade.keyTimes = [0, NSNumber(value: 0.05 * k / depthEnd), NSNumber(value: irisStart / depthEnd), 1]
-        shade.timingFunctions = [CAMediaTimingFunction(name: .linear), CAMediaTimingFunction(name: .linear),
-                                 CAMediaTimingFunction(name: .easeIn)]
-        shade.beginTime = t0
-        shade.duration = depthEnd
-        shade.fillMode = .backwards
-        depth.add(shade, forKey: "depth")
         CATransaction.commit()
-        metal?.noteSwap(CACurrentMediaTime() - swapStart)
+        renderer?.noteSwap(CACurrentMediaTime() - swapStart)
 
-        if let content {
+        play()
+        renderer?.start()
+        peel = renderer
+        guard renderer != nil, let live else { return }
+        live.whenLive { [weak self] in self?.hurry() }
+    }
+
+    /// The pane under the splash is live and drawn: the rest goes faster, the sticker and the hole alike.
+    private func hurry() {
+        guard var run = running, let peel, run.pace.hurried == nil else { return }
+        // A moment ahead: what both clocks have under way for the next refreshes was drawn for the plain pace.
+        run.pace.hurry(at: (CACurrentMediaTime() + Self.paceLead - run.t0) / Debug.slow)
+        running = run
+        peel.setPace(run.pace)
+        play()
+    }
+
+    /// Puts the hole and the app behind it on Core Animation's clock, from where they are now to the end, and in
+    /// the place of what runs.
+    private func play() {
+        running?.serial += 1
+        guard let run = running else { return }
+        let hole = run.hole, pace = run.pace, now = CACurrentMediaTime()
+        func time(_ position: Double) -> CFTimeInterval { run.t0 + pace.time(of: position) * Debug.slow }
+        func add(_ path: String, to layer: CALayer, _ key: String, until end: Double, _ value: (Double) -> Double) {
+            let a = CAKeyframeAnimation(keyPath: path), length = max(time(end) - now, 0.001)
+            let steps = max(Int((length * 120).rounded(.up)), 1)
+            a.values = (0...steps).map { i in
+                i == steps ? value(end) : value(pace.position(at: (now + length * Double(i) / Double(steps) - run.t0) / Debug.slow))
+            }
+            a.calculationMode = .linear
+            a.beginTime = now
+            a.duration = length
+            a.fillMode = .backwards
+            layer.add(a, forKey: key)
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self] in self?.ended(run.serial) }
+        add("transform.scale", to: cover, "iris", until: hole.end, hole.scale)
+        add("opacity", to: cover, "fade", until: hole.end, hole.cover)
+        add("opacity", to: depth, "depth", until: hole.end, hole.depth)
+        cover.transform = CATransform3DMakeScale(hole.clear, hole.clear, 1)
+        cover.opacity = 0
+        CATransaction.commit()
+
+        if let content = run.content {
+            // Its own: the splash doesn't stay for the last of it.
             CATransaction.begin()
-            let zoom = CASpringAnimation(perceptualDuration: irisDuration, bounce: 0)
-            zoom.keyPath = "transform.scale"
-            zoom.fromValue = 1.2
-            zoom.toValue = 1.0
-            zoom.beginTime = t0 + irisStart
-            zoom.duration = zoom.settlingDuration
-            zoom.fillMode = .backwards
-            content.layer.add(zoom, forKey: "launchZoom")
+            add("transform.scale", to: content.layer, "launchZoom", until: hole.settled, hole.zoom)
             CATransaction.commit()
         }
+        if run.opens != nil { Self.at(time(hole.start)) { self.open() } }
+    }
 
-        metal?.start()
-        peel = metal
+    /// The hole begins to open. Asked for again after a change of pace; the first one counts.
+    private func open() {
+        let opens = running?.opens
+        running?.opens = nil
+        opens?()
+    }
+
+    private func ended(_ serial: Int) {
+        guard let run = running, run.serial == serial else { return }
+        open()
+        running = nil
+        PerfProbe.active?.launchStep("done"); LinkMarks.mark("opened")  // PERF
+        peel?.cancel()
+        removeFromSuperview()
+        run.completion()
     }
 
     /// The fallback peel: the flat cutout folds forward on its bottom edge like a hinged flap (top

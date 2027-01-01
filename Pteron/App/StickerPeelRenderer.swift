@@ -315,7 +315,7 @@ struct StickerPeelUniforms {
     var rigid: simd_float4x4
 }
 
-/// The peel's choreography, in seconds after the transition starts. Pure math, no Metal.
+/// The peel's choreography, by the position in it (`LaunchPace`), in seconds. Pure math, no Metal.
 struct StickerPeelTimeline: Sendable {
     static let peelEnd = 0.76
     static let flightStart = 0.62
@@ -448,8 +448,8 @@ struct StickerPeelStats: Sendable {
 /// (`presentFirstFrame`), so the swap is atomic; `start()` then hands over to the render thread.
 ///
 /// `@unchecked Sendable`: one thread at a time owns the Metal state: the builder in `make`, the
-/// main thread until `start()`, the render thread after it. `cancelled` is atomic and `stats` sits
-/// behind a mutex.
+/// main thread until `start()`, the render thread after it. `cancelled` is atomic, and `stats` and `pace`
+/// sit behind mutexes.
 final class StickerPeelRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     let layer = CAMetalLayer()
     private var kit: StickerPeelKit?
@@ -468,6 +468,7 @@ final class StickerPeelRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecke
     private var firstDrawable: CAMetalDrawable?
     private let cancelled = Atomic(false)
     private let stats = Mutex(StickerPeelStats())
+    private let pace = Mutex(LaunchPace())
 
     /// Seconds before the start from which the link draws (still) frames rather than none.
     /// Benchmark builds take `-peelLeadIn <seconds>`.
@@ -548,6 +549,9 @@ final class StickerPeelRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecke
         thread.start()
     }
 
+    /// The pace from the next frame on. Any thread.
+    func setPace(_ new: LaunchPace) { pace.withLock { $0 = new } }
+
     /// Stops early (the splash went away). Any thread.
     func cancel() { cancelled.store(true, ordering: .relaxed) }
 
@@ -577,7 +581,7 @@ final class StickerPeelRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecke
     }
 
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-        let t = (update.targetPresentationTimestamp - t0) / slow
+        let t = pace.withLock { $0 }.position(at: (update.targetPresentationTimestamp - t0) / slow)
         let done = cancelled.load(ordering: .relaxed) || t >= StickerPeelTimeline.flightEnd
         // Until the transition starts, the first frame (drawn on the main thread) is still right.
         // Within `leadIn` of the start, frames of the still sticker are drawn anyway.
