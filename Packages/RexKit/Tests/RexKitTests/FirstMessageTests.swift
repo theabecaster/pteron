@@ -128,15 +128,39 @@ final class FirstMessageTests: XCTestCase {
         XCTAssertEqual(control.clientGeneration, client + 1)
     }
 
-    func testAContinuedClientIsKnownFromItsWelcome() async {
-        sockets.last.welcome(token: "old")
-        await pump()
-        XCTAssertFalse(control.continuesClient)
-        for resumed in [true, false] {
-            await reconnect()
-            sockets.last.deliver(#"{"type":"welcome","protocol":"rex.control.v1","resumed":\#(resumed),"client":{"id":"client:test","reconnect_token":"t"}}"#)
+    /// The welcomes as Rex 1.0.1 (revision 31) sent them to a token it knew and to one it didn't, as its API page
+    /// has them, and as a server that can't go on with a client does. What was attached lasts as long as the client.
+    func testAContinuedClientIsKnownFromItsWelcome() async throws {
+        func welcome(_ rest: String) -> String {
+            #"{"type":"welcome","protocol":"rex.control.v1","limits":{"max_message_bytes":1048576}\#(rest),"api_revision":31,"api_server_revision":31}"#
+        }
+        let first = welcome(#","client":{"id":"client:1","reconnect_token":"a"}"#)
+        let cases: [(why: String, rest: String, goesOn: Bool, newClient: Bool)] = [
+            ("continued", #","client":{"id":"client:1","reconnect_token":"b","resumed":true}"#, true, false),
+            ("refused by 1.0.1", #","client":{"id":"client:2","reconnect_token":"b"}"#, false, true),
+            ("refused as the page says", #","client":{"id":"client:2","reconnect_token":"b","resumed":false}"#, false, true),
+            ("no client named", "", false, false),
+            ("the word beside the client", #","resumed":true,"client":{"id":"client:1","reconnect_token":"b"}"#, false, false),
+        ]
+        for c in cases {
+            control.disconnect()
+            control = RexControl(address: "https://desk.example.ts.net", client: ClientInfo(name: "test", version: "0", label: "test"),
+                                 clock: clock, transport: sockets, random: { 0.5 })
+            let control = control!
+            Task { @MainActor in try? await control.connect() }
             await pump()
-            XCTAssertEqual(control.continuesClient, resumed)
+            sockets.last.deliver(first)
+            await pump()
+            XCTAssertFalse(control.continuesClient, c.why)
+            control.attachWaits.attach(["session:1"])
+            await reconnect()
+            XCTAssertTrue(sockets.last.sent[0].contains(#""reconnect_token":"a""#), c.why)
+            sockets.last.deliver(welcome(c.rest))
+            await pump()
+            XCTAssertEqual(control.state, .connected, c.why)
+            XCTAssertEqual(control.continuesClient, c.goesOn, c.why)
+            XCTAssertEqual(control.clientGeneration, c.newClient ? 1 : 0, c.why)
+            XCTAssertEqual(control.attachWaits.mayCall("session:1"), c.goesOn, c.why)
         }
     }
 

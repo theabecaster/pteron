@@ -148,7 +148,7 @@ final class ControlClientTests: XCTestCase {
 
     private func welcome(id: String, resumed: Bool?) {
         let said = resumed.map { #","resumed":\#($0)"# } ?? ""
-        sockets.last.deliver(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"\#(id)","reconnect_token":"t"}\#(said)}"#)
+        sockets.last.deliver(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"\#(id)","reconnect_token":"t"\#(said)}}"#)
     }
 
     /// The connection is lost and the next attempt's socket is open, waiting for its welcome.

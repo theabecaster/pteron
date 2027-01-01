@@ -1349,8 +1349,8 @@ public final class RexControl {
             }
             // Before the new token and ID are taken: was a client to be continued, and is it gone?
             let sentToken = reconnectToken != nil
-            let resumed = m["resumed"] as? Bool
             let client = m.obj("client")
+            let resumed = client?["resumed"] as? Bool
             let id = client?.str("id").flatMap { $0.isEmpty ? nil : $0 }
             continuesClient = sentToken && resumed == true
             if ClientContinuity.ended(sentToken: sentToken, resumed: resumed, previousID: clientID, id: id) {
