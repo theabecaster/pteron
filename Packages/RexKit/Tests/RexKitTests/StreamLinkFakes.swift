@@ -503,8 +503,9 @@ enum Wire {
 /// Gives a started stream its snapshot and waits until its fence is down: the screen is current.
 @MainActor
 func catchUp(_ stream: TerminalStream, _ link: FakeLink) async {
-    let has = await eventually { !link.sockets.isEmpty }
-    XCTAssertTrue(has, "no data socket")
+    // What comes before the HELLO ends an early socket.
+    let has = await eventually { link.sockets.last?.sent.isEmpty == false }
+    XCTAssertTrue(has, "no data socket with a HELLO")
     link.sockets.last?.push(Wire.opening)
     let down = await eventually { !stream.isFenced }
     XCTAssertTrue(down, "the fence stayed up")
