@@ -7,6 +7,7 @@
 //   switch  launch on `shell`, wait for quiet, then open the pane, never opened before
 //   parked  launch on the pane, park it, wait, come back to it
 //   key     launch on `shell`; one key as soon as keys go, while the sync runs, then ten at rest
+//   fault   something happens to the link and letters are typed: Faults.swift
 //
 // LINK_TRY=creators,panes : what an order costs. `creators` asks for `block_creator.list`, `panes` for
 // every pane's title, status and process, only once the open pane has its screen. Not what the app does.
@@ -21,6 +22,15 @@ func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
 @MainActor final class Sink: TerminalSink {
     var began: Double?, ready: Double?, end: Double?, fenceDown: Double?, bytes = 0, readyBytes = 0
     var onOutput: ((String) -> Void)?
+    var onReady: (() -> Void)?
+    var onFenceUp: (() -> Void)?
+    /// When a whole screen came, each time.
+    var readies: [Double] = []
+    /// Each time the fence went up or came down.
+    var fences: [(at: Double, up: Bool)] = []
+    /// Whether the screen that came is the one shown before: what the app asks its terminal.
+    var showsSame: () -> Bool = { true }
+    var lastByte = 0.0
     var fenceWaiter: CheckedContinuation<Void, Never>?
     func streamReset(cols: Int, rows: Int) {}
     func streamSnapshot(_ text: String) {}
@@ -28,22 +38,31 @@ func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
         switch part {
         case .begin: began = nowMs(); ready = nil; end = nil; bytes = 0
         case .bytes(let b): bytes += b.count
-        case .ready: ready = nowMs(); readyBytes = bytes
+        case .ready: ready = nowMs(); readyBytes = bytes; lastByte = nowMs(); readies.append(lastByte); onReady?()
         case .end: end = nowMs()
         }
         return true
     }
-    func streamFeed(_ b: UnsafeBufferPointer<UInt8>) { onOutput?(String(decoding: b, as: UTF8.self)) }
+    func streamFeed(_ b: UnsafeBufferPointer<UInt8>) {
+        lastByte = nowMs()
+        // A character cut in two by a message's end waits for its rest.
+        let bytes = cut + b, lead = bytes.suffix(3).lastIndex { $0 >= 0xC0 }
+        let whole = lead.map { bytes.count - $0 < (bytes[$0] >= 0xF0 ? 4 : bytes[$0] >= 0xE0 ? 3 : 2) ? $0 : bytes.count } ?? bytes.count
+        cut = Array(bytes[whole...])
+        onOutput?(String(decoding: bytes[..<whole], as: UTF8.self))
+    }
+    private var cut: [UInt8] = []
     func streamResized(cols: Int, rows: Int, owner: String?) {}
     func streamTheme(_ theme: JSONObject) {}
     func streamExited(code: Int?) {}
     func streamStatus(_ status: TerminalStream.Status) {}
     func streamFence(_ up: Bool, screen: Bool) {
-        if up { fenceDown = nil; return }
+        fences.append((nowMs(), up))
+        if up { fenceDown = nil; onFenceUp?(); return }
         fenceDown = nowMs()
         fenceWaiter?.resume(); fenceWaiter = nil
     }
-    func streamShowsScreenItHeld() -> Bool { true }
+    func streamShowsScreenItHeld() -> Bool { showsSame() }
     /// Waits until typing goes.
     func current() async {
         if fenceDown != nil { return }
@@ -66,14 +85,20 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
     }
     func mark(_ name: String) { if marks[name] == nil { marks[name] = nowMs() } }
 
-    /// `ServerConnection.start` and `bootstrap`, up to the tabs; `rest` goes on with the metadata.
+    /// `ServerConnection.start` and the first sync.
     func launch(shown: String?) async throws {
         mark("start")
         try await control.connect()
         mark("welcome")
+        try await sync()
+    }
+
+    /// `ServerConnection.bootstrap`, up to the tabs; `rest` goes on with the metadata.
+    func sync() async throws {
         let r = try await control.call("session.bootstrap", ["event_scope": "all", "attach_session_ids": [String]()])
         mark("bootstrap")
-        creators = Task { if later("creators") { await screen() }; _ = try? await control.call("block_creator.list"); mark("creators") }
+        // Once per server process, not on every sync.
+        if creators == nil { creators = Task { if later("creators") { await screen() }; _ = try? await control.call("block_creator.list"); mark("creators") } }
         let ids = (r.obj("attach_all")?.arr("sessions") ?? []).compactMap { $0.str("session_id") }
         var views: [String: SessionView] = [:]
         await withTaskGroup(of: SessionView?.self) { g in
@@ -81,12 +106,12 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
             for await v in g { if let v { views[v.sessionID] = v } }
         }
         mark("tabs")
-        for id in ids {
+        if panes.isEmpty { for id in ids {
             for w in views[id]?.windows ?? [] {
                 let kinds = w.label.split(separator: "-").dropLast()
                 for (b, kind) in zip(w.allBlocks, kinds) { panes.append(Pane(session: id, block: b.id, kind: String(kind), window: w.id)) }
             }
-        }
+        } }
         rest = Task {
             if later("panes") { await screen() }
             await withTaskGroup(of: Void.self) { g in
@@ -197,12 +222,15 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
 }
 
 let args = CommandLine.arguments
-guard args.count >= 4 else { print("usage: linkharness <address> launch|switch|parked|key <pane>"); exit(2) }
+guard args.count >= (args.dropFirst(2).first == "fault" ? 8 : 4) else { print("usage: linkharness <address> launch|switch|parked|key <pane>, or fault <pane> …: Faults.swift"); exit(2) }
 Task { @MainActor in
     let run = Run(args[1])
     var out: [String: Any] = [:]
-    let limit = Task { try await Task.sleep(for: .seconds(150)); print("{\"error\":\"no end after 150 s\"}"); exit(1) }
-    do { try await run.scenario(args[2], args[3]) } catch { out["error"] = "\(error)" }
+    let limit = Task { try await Task.sleep(for: .seconds(900)); print("{\"error\":\"no end after 900 s\"}"); exit(1) }
+    do {
+        if args[2] == "fault" { out = try await run.fault(args[3], args[4], Set(args[5].split(separator: ",").map(String.init)), limit: Double(args[6])!, log: args[7]) }
+        else { try await run.scenario(args[2], args[3]) }
+    } catch { out["error"] = "\(error)" }
     limit.cancel()
     for s in run.streams { s.stop() }
     run.control.disconnect()

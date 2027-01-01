@@ -1,9 +1,9 @@
-// Prints the link benchmark's numbers: node report.mjs <results folder> [table|app|bytes|waterfall [<profile>__<scenario>-<pane>]]
+// Prints the link benchmark's numbers: node report.mjs <results folder> [table|faults|app|bytes|waterfall [<profile>__<scenario>-<pane>]]
 // Markdown. Every time is in milliseconds: median (lowest to highest) over the runs, then the groups
 // and their counts where a moment has more than one usual value.
 // `app` prints app.mjs's results: every mark from the scenario's start, or from the process's for a launch.
 import fs from 'node:fs';
-import { median, groupsText, appMoments, appStart } from './stats.mjs';
+import { median, groupsText, appMoments, appStart, FAULT, LEAST } from './stats.mjs';
 const [dir, what = 'table', only] = process.argv.slice(2);
 const runs = fs.readdirSync(dir).filter((f) => /^.+__.+__\d+\.json$/.test(f)).map((f) => JSON.parse(fs.readFileSync(`${dir}/${f}`)));
 const groups = new Map();
@@ -20,6 +20,19 @@ if (what === 'app') {
     for (const r of g) { const o = appMoments(r); for (const [m, v] of Object.entries(o)) { if (!at.has(m)) at.set(m, []); at.get(m).push(v); } }
     const list = [...at].sort((a, b) => median(a[1]) - median(b[1])).map(([m, v]) => `${m} ${show(v)}${v.length < g.length ? ` in ${v.length} runs` : ''}`);
     console.log(`| ${k.replace('__', ', ')} | ${g.length}${g.length < rs.length ? ` of ${rs.length}: ${rs.find((r) => r.error).error}` : ''} | ${list.join('<br>')} |`);
+  }
+}
+if (what === 'faults') {
+  // Seconds for times, letters and connections as they are counted; the lowest and the highest where they differ.
+  const unit = (n, v) => (v === null ? 'never' : n in LEAST || n.startsWith('a key') ? Math.round(v) : (v / 1000).toFixed(1)), worth = (v) => v ?? Infinity;
+  console.log(`\n| Link, cell | runs | ${FAULT.map(([, n]) => (n in LEAST ? n : `${n}, ${n.startsWith('a key') ? 'ms' : 's'}`)).join(' | ')} |\n| --- | --- | ${FAULT.map(() => '---').join(' | ')} |`);
+  for (const [k, rs] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    const g = rs.filter((r) => r.fault); if (!g.length) continue;
+    const cells = FAULT.map(([m, n]) => {
+      const v = g.map((r) => r.fault[m]).filter((x) => x !== undefined).sort((a, b) => worth(a) - worth(b)); if (!v.length) return '';
+      const [low, mid, high] = [v[0], v[v.length >> 1], v.at(-1)].map((x) => unit(n, x)); return low === high ? mid : `${mid} (${low} to ${high})`;
+    });
+    console.log(`| ${k.replace('__fault-', ', ')} | ${g.length}${g.length < rs.length ? ` of ${rs.length}` : ''} | ${cells.join(' | ')} |`);
   }
 }
 const sorted = [...groups].sort(([a], [b]) => a.localeCompare(b));

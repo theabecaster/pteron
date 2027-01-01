@@ -2,7 +2,7 @@
 // rate, delay and buffer, as every connection of a phone shares its radio. Node only, no pf,
 // no dnctl, no Network Link Conditioner: nothing outside the connections made to it changes.
 //
-//   node proxy.mjs --to unix:/path/rex.sock [--listen 8765] [--profile 3g|none]
+//   node proxy.mjs --to unix:/path/rex.sock [--listen 8765] [--profile 3g|none|…]
 //                  [--tls charge|real|off --key k.pem --cert chain.pem] [--log out.jsonl] [--deflate no]
 //
 // Upgrade headers pass untouched, and what is counted is what crosses the link; a compressed
@@ -14,7 +14,11 @@
 //   - bytes leave in packets of at most 1,200 (Tailscale's MTU of 1,280 less headers), one after
 //     the other for all connections, at the profile's rate, which counts the headers: 112 bytes a
 //     packet (IP 20, TCP 32, and Tailscale's WireGuard, UDP and IP: 60);
-//   - each packet arrives the one-way delay after it left, in order, and none is lost;
+//   - each packet arrives the one-way delay after it left, in order;
+//   - a profile with `loss` loses that share of the packets, each by itself. A lost copy takes its room
+//     on the line and is sent again: after one round trip when three packets follow it, else after a
+//     timeout that doubles. What follows on the connection waits for it, and its window halves. The same
+//     `seed` loses the same packets of the same traffic;
 //   - one buffer for the whole direction. What finds it full waits in its own connection (the
 //     sender is held back) and enters in turns, one packet for each connection;
 //   - TCP's slow start: a connection has 10 packets on their way at first, and one more for each
@@ -26,7 +30,17 @@
 //     `--tls charge` is for plain http: one more round trip with flights of the usual size
 //     (ClientHello 517, the server's flight 2,900 as with a Let's Encrypt chain, Finished 80).
 //     TLS's own bytes for each record (22) are not charged there.
-// Not modelled: loss, retransmission, jitter, radio wake-up, DNS, the WireGuard handshake and
+//
+// What can happen to it (`fault(what, where, seconds)`, where: `data`, `control` or `all`), on a shaped link only:
+//   - `cut`: the connection ends in order, with a FIN, but inside the next message, however small;
+//   - `reset`: it ends with a RST, at once;
+//   - `hole`: its bytes vanish from now on, both ways, and neither side is ever told, not even that
+//     the other closed it: what a NAT does that forgot it. New connections work;
+//   - `freeze`: for so many seconds nothing arrives; with `all` that is the whole link, new connections
+//     too. Then each side sends again when TCP's next try is due: 1, 3, 7, 15, 31 s after the first;
+//   - `late`: the next connection's welcome is held for so many seconds. Nothing else is.
+//
+// Not modelled: loss in bursts, lost acknowledgements, jitter, radio wake-up, DNS, the WireGuard handshake and
 // Tailscale's own path finding. The size of a real network's buffer is not known; 64 KB is a choice.
 //
 // It logs one JSON object a line, times in epoch milliseconds: `open`, `first` (byte, each way),
@@ -42,6 +56,12 @@ import { pathToFileURL } from 'node:url';
 export const PROFILES = {
   // Apple's Network Link Conditioner, "3G": kilobits a second, milliseconds one way.
   '3g': { down: 780, up: 330, delay: 100, buffer: 65536 },
+  // 3G that loses packets, and two worse links.
+  ...Object.fromEntries([10, 20, 30].map((n) => [`3gl${n}`, { down: 780, up: 330, delay: 100, buffer: 65536, loss: n / 100 }])),
+  edge: { down: 240, up: 120, delay: 200, buffer: 65536 },
+  k64: { down: 64, up: 48, delay: 250, buffer: 65536 },
+  // Good 5G or Wi-Fi.
+  fast: { down: 50000, up: 50000, delay: 15, buffer: 262144 },
   none: null,
 };
 const PACKET = 1200, HEADERS = 112, INITIAL_WINDOW = 10 * PACKET, LARGEST_WINDOW = 1 << 20;
@@ -86,11 +106,15 @@ class Schedule {
   clear() { clearTimeout(this.timer); this.heap = []; }
 }
 
+/// Numbers from 0 to 1, the same for the same seed.
+const random = (seed) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
 /// One direction of the link.
 class Direction {
-  constructor(schedule, kbits, delay, buffer) {
-    Object.assign(this, { schedule, rate: kbits / 8, delay, buffer });  // bytes a millisecond
+  constructor(schedule, kbits, delay, buffer, loss = 0, seed = 1) {
+    Object.assign(this, { schedule, rate: kbits / 8, delay, buffer, loss, random: random(seed) });  // bytes a millisecond
     this.waiting = []; this.queued = 0; this.free = 0; this.wire = 0; this.other = null;
+    this.frozen = false; this.stuck = new Set();
   }
   /// `flow`: one connection's bytes this way, with its window.
   flow(deliver) { return { items: [], bytes: 0, window: INITIAL_WINDOW, flying: 0, turn: false, unacked: 0, deliver }; }
@@ -119,17 +143,54 @@ class Direction {
       this.packet(flow, size, data, done);
     }
   }
+  /// Nothing arrives from now on: of these flows, or of any without them. `hole`: for good.
+  freeze(flows, hole = false) {
+    if (!flows) this.frozen = true;
+    for (const flow of flows ?? []) { flow.stuck ??= { since: null, packets: [] }; flow.stuck.hole ||= hole; this.stuck.add(flow); }
+  }
+  /// The end of a freeze. What waited leaves with TCP's next try, in slow start.
+  thaw() {
+    this.frozen = false;
+    for (const flow of this.stuck) {
+      if (flow.stuck.hole) continue;
+      this.stuck.delete(flow);
+      let wait = 1000, next = (flow.stuck.since ?? 0) + wait;
+      while (next < clock()) next += wait *= 2;
+      this.schedule.at(flow.stuck.since ? next : 0, () => {
+        const { packets, hole } = flow.stuck; if (hole) return;
+        flow.stuck = null; flow.window = INITIAL_WINDOW;
+        for (const p of packets) { flow.flying -= p[0]; this.packet(flow, ...p); }
+        this.pump();
+      });
+    }
+  }
   packet(flow, size, data, done) {
+    if (this.frozen || flow.stuck) {
+      flow.stuck ??= { since: null, packets: [] }; flow.stuck.since ??= clock(); this.stuck.add(flow);
+      flow.stuck.packets.push([size, data, done]); flow.flying += size;
+      return;
+    }
     const now = clock(), wire = size + HEADERS;
     this.queued += wire; this.wire += wire; flow.flying += size;
     this.free = Math.max(now, this.free) + wire / this.rate;
     this.schedule.at(this.free, () => { this.queued -= wire; this.pump(); });
-    this.schedule.at(this.free + this.delay, (time) => {
+    let arrives = this.free + this.delay;
+    if (this.loss) {
+      let lost = 0;
+      for (; lost < 8 && this.random() < this.loss; lost++) {
+        this.free += wire / this.rate; this.wire += wire;
+        arrives += wire / this.rate + (!lost && flow.flying > 3 * PACKET ? 2 * this.delay : Math.max(300, 3 * this.delay) * 2 ** Math.max(0, lost - 1));
+      }
+      if (lost) { flow.window = lost > 1 ? 2 * PACKET : Math.max(2 * PACKET, flow.window / 2); flow.steady = true; }
+      arrives = flow.last = Math.max(flow.last ?? 0, arrives);
+    }
+    this.schedule.at(arrives, (time) => {
       flow.deliver(data, size, time);
       if (done) done(time);
       if (++flow.unacked % 2 === 0) this.other.acknowledge();
       this.schedule.at(time + this.delay, () => {
-        flow.flying -= size; flow.window = Math.min(flow.window + size, LARGEST_WINDOW); this.pump();
+        // After a loss the window grows by one packet a round trip.
+        flow.flying -= size; flow.window = Math.min(flow.window + (flow.steady ? size * PACKET / flow.window : size), LARGEST_WINDOW); this.pump();
       });
     });
   }
@@ -144,7 +205,8 @@ class Messages {
     this.rest = this.rest.length ? Buffer.concat([this.rest, chunk]) : chunk;
     if (this.http) {
       const end = this.rest.indexOf('\r\n\r\n');
-      if (end < 0) return;
+      // proxy-check.mjs speaks no HTTP: nothing to find there.
+      if (end < 0) { if (this.rest.length > 65536) { this.rest = null; this.take = () => {}; } return; }
       const head = this.rest.subarray(0, end).toString('latin1');
       this.at += end + 4; this.rest = this.rest.subarray(end + 4); this.http = false;
       this.found({ kind: 'http', line: head.split('\r\n')[0], bytes: end + 4, end: this.at, time });
@@ -196,8 +258,8 @@ class Snapshot {
   }
 }
 
-/// Starts the proxy. `to`: a path or a port. Returns { port, events, profile(name), close() }.
-export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = 'charge', key, cert, log, deflate = true }) {
+/// Starts the proxy. `to`: a path or a port. Returns { port, events, fault(…), connections, wire(), close() }.
+export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = 'charge', key, cert, log, deflate = true, seed = 1 }) {
   const events = [], file = log ? fs.openSync(log, 'a') : null;
   const say = (ev) => { events.push(ev); if (file !== null) fs.writeSync(file, JSON.stringify(ev) + '\n'); };
   const schedule = new Schedule();
@@ -205,7 +267,7 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
   if (p === undefined) throw new Error(`no profile ${profile}`);
   let up, down;
   if (p) {
-    up = new Direction(schedule, p.up, p.delay, p.buffer); down = new Direction(schedule, p.down, p.delay, p.buffer);
+    up = new Direction(schedule, p.up, p.delay, p.buffer, p.loss, 2 * seed); down = new Direction(schedule, p.down, p.delay, p.buffer, p.loss, 2 * seed + 1);
     up.other = down; down.other = up;
   }
   const target = typeof to === 'string' ? { path: to } : { host: '127.0.0.1', port: to };
@@ -224,6 +286,7 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
     inner = server;
   }
   let serial = 0;
+  const connections = [], late = {};
   const server = net.createServer({ allowHalfOpen: true }, (client) => {
     const id = ++serial, t0 = clock();
     keep(client);
@@ -232,8 +295,8 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
     /// A client's first bytes are its whole request: nothing sends more before the answer.
     const request = (way, c) => { if (way === 'down' || asked) return c; asked = true; return withoutOffer(c); };
     const remote = keep(net.connect({ ...(inner ? { host: '127.0.0.1', port: inner.address().port } : target), allowHalfOpen: true }));
-    const bytes = { up: 0, down: 0 }, first = {}, calls = new Map(), late = { up: [], down: [] };
-    let path = null, answered = false, stream = null, streamed = 0, closed = false;
+    const bytes = { up: 0, down: 0 }, first = {}, calls = new Map(), coming = { up: [], down: [] };
+    let path = null, answered = false, stream = null, streamed = 0, closed = false, cutting = false, wait = 0;
     const over = (why) => {
       if (closed) return; closed = true;
       say({ ev: 'close', id, t: clock(), path, up: bytes.up, down: bytes.down, why });
@@ -241,7 +304,7 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
     const arrived = (way, size, time) => {
       if (!first[way]) { first[way] = true; say({ ev: 'first', id, way, t: time }); }
       bytes[way] += size;
-      const l = late[way];
+      const l = coming[way];
       while (l.length && l[0].end <= bytes[way]) { const { end, ...m } = l.shift(); say({ ev: 'message', id, path, way, ...m, t: time }); }
     };
     // A message is named as it enters the link and logged when its last byte has arrived.
@@ -262,7 +325,8 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
         else { streamed += m.body.length; e.total = streamed; if (stream) Object.assign(e, stream.take(m.body)); }
         if (e.type === 'resume') resumed = true;
       }
-      late[way].push(e);
+      if (way === 'down' && e.type === 'welcome' && late[path]) { wait = late[path]; delete late[path]; }
+      coming[way].push(e);
     });
     let resumed = false;
     const watch = mode === 'real' ? null : { up: messages('up'), down: messages('down') };
@@ -272,10 +336,23 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
         from.on('end', () => onto.end());
         return { release() {} };
       }
-      const flow = dir.flow((data, size, time) => { if (!data) return; arrived(way, size, time); if (!onto.destroyed) onto.write(data); if (from.isPaused() && open && flow.bytes < 65536) from.resume(); });
+      const flow = dir.flow((data, size, time) => {
+        if (!data) return;
+        if (way === 'down' && cutting) {
+          // A packet that ends where a message does goes without its last byte.
+          const part = data.subarray(0, size - (coming.down.some((m) => m.end === bytes.down + size) ? 1 : 0));
+          arrived(way, part.length, time); dir.freeze([flow], true); up.freeze([a.flow], true);
+          return onto.end(part, () => { onto.destroy(); remote.destroy(); });
+        }
+        arrived(way, size, time); if (!onto.destroyed) onto.write(data); if (from.isPaused() && open && flow.bytes < 65536) from.resume();
+      });
       let open = way === 'down';
       const held = [];
-      const put = (c) => { watch?.[way].take(c, clock()); dir.send(flow, c.length, c); if (flow.bytes >= 65536) from.pause(); };
+      const put = (c, seen) => {
+        if (!seen) watch?.[way].take(c, clock());
+        if (way === 'down' && wait) { const until = clock() + wait; wait = 0; open = false; held.push(c); return schedule.at(until, () => { open = true; held.splice(0).forEach((x, i) => put(x, !i)); if (ended) end(); }); }
+        dir.send(flow, c.length, c); if (flow.bytes >= 65536) from.pause();
+      };
       from.on('data', (c) => { c = request(way, c); if (open) put(c); else held.push(c); });
       const end = () => dir.send(flow, 1, null, () => { if (!onto.destroyed) onto.end(); });
       let ended = false;
@@ -295,13 +372,42 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
       };
       next(0);
     }
-    const drop = (s, why) => s.on('close', () => { over(why); if (p) { if (s === client) up.forget(a.flow); else down.forget(b.flow); } const o = s === client ? remote : client; if (p) schedule.at(clock() + p.delay, () => o.destroy()); else o.destroy(); });
+    const drop = (s, why) => s.on('close', () => {
+      over(why);
+      const o = s === client ? remote : client;
+      if (!p) return o.destroy();
+      const dir = s === client ? up : down, flow = (s === client ? a : b).flow;
+      // Closed in order: what it sent still arrives, then its FIN, then this.
+      if (s.readableEnded && !flow.stuck) return dir.send(flow, 1, null, () => o.destroySoon());
+      dir.forget(flow);
+      // The other side hears of it over the link: after a freeze, and never through a hole.
+      if (flow.stuck) dir.packet(flow, 1, null, () => o.destroy()); else schedule.at(clock() + p.delay, () => o.destroy());
+    });
     client.on('error', () => client.destroy()); remote.on('error', () => remote.destroy());
     drop(client, 'client'); drop(remote, 'server');
+    connections.push({
+      id, t: t0, bytes, get path() { return path; }, get closed() { return closed; }, flows: [a.flow, b.flow],
+      cut() { cutting = true; }, reset() { client.resetAndDestroy(); },
+    });
   });
   await new Promise((r, no) => { server.on('error', no); server.listen(listen, '127.0.0.1', r); });
+  /// `what` happens now; a `freeze` is over when this returns.
+  async function fault(what, where, seconds = 0) {
+    if (!p) throw new Error('events need a shaped link');
+    say({ ev: 'fault', t: clock(), what, where, seconds });
+    const path = { data: '/api/data', control: '/api/control' }[where];
+    if (what === 'late') { for (const x of path ? [path] : ['/api/data', '/api/control']) late[x] = seconds * 1000; return; }
+    const some = connections.filter((c) => !c.closed && (!path || c.path === path));
+    if (what === 'cut' || what === 'reset') return some.forEach((c) => c[what]());
+    if (what !== 'hole' && what !== 'freeze') throw new Error(`no event ${what}`);
+    const whole = what === 'freeze' && !path, hole = what === 'hole';
+    up.freeze(whole ? null : some.map((c) => c.flows[0]), hole); down.freeze(whole ? null : some.map((c) => c.flows[1]), hole);
+    if (hole) return;
+    await new Promise((r) => setTimeout(r, seconds * 1000));
+    up.thaw(); down.thaw();
+  }
   return {
-    port: server.address().port, events, say,
+    port: server.address().port, events, say, fault, connections,
     wire: () => ({ up: up?.wire ?? 0, down: down?.wire ?? 0 }),
     async close() { server.close(); inner?.close(); for (const s of sockets) s.destroy(); schedule.clear(); if (file !== null) fs.closeSync(file); },
   };
@@ -309,8 +415,8 @@ export async function startProxy({ to, listen = 0, profile = '3g', tls: mode = '
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const o = {}; for (let i = 2; i < process.argv.length; i += 2) o[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
-  if (!o.to) { console.error('usage: proxy.mjs --to unix:/path|<port> [--listen port] [--profile 3g|none] [--tls charge|real|off] [--key f --cert f] [--log f]'); process.exit(2); }
-  const proxy = await startProxy({ ...o, deflate: o.deflate !== 'no', to: o.to.startsWith('unix:') ? o.to.slice(5) : Number(o.to), listen: Number(o.listen ?? 0) });
+  if (!o.to) { console.error('usage: proxy.mjs --to unix:/path|<port> [--listen port] [--profile 3g|none|…] [--seed 1] [--tls charge|real|off] [--key f --cert f] [--log f]'); process.exit(2); }
+  const proxy = await startProxy({ ...o, deflate: o.deflate !== 'no', to: o.to.startsWith('unix:') ? o.to.slice(5) : Number(o.to), listen: Number(o.listen ?? 0), seed: Number(o.seed ?? 1) });
   console.log(proxy.port);
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, async () => { await proxy.close(); process.exit(0); });
 }
