@@ -206,13 +206,14 @@ socket to a host whose control connection has no welcome; it waits on
   wake until the socket has answered and the stream is quiet.
   - **Its own bytes keep it.** The pong comes behind all output already on the way, which on a slow
     link takes far longer than those waits. A socket that delivered since the last look has 2.5 s
-    more, 60 s in all (`TerminalStream.judge`); then it is dropped, and the RESUME goes on.
+    more, until the check's end (`TerminalStream.judge`); then it is dropped, and the RESUME goes on.
   - **A snapshot is silent between its messages.** Rex cuts it every 65,536 bytes, and URLSession
     shows a message only when it is whole: 8 s each at 8 KB/s. While one is under way each of those
-    waits is the connect deadline, 10 s (15 s on cellular) (`TerminalStream.silence`).
+    waits is the connect deadline, 10 s (15 s on cellular) (`TerminalStream.patience`).
   - While reading is paused no pong can come: the wait starts over when reading goes on.
-  - Each return has a check of its own: an older one's pong or wait says nothing about it, and a
-    pong that comes while the app is away again lowers no fence.
+  - Each return begins a check of its own: an older one's pong or wait says nothing about it, and a
+    pong that comes while the app is away again lowers no fence. A pane that nobody shows is
+    checked too, once the control connection has given its verdict.
   - A control connection that is replaced before its verdict settles the check too: the 0.5 s start.
   - If the server started a new client, the old one's data socket is dropped at the welcome, behind
     the fence, even one that has answered: its stream is over.
@@ -238,14 +239,20 @@ Input has no sequence number and is never sent twice (Input), so a key typed at 
 behind the program can't be taken back. `CatchUpFence` (RexKit, one per stream) keeps input away
 from a program state the user has not seen.
 
+One question decides for everything that types or acts on the screen: `TerminalStream.isCurrent`. It is
+yes with the fence down, no frame of before kept on show (Back from the background) and the control
+connection there. What is typed otherwise waits as one batch (below); everything else is refused.
+
 - **Up**: from `start()` until the first screen, and on every data socket drop, wake, return from
-  the park and fresh restart; and as something is typed without a control connection (After a lost
-  control connection, below). Raising it while up keeps the same fence.
+  the park and fresh restart. Raising it while up keeps the same fence, and withdraws an arrival: the
+  stream has to arrive anew.
+- **Up, and nobody sees it** (`raise(quietly:)`): a control connection that was lost is back (below), or an
+  action was refused without one. The first key shows it: that moment's screen is the one typed at.
 - **Down**, only when all hold:
   1. the stream has arrived: the data socket's pong is there, to a ping that left at a RESUME's
      WELCOME with no snapshot and no screen read outstanding, at the end of a fresh snapshot (or of
-     the screen read that stands in for it), or at a wake (`TerminalStream.arriveIfCurrent`; The
-     arrival's pong, below). A snapshot still coming in has not arrived, whatever else answers:
+     the screen read that stands in for it), at a wake, or as a lost control connection is back
+     (`TerminalStream.ask`; The arrival's pong, below). A snapshot still coming in has not arrived, whatever else answers:
      after a drop in the middle of one, the RESUME brings the rest, and its end is what counts;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
@@ -264,77 +271,76 @@ from a program state the user has not seen.
   - Each boundary (a wake, a WELCOME, the end of a snapshot or a screen read, a control connection that is
     back) asks anew, and only a ping that left after the last one counts (`TerminalStream.ask`). An older
     ping's pong says no more than that the socket lives.
-  - A pong with output in front of it that took over 300 ms more than the link's round trip is old, as the
-    program wrote on meanwhile: another ping leaves, twice at most, and then the pong counts. The round
-    trip is that of the stream's last pong with nothing in front of it; before the first, all of the time counts.
+  - A pong with output in front of it that took over 150 ms more than the shortest one of its socket is
+    old, as the program wrote on meanwhile: another ping leaves, twice at most, and then the pong counts.
+    The shortest is forgotten with the socket and as the phone's route changes. Before the first, 300 ms in all count.
   - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
     a 200 ms one), and one more behind an old pong. A warm pane's return asks
     nothing: its stream ran on.
   - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
     the pong, so once the check is a second old, output came and the control connection is up, Ctrl-C goes
-    (`TerminalStream.floods`), pressed once or many times. What else was typed before it is dropped, with
+    (`TerminalStream.letPast`), pressed once or many times, with those that wait already. What else was typed before it is dropped, with
     the notice. A long replay looks the same, so nothing else goes: it may end in a question.
     - It is known in each form the app writes it in (`InterruptKey`): `03`, `CSI 99;5u` with its event
       types, Caps Lock, Num Lock and other layouts, and `CSI 27;5;99~`. Not with Shift, Alt or Command, nor in a
       paste or a message from Compose, whatever that holds.
-    - Its release (`CSI 99;5:3u`) shares its press's fate: it goes right behind one that passed, is held with one
-      that is held, and is left out when that was dropped.
-  - **A socket that stays silent** is dropped, and a RESUME follows, once it brought nothing for the connect
-    deadline twice in a row and the control connection then answers a ping. Silence alone is no sign: panes
-    that share a slow link can each have a message of 65,536 bytes under way, of which nothing shows before it
-    is whole. Over SSH the pong waits behind everything the computer sends, and those bytes count as life, at
-    a return as well, whose shorter waits above hold until the stream has shown that the socket works. A
-    check takes 60 s at most, whatever comes and however often it is asked again.
+    - Its release (`CSI 99;5:3u`) shares its press's fate: it goes right behind one that passed, waits with one
+      that waits, and is left out when that was dropped.
+  - **One check** asks (`SocketCheck`). A new boundary puts its question in place of the last one, and
+    only a return begins a new check. Its end is set as it begins, 60 s later, whatever comes and however
+    often it is asked again.
+  - **A socket that stays silent** is dropped, and a RESUME follows. At a return that is after the short
+    waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
+    connect deadline (20 s, 30 s on cellular): panes that share a slow link can each have a message of
+    65,536 bytes under way, of which nothing shows before it is whole. Over SSH the pong waits behind
+    everything the computer sends, and those bytes count as life.
   - What is left: the program may have written in the last round trip, as for any key typed on that
-    link, or in the 300 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
+    link, or in the 150 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
     that takes under about 1 ms can pass the replay; then the 40 ms are the guard, and a replay that
     begins later than that is not covered.
 - **After a lost control connection** that goes on with the same client, the data socket has to answer
   a ping behind its messages before anything leaves: it may be cut or stalled as well, and the stream
   hears of that only after it has read what came before.
   - A pane that nobody types into shows no fence for it.
-  - The first thing typed without a connection, or before that answer, raises the fence
-    (`TerminalStream.fenceIfUnsure`). So the screen of that moment is the one to compare with, and all that is
-    typed goes once, in order, if that is the screen in the end; else it is dropped with "The pane
-    changed. Nothing was sent.". It waits as long as the connection is away: nothing expires.
+  - The first thing typed without a connection, or before that answer, shows the fence
+    (`TerminalStream.fenceTyped`), so the screen of that moment is the one to compare with.
   - Where nothing came at all, the answer lowers the fence at once, with no quiet behind it: 5 ms on a 5 ms link.
-  - Reports, forwarded keys, actions and `sendOnce` are refused until the answer, as behind the fence. A file
-    send waits for it, and for the screen to show what came in front of it.
-- **Keys and pastes while it is up** are held as their encoded bytes, in order.
-  - Fence down with nothing received since it went up, over a screen the user saw: the screen was
-    exact, and the held bytes go out in order through the one input queue. The common case (an
-    idle shell, a waiting agent); it feels local.
-  - Something arrived meanwhile (a byte, a resize, a snapshot, any message): they go only if the
-    parsed screen is the one on show when the fence went up: same text and styles in every row,
-    same cursor, modes and keyboard modes, same grid (`GhosttyCore.showsHeldScreen`, asked once
-    as the fence comes down). That is a program that only redrew, as an agent does for a resize.
-    Otherwise they are dropped with one notice: "The pane changed. Nothing was sent." Key bytes
-    depend on modes that may have changed, so they never go to another screen.
-  - Unless they wait for the control connection, they live 1 s from the first, 2 s when only the arrival's pong is still out by then (coming back to a
-    parked pane takes a little over 1 s on a 200 ms link). Once the pong is there the fence's own cap
-    bounds the wait, 300 ms, or the redraw's while it waits for our resize's redraw: no key dies in the
-    quiet. Then they are dropped with "Not sent: the pane was still reconnecting."
+  - A file send waits for the answer, and for the screen to show what came in front of it.
+  - A new client's welcome says that the server ended the stream: what was typed for it is dropped.
+- **Keys, pastes and messages while it is up** wait in the one input queue, in order, as one batch. It
+  leaves whole, or it ends whole.
+  - It goes as the fence comes down, only over the screen it was typed at: the parsed screen is the one on
+    show when the fence went up, with the same text and styles in every row, same cursor, modes and
+    keyboard modes, same grid (`GhosttyCore.showsHeldScreen`). That is asked every time, also where the
+    stream says that nothing came: output it had passed on may not have been parsed as the key was typed. An
+    idle shell, a waiting agent and a program that only redrew for a resize pass; it feels local.
+  - Another screen: it is dropped with one notice, "The pane changed. Nothing was sent." Key bytes
+    depend on modes that may have changed, so they never go to another screen. Once the screen's hold is over
+    (1 s, below) and the user can see the change, that happens at once and not at the fence's end.
+  - It has the connect deadline of the path, 10 s or 15 s on cellular, from its first key
+    (`TerminalStream.armWait`). Nothing renews that. Then it is dropped with "Not sent: the pane was still
+    reconnecting."
+  - A refused action (below) ends it too, and so do a park and a lost client.
   - Both notices are neutral (`TerminalStream.onFenceNotice`): nothing failed.
-  - After a drop, every later key of the same fence is dropped silently: the rest of a line must
+  - After that every later key of the same fence is dropped silently: the rest of a line must
     not arrive alone. At most one notice per fence, none when nothing was typed.
   - A pane that shows nothing yet has no screen to type at: keys before its first screen are
     dropped ("Not sent: the pane was still reconnecting."). Keys typed during a fresh start go
     only if its snapshot restores the screen they were typed at.
 - **Input still queued when it goes up** (behind a request that is out, or never taken by a connection
-  that broke) waits in the queue and is judged with the held keys as one: all sent in the order typed,
-  or all dropped, so a Return never arrives without its line under "Nothing was sent". A request that
-  had left is never sent again.
-- **Under a picture** (`screenCovered`; Start, The early picture) the keys held so far are dropped,
-  with the notice, and nothing more is held or sent until the fence is down, also when the picture
+  that broke) is part of that batch: a Return never arrives without its line under "Nothing was sent". A
+  request that had left is never sent again.
+- **Under a picture** (`screenCovered`; Start, The early picture) what waits is dropped,
+  with the notice, and nothing more is taken or sent until the fence is down, also when the picture
   goes first and even if the screen comes back the same.
-- **Dropped while up, never held**: mouse and wheel reports, focus reports and the keys a tap or
+- **Refused while the screen isn't current, never held**: mouse and wheel reports and the keys a tap or
   drag makes (`engineSendReport`, `TerminalStream.send(report:)`), silently; key-bound server
-  actions, forwarded keys, palette runs and Insert Path, with the notice; `sendOnce` (the watch)
-  is told it never left.
+  actions, forwarded keys, palette runs and Insert Path, with the notice, and what was typed before them
+  is dropped with them (`TerminalStream.noteFenceDrop`): what follows an action assumes that it ran.
+  `sendOnce` (the watch) is told it never left. A focus report is dropped behind a fence that shows.
 - **Said again when it comes down**: the focus report. A program that asked for focus reports
-  (mode 1004) is told where its pane is, ahead of any held keys (`GhosttyTerminalView.sayFocus`):
-  a report made before may never have arrived. One still queued goes as the fence comes down, before
-  that: another program may be in front by now.
+  (mode 1004) is told where its pane is (`GhosttyTerminalView.sayFocus`): a report made before may never
+  have arrived. One still queued goes as the fence shows: another program may be in front by then.
 - **A program's focus is the front pane's** (`PaneFront`, `ProgramFocus`), not the keyboard's:
   the tab's active pane, on screen, in the app in front, with no agent board, sheet, full-screen
   cover, alert, menu or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
@@ -416,9 +422,8 @@ return has caught up (`AwayFrame`, `GhosttyTerminalView.holdWhileAway`).
   (Our resize's redraw, above).
 - **Input after it.** The stream ran on under the kept frame, and may have lowered its fence, so a
   quiet return proves nothing about what the user sees. The host says when it keeps a frame
-  (`TerminalStream.leftFront`), and at the return keys held, and input still queued, go only if the
-  screen is still that frame (`CatchUpFence.mustCompare`, `GhosttyCore.showsHeldScreen`). It is
-  asked only when input waits.
+  (`TerminalStream.leftFront`), and until the return's check nothing is current. What waits then goes only
+  if the screen is still that frame (`GhosttyCore.showsHeldScreen`). It is asked only when input waits.
 - A pane that parks, warms, stops or leaves the screen drops it.
 
 ## A tab that moves
@@ -434,8 +439,8 @@ session (`TerminalHostPool.moved`). Only the session the stream and the pane's c
   new session: one ticket, one HELLO, one snapshot (a RESUME could only be refused). The old
   screen stays under the catch-up hold until the new snapshot, and the fence comes down by its
   usual rules. A parked stream does this when shown again.
-- **Input.** Keys typed meanwhile are held and then dropped with the fence's notice, as for any
-  fresh start; queued input named the old session and is dropped. A request that had left is
+- **Input.** Keys typed meanwhile wait and are then judged, as for any fresh start; input queued before
+  named the old session and is dropped with the fence's notice. A request that had left is
   never sent again.
 - **Fit.** The claim stays; the size is the same, so the fresh size report needs no resize.
   Files, sharing and ports go through the new session.
@@ -460,7 +465,7 @@ is not a cold start.
 - **Parking** (`TerminalHost.park`, 0.5 s after the pane left its window, since a fold moves a
   pane within that): the host, its terminal, and the stream's resume token, byte count and place
   stay. The data socket is dropped without a status 1000 close (the server keeps the stream 60
-  s), held and queued input is dropped (typed keys with "Not sent: the pane was still
+  s), input that waits is dropped (typed keys with "Not sent: the pane was still
   reconnecting."), the drawables are freed, find closes, and no timer or ping
   runs: no CPU, no network.
 - **The 0.5 s wait holds the host** (`TerminalHost.scheduleStop`): its main-queue timer keeps a
@@ -828,8 +833,9 @@ call's response before you send the second").
   cut between scalars (`WriteChunks`). Only the last piece acknowledges its input for predicted
   echo. A connection lost mid-paste drops the rest, as for any write.
 - **Held while offline.** Without a control connection nothing is sent; what is typed waits behind
-  the fence. When `RexControl` is back it goes out in order once the stream has caught up, only over
-  the screen it was typed at (The catch-up fence); otherwise it is dropped with the fence's notice.
+  the fence, 10 s at most (15 s on cellular). When `RexControl` is back in that time it goes out in order
+  once the stream has caught up, only over the screen it was typed at (The catch-up fence); otherwise it is
+  dropped with the fence's notice.
 - **Nothing leaves behind the fence.** The queue is not pumped while the fence is up.
 - **Never sent twice.** A request that fails:
   - never left this client (no connection, or the socket didn't take it; `RexError.neverSent`):
@@ -838,8 +844,9 @@ call's response before you send the second").
   - was sent and the connection broke before the answer: nobody knows whether it ran. Sending
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with
     everything queued behind it (typed assuming it arrived), with a notice ("The connection
-    dropped while sending. Check the pane before typing that again."). Keys the fence holds go
-    with it, so a Return never goes without its line.
+    dropped while sending. Check the pane before typing that again."), what waits for the fence
+    included, so a Return never goes without its line. Only a lost focus report takes nothing along:
+    it leaves nothing half typed.
   A message of Compose is never joined with other text, and what fails for one of its writes
   ends all of it, also when that write never left (Compose, One fate). When a part of it had
   arrived, what was queued behind it is dropped too: a Return there would run the half line. So it
@@ -1153,8 +1160,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   Drafts), which takes some milliseconds. The pane takes no key meanwhile (`GhosttyTerminalView.saving`),
   as it would overtake the message; what is typed in the field is the next draft, and Compose stays
   open for it. The sample computer's messages are never written and go at once.
-- **The catch-up fence** applies as to any key: the message and its Return are held together and
-  go as one write only over an exact screen.
+- **The catch-up fence** applies as to any key: the message waits with what was typed around it, and goes
+  only over the screen it was sent at. The text is one write and the Return the next.
 - **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
   stream says once what became of it (`TerminalStream.Delivery`):
   - nothing of it arrived (dropped by the fence or with the queue before it left, or its first
@@ -1187,7 +1194,7 @@ and paths stay as typed. Only a tap on ✎ opens it.
   turn each write of the message would leave (`TerminalStream.send(_:thenAlone:still:…)`), however
   long it waited behind other input or the fence. When another is there, nothing leaves, the message
   is the draft again and a notice says so. Paths go only while the app is connected and has read
-  what is in front since (`programsKnown`); text alone goes over the fence's exact screen before that.
+  what is in front since (`programsKnown`); text alone goes over the screen it was typed at before that.
 - **After a send** the field is empty and compose closes exactly as ✎ closes it: the terminal
   takes the keyboard back in the same key bar, no flicker, and the panes get one resize back to
   the keyboard-up grid. A send waiting for a paste confirmation closes compose only once it goes;
