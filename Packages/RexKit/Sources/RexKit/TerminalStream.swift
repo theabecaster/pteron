@@ -990,7 +990,7 @@ public final class TerminalStream {
     /// unseen: it is asked behind a quiet fence, which costs a key typed at once one round trip.
     public func returnedWarm() {
         let isWanted = watch.question.map { $0.reason == .silence } ?? (watch.isOpen || now() - watch.lastSign >= Self.restLimit)
-        guard isWanted, owesNothing, watch.mayAsk, link.isConnected, !control.awaitsVerdict else { return }
+        guard isWanted, owesNothing, link.isConnected else { return }
         ask(after: .silence)
     }
 
@@ -1312,10 +1312,9 @@ public final class TerminalStream {
     private var limits: SocketWatch.Limits {
         let deadline = Duration.seconds(control.dataHandshakeWait.seconds()), panes = max(control.streamsLive, 1)
         // It holds two such messages at 8 KB/s.
-        let patience = deadline * 2 * max((panes + 1) / 2, 1)
-        guard live, snapshotState != .none else { return .init(patience: patience, wake: wakeTimeout, grace: wakeGrace, history: nil) }
-        let wake = max(wakeTimeout, deadline)
-        return .init(patience: patience, wake: wake, grace: wake, history: deadline * 3 * panes)
+        let patience = deadline * 2, isWhole = snapshotState == .none, wake = isWhole ? wakeTimeout : max(wakeTimeout, deadline)
+        return .init(patience: patience, typed: patience * ((panes + 1) / 2), wake: wake, grace: isWhole ? wakeGrace : wake,
+                     history: isWhole ? nil : deadline * 3 * panes)
     }
 
     /// Does what follows from what is known of the socket, and sets the timer for the next look. Called after every
@@ -1333,7 +1332,7 @@ public final class TerminalStream {
                     break steps
                 case .ping: ping(socket, now)
                 case .fence: raiseFence(quietly: true)
-                case .drop: socket.abort()
+                case .drop: drop()
                 }
             }
         }
@@ -1354,14 +1353,14 @@ public final class TerminalStream {
     private func ping(_ socket: any StreamSocket, _ now: ContinuousClock.Instant) {
         let number = watch.pinged(now)
         Task { [weak self] in
-            guard self?.ws === socket, self?.watch.leaves(number) == true else { return }
+            guard self?.runs(on: socket) == true, self?.watch.leaves(number) == true else { return }
             let answered = (try? await socket.pingBehindMessages()) != nil
             self?.pingEnded(number, on: socket, answered: answered)
         }
     }
 
     private func pingEnded(_ number: Int, on socket: any StreamSocket, answered: Bool) {
-        guard ws === socket else { return }
+        guard runs(on: socket) else { return }
         if !answered {
             // `receive` hands out what came before that, then fails too and handles the drop. An `abort` now would
             // throw those messages away, and the RESUME ask for them again.
@@ -1392,12 +1391,17 @@ public final class TerminalStream {
         drop()
     }
 
-    /// Ends a socket that is of no use any more: its `receive` fails, and `handleDataDrop` takes it from there.
+    /// Ends a socket that is of no use any more. Nothing it says counts from here on: the stream isn't live. Its
+    /// `receive` fails once all that came before was read, and `handleDataDrop` takes it from there.
     private func drop() {
-        guard !stopped, let socket = ws else { return }
-        watch.isOver = true
+        guard live, let socket = ws else { return }
+        raiseFence()
+        live = false
         socket.abort()
     }
+    /// The stream runs on this socket: it was welcomed, and nobody gave it up.
+    private func runs(on socket: any StreamSocket) -> Bool { live && ws === socket }
+
 
     /// The control connection's ping passed its deadline and waits on (`RexControl.controlLate`),
     /// because bytes come on some socket of the computer. That says nothing about this one: the
@@ -1413,10 +1417,11 @@ public final class TerminalStream {
     /// a gap each connection recovers in its own time, and a pong here, which is no verdict on this socket, gives
     /// that one the time for its own (`PongWait`). Over SSH they are one connection.
     func showLife() {
-        guard live, inFlight, textIsOut, control.dataHandshakeWait.heard() == 0, let socket = ws else { return }
+        guard inFlight, textIsOut, control.dataHandshakeWait.heard() == 0, let socket = ws else { return }
         Task { [weak self] in
-            guard self?.ws === socket, self?.watch.mayAsk == true else { return }
-            try? await socket.ping()
+            guard let now = self?.now(), self?.runs(on: socket) == true, let number = self?.watch.pingedForLife(now) else { return }
+            let answered = (try? await socket.ping()) != nil
+            self?.pingEnded(number, on: socket, answered: answered)
         }
     }
 
@@ -1426,14 +1431,13 @@ public final class TerminalStream {
     /// `stop()` and `restart()`: only `resumeReading()` ends it. The byte count a RESUME sends
     /// is not affected: it counts what was taken.
     public func pauseReading() {
-        watch.isPaused = true
+        watch.pause(now())
         look()
     }
 
     /// Goes on reading where `pauseReading()` stopped.
     public func resumeReading() {
-        watch.isPaused = false
-        if !watch.isAway { watch.beginAnew(now()) }
+        watch.goOn(now())
         look()
         wakeReader()
     }
@@ -1460,10 +1464,7 @@ public final class TerminalStream {
         if !clientSurvives {
             // A new client's welcome says that the server has ended this stream, whatever the
             // socket answered before. What was typed for it ends with it.
-            if live, ws != nil {
-                raiseFence()
-                drop()
-            }
+            drop()
             // The fresh stream is what the return gets.
             if !control.suspended { returning = false }
             revokeInterrupts()
@@ -2730,11 +2731,13 @@ public final class TerminalStream {
             // Without a gate nothing is timed.
             let timed = echoGate.map { _ in Flight(started: echoNow(), syncMark: syncCalls?.mark) }
             let ended: @MainActor (Error?) -> Void = { failure in
+                if isTyped {
+                    // Of a long text that was cut off here, this was the last piece.
+                    let goesOn = item.isPiece && self.inputQueue.contains(where: \.isText)
+                    self.watch.textEnded(delivered: failure == nil && self.live, isPiece: goesOn, self.now())
+                }
                 if failure == nil { self.onWritten?() }
                 self.finished(item, failure: failure, id: id, epoch: epoch, timed: timed)
-                // Behind that: what comes next has left by now.
-                guard isTyped else { return }
-                self.watch.textEnded(delivered: failure == nil && self.live, isPiece: item.isPiece, self.now())
                 self.look()
             }
             let write = writeRequest(text)

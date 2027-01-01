@@ -478,6 +478,40 @@ final class SilentSocketTests: XCTestCase {
         }
     }
 
+    /// The control connection answers after the background before the pane comes on show: that is no sign of the
+    /// pane's own socket.
+    func testTheControlConnectionsAnswerIsNoSignOfAWarmPanesSocket() async {
+        let rig = await dead()
+        await rig.clock.advance(by: 20)
+        rig.control.enteredBackground()
+        await rig.clock.advance(by: 5)
+        rig.control.wake()
+        await rig.clock.advance(by: 3)
+        comeBack(rig)
+        rig.pane.stream.send(text: "a")
+        await rig.clock.advance(by: 1)
+        XCTAssertEqual(typed(rig), [])
+        XCTAssertFalse(rig.pane.stream.isCurrent)
+        await rig.stop()
+    }
+
+    /// The sink has more than it can hold as the pane comes back: its socket is asked once reading goes on.
+    func testAWarmPaneThatIsNotReadIsAskedOnceItIs() async {
+        let rig = await dead()
+        rig.pane.stream.pauseReading()
+        await rig.clock.advance(by: 20)
+        let pings = rig.sockets(of: rig.pane)[0].pings.count
+        comeBack(rig)
+        await rig.clock.advance(by: 1)
+        XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings, "no pong could come")
+        rig.pane.stream.resumeReading()
+        rig.pane.stream.send(text: "a")
+        await rig.clock.advance(by: 1)
+        XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings + 1)
+        XCTAssertEqual(typed(rig), [])
+        await rig.stop()
+    }
+
     /// The pong of one return says that the socket lives: the next one, a second later, asks nothing.
     func testAPongIsASignOfLifeForTheNextReturn() async {
         let rig = WeakRig(.sockets, .threeG)

@@ -10,6 +10,9 @@ final class SocketWatchOverlapTests: XCTestCase {
     /// As many bytes a second as a phone's plan has left once its data is used up, over a short way.
     private static let thin = LinkShape(oneWay: 0.02, rate: 8192)
 
+    /// A test's own clock, in seconds.
+    private var time = 0.0
+
     private func typed(_ rig: WeakRig) -> [String] { rig.server.typed.map(\.text) }
     private func socket(_ rig: WeakRig) -> WeakSocket { rig.sockets(of: rig.pane).last! }
 
@@ -99,6 +102,85 @@ final class SocketWatchOverlapTests: XCTestCase {
         await rig.stop()
     }
 
+    // MARK: A socket that was given up
+
+    /// Its pong was on its way as a new client's welcome ended it, and nobody reads its failure yet: what is typed
+    /// goes to the new client's screen, which nobody has seen.
+    func testThePongOfASocketThatWasGivenUpLowersNothing() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        sink.screenItHeld = true
+        s.wake()
+        await settle()
+        s.pauseReading()
+        link.sockets[0].push([0x61])
+        await settle()
+        link.sockets[0].pong()
+        link.disconnect()
+        link.clientGeneration += 1
+        link.connect()
+        XCTAssertTrue(link.sockets[0].aborted)
+        await settle()
+        s.send(text: "\r")
+        await settle()
+        XCTAssertFalse(s.isCurrent)
+        XCTAssertEqual(link.written, [])
+        end(s, log)
+    }
+
+    // MARK: Writes one behind the other
+
+    /// Three keys without a pause: the first one's pong comes after the second one's answer, and the third is refused.
+    func testAnOlderPongDoesNotEndTheWatchOfAKeyWithAnotherBehindIt() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        let start = s.now()
+        s.now = { start + .seconds(self.time) }
+        log.held.insert(.seconds(3))
+        let pings = link.sockets[0].pings
+        s.send(text: "a")
+        await settle()
+        time = 3
+        log.release(.seconds(3))
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings + 1)
+        link.held = [Self.write]
+        s.send(text: "b")
+        s.send(text: "c")
+        await settle()
+        link.release()
+        await settle()
+        XCTAssertEqual(link.written, ["a", "b", "c"])
+        link.sockets[0].pong()
+        await settle()
+        link.fail(RexError(code: "forbidden", message: "", status: 403))
+        await settle()
+        time = 6
+        log.release(.seconds(3))
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings + 2, "nothing came after the second key's answer")
+        log.held.remove(.seconds(3))
+        end(s, log)
+    }
+
+    /// The echo of each key is there before its answer, and the next key waits behind it: nothing is watched.
+    func testAKeyWhoseEchoCameIsNotWatchedForTheOneBehindIt() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        log.held.insert(.seconds(3))
+        link.held = [Self.write]
+        s.send(text: "a")
+        for key in ["b", "c", "d"] {
+            s.send(text: key)
+            link.sockets[0].push([0x61])
+            await settle()
+            link.release()
+            await settle()
+        }
+        XCTAssertFalse(log.asked.contains(.seconds(3)), "\(log.asked)")
+        end(s, log)
+    }
+
     // MARK: What the watch is wanted for
 
     /// The first key's pong says nothing of what came after the second key's answer.
@@ -168,6 +250,33 @@ final class SocketWatchOverlapTests: XCTestCase {
         await rig.stop()
     }
 
+    /// A socket nobody typed at has the time it always had, however many panes there are.
+    func testOtherPanesGiveNoTimeToASocketNobodyTypedAt() async {
+        let link = FakeLink(), sinks = (1...4).map { _ in Sink() }
+        let (first, log) = makeStream(link: link, sink: sinks[0])
+        var streams = [first]
+        for i in 2...4 { streams.append(TerminalStream(control: first.control, link: link, sessionID: "session:test", blockID: "block:\(i)")) }
+        for (i, s) in streams.enumerated() {
+            s.sink = sinks[i]
+            s.now = first.now
+            log.attach(to: s)
+            s.start()
+            let opened = await eventually { link.sockets.count == i + 1 }
+            XCTAssertTrue(opened)
+            await catchUp(s, link)
+        }
+        XCTAssertEqual(first.control.streamsLive, 4)
+        for socket in link.sockets { socket.pingPlan = .held }
+        log.held = [longSilence, longSilence * 2]
+        let before = log.asked.count
+        link.connect()
+        await settle()
+        XCTAssertEqual(log.asked[before...].filter { $0 > typedLife }.count, 4)
+        XCTAssertFalse(log.asked[before...].contains(longSilence * 2), "\(log.asked[before...])")
+        for s in streams { s.stop() }
+        for d in log.held { log.release(d) }
+    }
+
     /// The control connection's pong is late behind a large answer, while the panes' messages take 24 s each.
     func testALateControlPongDoesNotShortenATypedPanesTime() async {
         let rig = WeakRig(.sockets, .weak)
@@ -213,10 +322,31 @@ final class SocketWatchOverlapTests: XCTestCase {
         await rig.until(20) { !rig.pane.stream.isCurrent }
         s.flow.down.isStuck = false
         for i in 0..<60 { rig.clock.after(Double(i) * 5) { rig.server.write(10, in: "block:1") } }
-        await rig.clock.advance(by: 70)
+        // One more in that time.
+        await rig.clock.advance(by: 15)
         XCTAssertFalse(s.isOver, "its bytes come")
         s.ignoresPings = false
         await rig.until(12) { rig.pane.stream.isCurrent }
+        XCTAssertTrue(rig.pane.stream.isCurrent)
+        XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
+        await rig.stop()
+    }
+
+    /// Its bytes come and no pong does, for as long as it likes: four questions wait for theirs, and the next one
+    /// leaves when one of them is back.
+    func testNoMoreThanFourPingsAreOut() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.measured()
+        let s = socket(rig)
+        s.flow.up.isStuck = true
+        rig.pane.stream.send(text: "a")
+        await rig.until(20) { !rig.pane.stream.isCurrent }
+        for i in 0..<60 { rig.clock.after(Double(i) * 5) { rig.server.write(10, in: "block:1") } }
+        await rig.clock.advance(by: 250)
+        XCTAssertFalse(s.isOver, "its bytes come")
+        XCTAssertEqual(s.pings.filter { $0.pong == nil }.count, 4)
+        s.flow.up.isStuck = false
+        await rig.until(5) { rig.pane.stream.isCurrent }
         XCTAssertTrue(rig.pane.stream.isCurrent)
         XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
         await rig.stop()
@@ -280,6 +410,55 @@ final class SocketWatchOverlapTests: XCTestCase {
             XCTAssertGreaterThan(link.sockets[0].pings, pings, "\(name): asked once it may be")
             end(s, log)
         }
+    }
+
+    /// It never left, so it is no question: once somebody reads again, one does.
+    func testAPingThatNeverLeftIsAskedAgain() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        link.held = [Self.write]
+        s.send(text: "x")
+        await settle()
+        let pings = link.sockets[0].pings
+        s.controlLate()
+        s.pauseReading()
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings)
+        s.resumeReading()
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings + 1)
+        link.release()
+        end(s, log)
+    }
+
+    /// The whole life of a question passes while nobody reads.
+    func testAPauseIsNoPartOfAQuestionsTime() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.measured()
+        rig.pane.stream.controlLate()
+        rig.pane.stream.pauseReading()
+        rig.server.write(10, in: "block:1")
+        rig.server.write(10, in: "block:1")
+        await rig.clock.advance(by: 70)
+        rig.pane.stream.resumeReading()
+        await rig.clock.advance(by: 2)
+        XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
+        XCTAssertFalse(socket(rig).isOver)
+        XCTAssertTrue(rig.pane.stream.isCurrent)
+        await rig.stop()
+    }
+
+    /// The host says "go on" after every piece it drew, whether reading was paused or not.
+    func testGoingOnWithoutAPausePutsNothingOff() async {
+        let rig = await dead()
+        let t0 = rig.time
+        rig.pane.stream.send(text: "a")
+        while !socket(rig).isOver, rig.time - t0 < 60 {
+            rig.pane.stream.resumeReading()
+            await rig.clock.advance(by: 0.5)
+        }
+        XCTAssertEqual(rig.time - t0, 23.5, accuracy: 1)
+        await rig.stop()
     }
 
     // MARK: What a stop throws away

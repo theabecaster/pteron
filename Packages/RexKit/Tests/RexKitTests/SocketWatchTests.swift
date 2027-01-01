@@ -14,7 +14,7 @@ final class SocketWatchTests: XCTestCase {
     private struct Bench {
         var watch = SocketWatch()
         var now = ContinuousClock.now
-        var limits = Limits(patience: .seconds(20), wake: .milliseconds(2500), grace: .milliseconds(500), history: nil)
+        var limits = Limits(patience: .seconds(20), typed: .seconds(20), wake: .milliseconds(2500), grace: .milliseconds(500), history: nil)
         var beside: UInt64 = 0
         private(set) var isFenced = false
         private(set) var isDropped = false
@@ -38,7 +38,7 @@ final class SocketWatchTests: XCTestCase {
         /// Does what the watch says now. Returns the time at which it wants to be asked again.
         @discardableResult
         mutating func look() -> ContinuousClock.Instant? {
-            for _ in 0..<10 {
+            for _ in 0..<10 where !isDropped {
                 switch watch.next(now, limits, beside: beside) {
                 case .nothing: return nil
                 case .wait(let until):
@@ -60,7 +60,7 @@ final class SocketWatchTests: XCTestCase {
                     steps.append("drop \(Int(time.rounded()))")
                 }
             }
-            wrong.append("never done")
+            if !isDropped { wrong.append("never done") }
             return nil
         }
 
@@ -110,12 +110,11 @@ final class SocketWatchTests: XCTestCase {
             case .route: watch.routeChanged()
             case .pause:
                 paused = true
-                watch.isPaused = true
+                watch.pause(now)
             case .read:
+                if paused { typedSince = typedSince.map { _ in now } }
                 paused = false
-                typedSince = typedSince.map { _ in now }
-                watch.isPaused = false
-                if !watch.isAway { watch.beginAnew(now) }
+                watch.goOn(now)
             case .away:
                 away = true
                 pings = []
@@ -153,7 +152,7 @@ final class SocketWatchTests: XCTestCase {
             (.beside, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.route, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.pause, []),
-            (.read, ["ping 4", "fence 7", "ping 7", "drop 24"]),
+            (.read, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.away, []),
             (.back, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.wake, ["ping 1", "drop 21"]),
@@ -178,7 +177,7 @@ final class SocketWatchTests: XCTestCase {
             (.bytes, ["ping 3"]),
             (.pong, ["ping 3"]),
             (.pause, ["ping 3"]),
-            (.read, ["ping 3", "ping 7", "fence 10", "ping 10", "drop 27"]),
+            (.read, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.away, ["ping 3"]),
             (.wake, ["ping 3", "ping 4", "drop 23"]),
             (.late, ["ping 3", "ping 4", "drop 23"]),
@@ -285,7 +284,7 @@ final class SocketWatchTests: XCTestCase {
             b.happens(.bytes)
         }
         XCTAssertFalse(b.isDropped)
-        XCTAssertEqual(b.pingsSent, 2 + 12)
+        XCTAssertEqual(b.pingsSent, SocketWatch.mostOut)
         b.happens(.pong)
         if b.isFenced { b.happens(.pong) }
         XCTAssertFalse(b.isFenced)
@@ -331,7 +330,7 @@ final class SocketWatchTests: XCTestCase {
 
     func testAHistoryIsDroppedForItsOwnSilenceOnly() {
         var b = Bench()
-        b.limits = Limits(patience: .seconds(20), wake: .seconds(10), grace: .seconds(10), history: .seconds(30))
+        b.limits = Limits(patience: .seconds(20), typed: .seconds(20), wake: .seconds(10), grace: .seconds(10), history: .seconds(30))
         b.happens(.bytes)
         for event in [Event.bytes, .beside] {
             b.pass(29)
@@ -358,6 +357,26 @@ final class SocketWatchTests: XCTestCase {
         }
     }
 
+    /// Whether or not its ping had left, and with or without a word of the control connection to wait for: a dead
+    /// socket goes as soon as one that nobody typed at.
+    func testAReturnAfterAWhileDropsATypedSocketAsSoonAsAnyOther() {
+        for typed in [0.0, 1, 4, 7] {
+            for (due, drops) in [(true, 0.5), (false, 2.5)] {
+                var b = Bench()
+                if typed > 0 { for e in [Event.leaves, .answered] { b.happens(e) } }
+                b.pass(typed)
+                b.happens(.away)
+                b.pass(60)
+                b.happens(.wake, wordIsDue: due)
+                if due { b.happens(.verdict) }
+                let back = b.time
+                while !b.isDropped, b.time < 200 { b.pass(0.1) }
+                XCTAssertEqual(b.time - back, drops, accuracy: 0.15, "typed \(typed) s before, due: \(due)")
+                XCTAssertEqual(b.wrong, [])
+            }
+        }
+    }
+
     func testAFailedPingEndsTheSocketWhateverComes() {
         for event in [Event.bytes, .pause, .reconnected, .wake] {
             var b = bench(.wake)
@@ -365,6 +384,8 @@ final class SocketWatchTests: XCTestCase {
             b.happens(event)
             b.pass(0.4)
             XCTAssertFalse(b.isDropped, event.rawValue)
+            b.pass(0.2)
+            XCTAssertTrue(b.isDropped, event.rawValue)
         }
     }
 }
