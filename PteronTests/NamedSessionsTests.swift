@@ -134,6 +134,34 @@ final class NamedSessionsTests: XCTestCase {
         XCTAssertTrue(rig.server.synced)
     }
 
+    /// A client that was gone on with is still attached: a call that needs that leaves while the sync attaches, and a
+    /// new client's waits for the attach. Both syncs end whole, each session attached once.
+    func testACallOfAContinuedClientWaitsForNoAttach() async throws {
+        for resumes in [true, false] {
+            let rig = try await Rig(revision: 18)
+            defer { rig.stop() }
+            rig.fake.resumesClients = resumes
+            await rig.connect()
+            rig.fake.forget()
+            rig.fake.delay("session.attach", seconds: 1)
+            rig.fake.dropAll()
+            let attaching = await eventually { rig.fake.count("session.attach") == 2 }
+            XCTAssertTrue(attaching)
+            XCTAssertEqual(rig.server.control.continuesClient, resumes)
+            var waited = false
+            let may = await rig.server.control.mayCall(attachedTo: "session:1", sleep: {
+                waited = true
+                try? await Task.sleep(for: $0)
+            })
+            XCTAssertTrue(may)
+            XCTAssertEqual(waited, !resumes, "for the attach's answer")
+            await rig.settle()
+            XCTAssertEqual(rig.fake.count("session.attach"), 2)
+            XCTAssertEqual(rig.server.views.count, 2)
+            XCTAssertEqual(rig.server.phase, .online)
+        }
+    }
+
     func testAConnectionThatIsRefusedEverySyncStopsUntilTryAgain() async throws {
         let rig = try await Rig(revision: 18)
         defer { rig.stop() }
