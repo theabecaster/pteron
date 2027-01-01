@@ -260,7 +260,8 @@ final class WeakFenceTests: XCTestCase {
             let rig = WeakRig(.sockets, shape)
             await rig.start(history: 1000)
             _ = await comeBack(rig, missed: 0)
-            await rig.clock.advance(by: 5)
+            // Before the program's silence to that Return is asked about.
+            await rig.clock.advance(by: 2.5)
             let down = try XCTUnwrap(rig.pane.fence.last), asked = try XCTUnwrap(rig.sockets(of: rig.pane).last?.pings.first?.sent)
             XCTAssertFalse(down.up)
             // The ping leaves as the WELCOME comes.
