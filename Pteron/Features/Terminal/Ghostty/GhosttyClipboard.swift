@@ -13,7 +13,8 @@ import UIKit
 /// - Only the pane the user is working in may write: the active pane, on screen, with the app in
 ///   the foreground (`setGate`; the host says which pane that is). A write from any other pane
 ///   is dropped, not kept for later: a program in a pane nobody is looking at, or in an app
-///   that was put away, must not replace or empty what the user copied.
+///   that was put away, must not replace or empty what the user copied. A pane that is loaded
+///   before it was ever on screen has no writes at all, so none can wait for that moment (`setDeaf`).
 /// - A read query (`OSC 52 ; c ; ?`) is never answered. No clipboard-read callback is installed,
 ///   and no write-pty callback either, so the terminal has no way to send a reply. The Rex
 ///   server's own terminal answers queries.
@@ -33,6 +34,7 @@ final class GhosttyClipboard: @unchecked Sendable {
     private var scheduled = false
     private var sink: Sink = { UIPasteboard.general.string = $0 }
     private var gate: Gate = { GhosttyClipboard.appIsActive }
+    private var deaf = false
     private var delivered = 0
     private var droppedWrites = 0
 
@@ -47,6 +49,15 @@ final class GhosttyClipboard: @unchecked Sendable {
     func setGate(_ gate: @escaping Gate) {
         lock.lock()
         self.gate = gate
+        lock.unlock()
+    }
+
+    /// The terminal of a pane nobody has looked at yet hears of no write at all. One that waits for the main actor is
+    /// dropped as well.
+    func setDeaf(_ on: Bool) {
+        lock.lock()
+        deaf = on
+        if on { pending = nil }
         lock.unlock()
     }
 
@@ -74,6 +85,7 @@ final class GhosttyClipboard: @unchecked Sendable {
     /// Takes the newest text. Any thread; never blocks on the main thread.
     func offer(_ text: String) {
         lock.lock()
+        guard !deaf else { return lock.unlock() }
         pending = text
         let start = !scheduled
         scheduled = true

@@ -326,8 +326,8 @@ final class GhosttyTerminalView: UIView {
         t.withUTF8 { core.feed(UnsafeRawBufferPointer($0)) }
     }
 
-    /// The pane this is the terminal of, for the slow link benchmark's marks.
-    var markedPane = ""
+    /// The pane on screen this is the terminal of, for the slow link benchmark's marks.
+    var markedPane: String?
 
     /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; else `done` runs once on the
     /// main thread: true when the restored terminal is in place, false when decoding failed.
@@ -347,7 +347,7 @@ final class GhosttyTerminalView: UIView {
         core.restore(snapshot: bytes, trailing: trailing) { [weak self, core] used in
             if used != nil {
                 PerfProbe.active?.ghosttyRestored(core)  // PERF: the restored terminal is in place
-                LinkMarks.mark("restored", pane)  // PERF
+                if let pane { LinkMarks.mark("restored", pane) }  // PERF
                 DispatchQueue.main.async { [weak self] in
                     self?.terminalRestored()
                     done(true)

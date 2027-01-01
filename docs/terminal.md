@@ -639,6 +639,21 @@ is not a cold start.
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
+- **Panes ahead** (`TerminalHost.isAhead`): a pane can be loaded before anybody has looked at it
+  (`TerminalHostPool.openAhead`). It is warm or parked, and nothing but its stream runs until it is on screen for the
+  first time (`cameBackOnScreen`).
+  - Nothing changes on the computer: no claim, no size, no focus report. Its stream sends nothing
+    (`TerminalStream.wasShown`).
+  - Nobody takes it for an open pane. `TerminalHostPool.host(for:)` and `RexControl.stream(block:)` don't give it out,
+    so the palette, Compose, notification and watch answers, ports and seen marks act as if it had no terminal here.
+    Only the view that is about to show it finds it (`hostToShow`).
+  - What its program copies is dropped where it is parsed (`GhosttyClipboard.setDeaf`), until the pane is current for the
+    first time. A copy made before that never reaches the pasteboard later.
+  - Its stream repairs nothing by itself. A lost socket, a refused RESUME, a snapshot that can't be restored, a lost
+    connection or a move ends it, and `TerminalStream.onUnseenEnded` says so. The pane then parks if it has a screen and
+    the server can go on with the stream, and else it is let go. It never falls back to reading the screen.
+  - An answer from the watch goes past the stream while there is none to use. If the pane is shown before that write is
+    answered, what is typed waits for it (`InputActivity.writePast`).
 - **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
   doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
   show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same

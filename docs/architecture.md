@@ -107,6 +107,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
 - What lies over the window's panes is `WindowPanes`, the root's own: `WindowModel.panes` is nil
   while there is no root. The keyboard the palette owes one is the window's (`OwedKeyboard`): a new
   root's pane takes it in time, else it runs out and the palette's hold ends.
+- `HostFactory` makes a pane's terminal with what it needs of the app, for a view or before there is one. Its closures
+  look up the window that shows the pane when they run.
 - The pool outlives every root, so a terminal kept off screen holds no view: it gives up the view's
   callbacks when it has settled, and the container that shows it next gives its own
   (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's

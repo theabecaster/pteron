@@ -171,7 +171,7 @@ extension TerminalHost {
         guard !early.readyCame else { return }
         early.readyCame = true
         early.ready = (snapshot.count, stream.snapshotSerial)
-        LinkMarks.mark("ready", stream.blockID)  // PERF
+        if !isAhead { LinkMarks.mark("ready", stream.blockID) }  // PERF
         early.pace = HistoryPace(at: early.now(), count: snapshot.count)
         lookForPicture(slow: false)
     }

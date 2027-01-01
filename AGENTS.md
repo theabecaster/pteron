@@ -103,7 +103,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `TabStrip`, its layout `StripLayout`, the chips, the session popover, `StripRoutes` and
   `DismissalWait`; docs/tab-mode.md),
   Terminal (`PaneView` → UIKit `TerminalHost` → `GhosttyTerminalView`; `PaneBlockActions` lists what a pane
-  that isn't a shell can do; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking) and `WindowPanes` what a window has over them; `Ghostty/` is the engine,
+  that isn't a shell can do; `HostFactory` makes a pane's terminal, `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking) and `WindowPanes` what a window has over them; `Ghostty/` is the engine,
   `Selection/` the touch selection UI, `Predict/` predicted echo on a slow link (docs/terminal.md, Predicted echo), `Find/` find in history (docs/terminal.md, Find), `Perf/` the benchmark's replay and probe), KeyBar (the key bar's three capsules, the setup Settings arranges and Compose; docs/terminal.md, Input and Compose), Keyboard
   (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline (the offline screen, and a tab's saved text, `SavedTabView`; docs/architecture.md, Last tab), Lock (the cover of Require
   Face ID), Onboarding (the
