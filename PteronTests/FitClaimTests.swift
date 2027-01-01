@@ -44,7 +44,7 @@ final class FakeFitTransport: FitClaimTransport {
 
     func own() async -> FitClaimAnswer { await call("own", "own") }
     func resize(cols: Int, rows: Int) async -> FitClaimAnswer { await call("resize", "resize \(cols)x\(rows)") }
-    func disown() async -> FitClaimAnswer { await call("disown", "disown") }
+    func disown() async { await call("disown", "disown") }
     func whenConnected(_ body: @escaping @MainActor () -> Void) { connectWaiters.append(body) }
 
     /// The control connection is back.
@@ -180,51 +180,22 @@ final class FitClaimTests: XCTestCase {
         XCTAssertEqual(claimed, ["60x30"])
     }
 
-    /// The same client may come back and have its panes back.
-    func testAReleaseTheConnectionLostIsSentWhenItIsBack() async {
+    /// Whatever the call of the one before is answered.
+    func testTheNextClaimOfAPaneGoesOnAlsoWhenTheReleaseBeforeItFailed() async {
+        transport.held = ["disown"]
         transport.answers = ["disown": [.offline]]
-        let claim = makeClaim()
-        var released = 0, idle = 0
-        claim.onReleased = { released += 1 }
-        claim.request(cols: 80, rows: 24)
+        let old = makeClaim(), next = makeClaim()
+        old.request(cols: 80, rows: 24)
         await settleMainActor()
-        claim.release()
-        claim.whenIdle { idle += 1 }
+        old.release()
+        next.follows(old)
+        next.request(cols: 60, rows: 30)
         await settleMainActor()
         XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown"])
-        XCTAssertEqual(idle, 1, "nothing holds the app awake for a connection that is gone")
-        XCTAssertTrue(claim.holdsPane)
-        XCTAssertEqual(released, 0)
-        transport.connect()
+        transport.finish("disown")
         await settleMainActor()
-        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown", "disown"])
-        XCTAssertFalse(claim.holdsPane)
-        XCTAssertEqual(released, 1)
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown", "own", "resize 60x30"])
         XCTAssertFalse(transport.waitsForConnection)
-    }
-
-    func testAReleaseTheConnectionLostIsNotSentOnceTheSamePaneIsWantedAgain() async {
-        for sameClaim in [true, false] {
-            let transport = FakeFitTransport()
-            transport.answers = ["disown": [.offline], "own": [.done, .offline]]
-            let old = FitClaim(transport: transport, settle: {}, notYetPause: {})
-            old.request(cols: 80, rows: 24)
-            await settleMainActor()
-            old.release()
-            await settleMainActor()
-            let next = sameClaim ? old : FitClaim(transport: transport, settle: {}, notYetPause: {})
-            if !sameClaim { next.follows(old) }
-            next.request(cols: 60, rows: 30)
-            await settleMainActor()
-            transport.connect()
-            await settleMainActor()
-            if transport.waitsForConnection { transport.connect() }
-            await settleMainActor()
-            XCTAssertEqual(transport.calls.filter { $0 == "disown" }.count, 1, "same claim: \(sameClaim)")
-            XCTAssertEqual(transport.calls.suffix(2), ["own", "resize 60x30"], "same claim: \(sameClaim)")
-            XCTAssertTrue(next.holdsPane)
-            if !sameClaim { XCTAssertFalse(old.holdsPane) }
-        }
     }
 
     func testAClaimLetGoWhileItWaitsToAskAgainIsFreedAndSendsNothing() async {

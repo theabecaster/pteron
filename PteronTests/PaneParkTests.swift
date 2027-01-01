@@ -1014,6 +1014,33 @@ final class PaneParkTests: XCTestCase {
     // MARK: A pane that is opened again while its old claim is out
 
     func testAPaneOpenedAgainTakesItOnceTheOldHostGaveItBack() {
+    /// A host in between that is gone before its first call, or while it waits for the first one's release.
+    func testTheThirdHostOfAPaneWaitsForTheReleaseOfTheFirst() {
+        for waits in [false, true] {
+            let pool = warmPool(), transport = FakeFitTransport()
+            let first = claimedHost(pool, transport)
+            transport.held = ["disown"]
+            first.removeFromSuperview()
+            first.evict()
+            XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
+            let second = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+            show(second)
+            if waits { pause(0.1) }
+            second.removeFromSuperview()
+            second.evict()
+            pause(0.05)
+            let third = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+            show(third)
+            pause(0.1)
+            XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "second waits: \(waits)")
+            transport.finish("disown")
+            XCTAssertTrue(eventuallyOnRunLoop { !third.stream.isClaimPending })
+            XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"], "second waits: \(waits)")
+            transport.held = []
+            third.evict()
+        }
+    }
+
         let pool = warmPool(), transport = FakeFitTransport()
         let old = claimedHost(pool, transport)
         transport.held = ["disown"]

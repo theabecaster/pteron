@@ -352,7 +352,7 @@ final class TerminalHostPool {
     }
 
     @ObservationIgnored private var hosts: [Key: TerminalHost] = [:]
-    /// The claims of panes that were let go and have yet to give the pane back, by pane in whichever session.
+    /// The claims of panes that were let go with a call still out, by pane in whichever session.
     @ObservationIgnored private var releasing: [Key: FitClaim] = [:]
     /// Each pane's compose, open or not, and its draft, whether or not the pane has a host
     /// (`ComposeIntake`'s).
@@ -546,7 +546,6 @@ final class TerminalHostPool {
     /// gone, and of a session that closed are let go (`ParkPolicy.isStale`).
     func keep(selected: Set<UUID>, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
         known = (servers, sessions)
-        releasing = releasing.filter { servers.contains($0.key.server) }
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
         }
@@ -646,9 +645,9 @@ final class TerminalHostPool {
             guard let self, let host, self.hosts[key] === host else { return }
             self.hosts[key] = nil
             self.hostsChanged &+= 1
-            if host.claim.holdsPane {
+            if host.claim.working {
                 self.releasing[pane] = host.claim
-                host.claim.onReleased = { [weak self, weak claim = host.claim] in
+                host.claim.whenIdle { [weak self, weak claim = host.claim] in
                     if let self, self.releasing[pane] === claim { self.releasing[pane] = nil }
                 }
             }

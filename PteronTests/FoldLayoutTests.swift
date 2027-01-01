@@ -32,7 +32,7 @@ final class FoldLayoutTests: XCTestCase {
             resizes.append((cols, rows))
             return .done
         }
-        func disown() async -> FitClaimAnswer { .done }
+        func disown() async {}
         func whenConnected(_ body: @escaping @MainActor () -> Void) {}
     }
 

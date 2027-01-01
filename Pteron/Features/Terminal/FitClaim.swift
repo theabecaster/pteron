@@ -26,8 +26,8 @@ protocol FitClaimTransport: AnyObject {
     func own() async -> FitClaimAnswer
     /// `terminal.resize`: the pane on the Mac changes size.
     func resize(cols: Int, rows: Int) async -> FitClaimAnswer
-    /// `session.disown_block`: the Mac gets its size back. `offline`: it may still be this client's.
-    func disown() async -> FitClaimAnswer
+    /// `session.disown_block`: the Mac gets its size back.
+    func disown() async
     /// Calls `body` once, the next time the control connection is connected.
     func whenConnected(_ body: @escaping @MainActor () -> Void)
 }
@@ -89,12 +89,11 @@ enum FitResize {
 ///
 /// Nothing is answered with `onClaimed` that the server didn't answer: a call the connection
 /// lost is asked again, `own` first, once it is back, and one the server refused ends the
-/// claim (`onRefused`). A `disown` it lost goes out once it is back too, if nothing is wanted
-/// then: the server gives a client that returns its panes back.
+/// claim (`onRefused`).
 ///
 /// The server tells the clients apart, not the claims of one client. So the claim of a pane
-/// that is opened again takes its first step only once the one before has given the pane back
-/// (`follows`).
+/// that is opened again takes its first step only once the last call of the one before has
+/// ended (`follows`).
 @MainActor
 final class FitClaim {
     /// Layout settles (fold, rotation, keyboard animation) before a size is claimed.
@@ -122,7 +121,8 @@ final class FitClaim {
     private var applied: (Int, Int)? { didSet { if applied == nil { leftOut = false } } }
     /// `applied` is the server's word, not a resize of ours.
     private var leftOut = false
-    private var working = false
+    /// A call is out, or the worker is about to look what to send.
+    private(set) var working = false
     /// Counts requests and releases: a request that settled after a later one, or after a
     /// release, does nothing.
     private var generation = 0
@@ -139,10 +139,8 @@ final class FitClaim {
     private var ownMissing = false
     /// A call is to be asked again later (the connection is back, or after `notYetPause`).
     private var waiting = false
-    /// It waits for the connection.
-    private var isOffline = false
-    /// The claim the pane's host before this one had, until it can't get in the way any more.
-    private var before: FitClaim?
+    /// The claim of the host the pane had before this one. Its worker keeps it until its last call has ended.
+    private weak var before: FitClaim?
     /// Run once no call is out (`whenIdle`).
     private var idleWaiters: [@MainActor () -> Void] = []
     /// `notYet` answers in a row.
@@ -152,8 +150,6 @@ final class FitClaim {
     var onClaimed: ((_ cols: Int, _ rows: Int) -> Void)?
     /// The server refused the claim: the pane isn't this client's to size.
     var onRefused: (() -> Void)?
-    /// The pane was given back, and no call is out.
-    var onReleased: (() -> Void)?
     /// The size the server last reported for the pane on a stream that is live, nil when none
     /// is known (`FitResize.sends`). Without it every resize is sent.
     var reported: (() -> (cols: Int, rows: Int)?)?
@@ -169,10 +165,7 @@ final class FitClaim {
     /// True between the first call for a size and the release.
     var isClaiming: Bool { goal != .nothing }
 
-    /// Whether the pane may still have to be given back.
-    var holdsPane: Bool { owned || working }
-
-    /// The pane had another host before this one, whose claim still has to give it back.
+    /// The pane had another host, whose claim still has a call out.
     func follows(_ claim: FitClaim) {
         before = claim
         guard owned else { return }
@@ -252,17 +245,16 @@ final class FitClaim {
         work()
     }
 
-    /// Runs `body` once no call is out and none waits to be asked again, but for a release that
-    /// waits for the connection: now if the worker is idle. The app in the background holds a
-    /// task of the system's until a release has left (`BackgroundGrace`).
+    /// Runs `body` once no call is out and none waits to be asked again: now if the worker is
+    /// idle. The app in the background holds a task of the system's until a release has left
+    /// (`BackgroundGrace`).
     func whenIdle(_ body: @escaping @MainActor () -> Void) {
+        guard working || waiting else { return body() }
         idleWaiters.append(body)
-        becameIdle()
     }
 
     private func becameIdle() {
-        guard !working, !waiting || isOffline && goal == .nothing else { return }
-        if !owned { onReleased?() }
+        guard !working, !waiting, !idleWaiters.isEmpty else { return }
         let waiters = idleWaiters
         idleWaiters = []
         for body in waiters { body() }
@@ -297,6 +289,7 @@ final class FitClaim {
 
     private func work() {
         guard !working, !waiting else { return }
+        guard owned || goal != .nothing else { return becameIdle() }
         working = true
         // Strong from here until the worker is done: a pane that goes away still disowns,
         // whether a call was in flight or the worker had not begun. The pane is freed as soon
@@ -313,12 +306,11 @@ final class FitClaim {
             switch goal {
             case .size(let cols, let rows):
                 if !owned || needsOwn {
-                    if let before, before.working || before.waiting, !before.yields() {
+                    if let before, before.working {
                         waiting = true
                         before.whenIdle { [weak self] in self?.resume() }
                         return
                     }
-                    before = nil
                     // Owned from here on, whatever the answer: a request the connection lost may
                     // still have made this client the owner, and then a release gives it back.
                     owned = true
@@ -356,9 +348,7 @@ final class FitClaim {
                 guard owned else { return }
                 owned = false
                 applied = nil
-                guard await transport.disown() == .offline else { continue }
-                (owned, needsOwn) = (true, true)
-                guard goal != .nothing else { return waitForConnection() }
+                await transport.disown()
             }
         }
     }
@@ -380,7 +370,8 @@ final class FitClaim {
             needsOwn = true
             applied = nil
             guard goal != .nothing else { return true }
-            waitForConnection()
+            waiting = true
+            transport.whenConnected { [weak self] in self?.resume() }
             return false
         case .notYet:
             notYetCount += 1
@@ -399,23 +390,9 @@ final class FitClaim {
         }
     }
 
-    private func waitForConnection() {
-        (waiting, isOffline) = (true, true)
-        transport.whenConnected { [weak self] in self?.resume() }
-    }
-
     private func resume() {
-        (waiting, isOffline) = (false, false)
+        waiting = false
         work()
-    }
-
-    /// A newer claim of this client wants the pane. What this one still owes the server without a connection is
-    /// that one's now: sent later, it would take the pane from it. Returns whether nothing of this one is out.
-    private func yields() -> Bool {
-        guard !working, isOffline, goal == .nothing else { return false }
-        owned = false
-        becameIdle()
-        return true
     }
 
     /// The pane isn't this client's to size: the claim ends, and the worker gives back what it
@@ -466,8 +443,8 @@ enum FitCheck: Equatable {
 ///
 /// A wait that ends without the attach (the connection dropped, the app went to the
 /// background, or the cap passed) answers `notYet`: the claim asks again after its pause and
-/// gives up at its limit, as for a `conflict`. A disown waits for the next connection then
-/// (`offline`).
+/// gives up at its limit, as for a `conflict`. A disown that can't leave is not sent: the
+/// server has nothing of this client's to give back until it takes the pane again.
 @MainActor
 final class AttachGatedFitTransport: FitClaimTransport {
     private let inner: any FitClaimTransport
@@ -497,9 +474,9 @@ final class AttachGatedFitTransport: FitClaimTransport {
         return await inner.resize(cols: cols, rows: rows)
     }
 
-    func disown() async -> FitClaimAnswer {
-        guard await mayCall() else { return .offline }
-        return await inner.disown()
+    func disown() async {
+        guard await mayCall() else { return }
+        await inner.disown()
     }
 
     func whenConnected(_ body: @escaping @MainActor () -> Void) { inner.whenConnected(body) }
@@ -535,12 +512,7 @@ final class StreamFitTransport: FitClaimTransport {
         }
     }
 
-    func disown() async -> FitClaimAnswer {
-        await Self.answer {
-            try await self.stream.control.call("session.disown_block",
-                                               ["session_id": self.stream.sessionID, "block_ids": [self.stream.blockID]])
-        }
-    }
+    func disown() async { await stream.release() }
 
     func whenConnected(_ body: @escaping @MainActor () -> Void) {
         stream.control.observeConnected { body(); return false }

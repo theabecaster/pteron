@@ -212,7 +212,7 @@ final class AttachGatedFitTests: XCTestCase {
         XCTAssertNil(gone)
 
         // The wait ends without the attach (the connection dropped, or the cap): nothing is
-        // sent, and the claim goes, if the pool doesn't keep it for its release.
+        // sent, then or later, and the claim goes.
         let other = FakeFitTransport()
         let closed = FakeAttachGate(attached: true)
         var second: FitClaim? = FitClaim(transport: AttachGatedFitTransport(other) { await closed.mayCall() }, settle: {}, notYetPause: {})
@@ -233,7 +233,7 @@ final class AttachGatedFitTests: XCTestCase {
         XCTAssertEqual(other.calls, ["own", "resize 80x24"], "no disown, no take and no resize afterwards")
     }
 
-    func testADisownWaitsForTheAttachAndForTheNextConnectionWhenTheWaitEndsWithoutIt() async {
+    func testADisownWaitsForTheAttachAndIsNotSentWhenTheWaitEndsWithoutIt() async {
         let gate = FakeAttachGate(attached: true)
         let claim = makeClaim(gate)
         claim.request(cols: 80, rows: 24)
@@ -247,7 +247,7 @@ final class AttachGatedFitTests: XCTestCase {
         await settleMainActor()
         XCTAssertEqual(inner.calls, ["own", "resize 80x24", "disown"])
 
-        // The wait ends without the attach: nothing is sent on this connection.
+        // The wait ends without the attach: nothing is sent, and nothing is asked again.
         let other = FakeFitTransport()
         let closed = FakeAttachGate(attached: true)
         let second = FitClaim(transport: AttachGatedFitTransport(other) { await closed.mayCall() }, settle: {}, notYetPause: {})
@@ -259,9 +259,23 @@ final class AttachGatedFitTests: XCTestCase {
         closed.cancel()
         await settleMainActor()
         XCTAssertEqual(other.calls, ["own", "resize 80x24"], "no disown for a client the server has not attached")
-        closed.attach()
-        other.connect()
+    }
+
+    /// The session is attached only after the wait's cap, on the same connection. The person is back at the pane.
+    func testAPaneWhoseReleaseMissedTheAttachIsClaimedAgainOnTheSameConnection() async {
+        let gate = FakeAttachGate(attached: true)
+        let claim = makeClaim(gate)
+        claim.request(cols: 80, rows: 24)
         await settleMainActor()
-        XCTAssertEqual(other.calls, ["own", "resize 80x24", "disown"])
+        gate.newClient()
+        claim.release()
+        await settleMainActor()
+        gate.cap()
+        await settleMainActor()
+        gate.attach()
+        claim.request(cols: 60, rows: 30, reassert: true)
+        await settleMainActor()
+        XCTAssertEqual(inner.calls, ["own", "resize 80x24", "own", "resize 60x30"])
+        XCTAssertEqual(claimed, ["80x24", "60x30"])
     }
 }
