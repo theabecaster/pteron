@@ -26,7 +26,12 @@ public final class InputActivity {
     public func typed(in block: String) -> Int { typed[block] ?? 0 }
     /// The same in all panes together.
     public var typedCount: Int { typed.values.reduce(0, +) }
-    func noteTyped(in block: String) { typed[block, default: 0] += 1 }
+    func noteTyped(in block: String) {
+        typed[block, default: 0] += 1
+        onTyped?()
+    }
+    /// Something was given to a stream to type or run, in the turn in which it was.
+    public var onTyped: (() -> Void)?
 
     public init() {}
 

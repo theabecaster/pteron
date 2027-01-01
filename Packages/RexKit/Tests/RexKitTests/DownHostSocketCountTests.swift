@@ -104,6 +104,9 @@ final class DownHostSocketCountTests: XCTestCase {
         sinks.append(sink)
         s.sink = sink
         let log = SleepLog()
+        // What the third and the fourth live stream give a checked socket: passed at once it would race the pong, and
+        // the socket it drops is replaced.
+        log.real.insert(longSilence * 2)
         log.attach(to: s)
         logs.append(log)
         let before = link.opened

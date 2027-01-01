@@ -118,6 +118,7 @@ struct HostFactory {
         }
         host.onUse = { [weak model] in
             model?.awake.acted()
+            model?.ahead?.touched()
             // The key bar and the software keyboard are no touch in the window.
             place()?.used()
         }

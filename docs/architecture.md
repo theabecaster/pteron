@@ -109,6 +109,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   root's pane takes it in time, else it runs out and the palette's hold ends.
 - `HostFactory` makes a pane's terminal with what it needs of the app, for a view or before there is one. Its closures
   look up the window that shows the pane when they run.
+- `TabsAhead` loads the tabs of the open session into the pool before a view asks for them. `ParkWatcher` in the root tells it
+  which they are, the pool what becomes of them, and `AppWindows` and the streams what the person does.
 - The pool outlives every root, so a terminal kept off screen holds no view: it gives up the view's
   callbacks when it has settled, and the container that shows it next gives its own
   (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's
@@ -976,6 +978,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     hosts, version and whoami together, then the keymap. What closed during the wait isn't read, and
     what came is read with the others, and a new pane whose statuses can't be read then is asked once more, as at
     any other time.
+  - **Then the tabs of the open session load** ([terminal.md](terminal.md), Parking, Which panes are loaded ahead). While they
+    do, or are about to, the sync reads the metadata of that session alone; the other sessions' and everything behind it wait,
+    for 8 s on a connection at most (`ServerConnection.loadsAhead`, `aheadHold`). `readNow` ends that wait too.
   - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
     after the other.
 - **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when

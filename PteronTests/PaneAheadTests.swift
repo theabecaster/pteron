@@ -166,6 +166,79 @@ final class PaneAheadTests: XCTestCase {
         XCTAssertNil(pool.hostToShow(for: pane.key))
     }
 
+    /// The keyboard was up already, as with one on the desk or as it stays from the tab before. Nobody can have meant a
+    /// key for a screen that wasn't on the display yet, Ctrl-C neither.
+    func testNothingTypedBeforeThePaneWasSeenReachesItsProgram() async throws {
+        for (n, sizing) in [SizingMode.fit, .mirror].enumerated() {
+            let pane = try await ahead(n + 1, sizing: sizing, "ready\r\n$ ")
+            show(pane)
+            XCTAssertTrue(pane.host.stream.isFirstShowing)
+            pane.host.term.insertText("x")
+            pane.host.term.insertText("\u{3}")
+            await wait("its first showing to be over") { !pane.host.stream.isFenced }
+            XCTAssertFalse(pane.host.stream.isFirstShowing)
+            pane.host.term.insertText("y")
+            await wait("the next key") { !pane.link.written.isEmpty && !pane.host.stream.hasPendingInput }
+            XCTAssertEqual(pane.link.written, ["y"], "\(sizing)")
+            pane.host.evict()
+            pane.host.removeFromSuperview()
+        }
+    }
+
+    /// Those nobody opened go before the others, the least likely first, also as one that was whole long ago grows.
+    func testTheLeastLikelyGoesAsThePanesGrow() async throws {
+        let a = try await ahead(1), b = try await ahead(2), c = try await ahead(3)
+        pool.aheadOrder = [b.key, a.key]
+        pool.limits.count = 1
+        a.link.deliver([UInt8](repeating: 0x61, count: 1 << 20))
+        await wait("the others to go") { self.pool.ahead == [b.key] }
+        XCTAssertNil(pool.hostToShow(for: a.key))
+        XCTAssertNil(pool.hostToShow(for: c.key))
+    }
+
+    /// As it parks it is the newest of the parked ones, and it still goes before one the person was at.
+    func testAPaneAheadNeverPushesOutOneThatWasVisited() async throws {
+        let visited = try await ahead(1)
+        show(visited)
+        await wait("the visit") { !visited.host.stream.isFenced }
+        visited.host.removeFromSuperview()
+        await wait("it to be off screen") { visited.host.isWarm || visited.host.isParked }
+        visited.host.park()
+        let a = try await ahead(2), b = try await ahead(3)
+        pool.aheadOrder = [a.key, b.key]
+        pool.limits.count = 2
+        for pane in [a, b] where pool.hostToShow(for: pane.key) != nil { pane.host.parkAhead() }
+        XCTAssertTrue(pool.host(for: visited.key) === visited.host)
+        XCTAssertEqual(pool.ahead, [a.key])
+    }
+
+    /// Its program writes more than a pane nobody sees may, before its screen came: there is nothing to keep.
+    func testOneWithoutAScreenThatWritesTooMuchIsLetGo() async throws {
+        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "loud")
+        pool.openAhead(key) {
+            TerminalHost(stream: ScriptedEchoLink(writeDelay: .zero, opening: [])
+                .stream(control: RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test")),
+                        sessionID: "s", blockID: key.block, echoGate: nil),
+                         sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        }
+        let host = try XCTUnwrap(pool.hostToShow(for: key)), chunk = [UInt8](repeating: 0x61, count: 90 * 1024)
+        for _ in 0..<4 {
+            chunk.withUnsafeBufferPointer { host.streamFeed($0) }
+            await pause(1.05)
+        }
+        await wait("an end") { host.isParked || self.pool.hostToShow(for: key) == nil }
+        XCTAssertFalse(host.hasScreen)
+        XCTAssertNil(pool.hostToShow(for: key))
+    }
+
+    func testWithNothingLeftToSpendNoPaneOffScreenStreams() async throws {
+        let pane = try await ahead()
+        pool.unseenSpent = true
+        pool.settleWarm()
+        XCTAssertTrue(pane.host.isParked)
+        XCTAssertEqual(pool.ahead, [pane.key], "its screen is still here")
+    }
+
     /// SwiftUI makes views it never puts on screen.
     func testAViewThatNeverCameOnScreenLeavesThePaneAhead() async throws {
         let pane = try await ahead()

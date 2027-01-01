@@ -2,8 +2,8 @@ import Foundation
 
 /// How many panes that left the screen are kept ready to come back, and for how long.
 struct ParkLimits: Equatable {
-    /// Parked panes at most; the panes on screen don't count.
-    var count = 4
+    /// Panes off screen at most, parked, warm and loaded ahead.
+    var count = 12
     /// Their terminals' memory together, by the engine's own figure (`GhosttyCore.memoryBytes`).
     var bytes = 96 << 20
     /// Parked panes are let go when the app comes back after this long in the background.
@@ -70,11 +70,16 @@ enum WarmPolicy {
     }
 }
 
-/// The output of a warm pane, in windows of `WarmPolicy.rateWindow`: says when one passed the
+/// The output of a pane nobody sees, in windows of `window`: says when one passed the
 /// limit. No timer: it looks at the clock when bytes arrive.
 struct WarmRate {
+    private let limit: Int, window: CFTimeInterval
     private var start: CFTimeInterval = 0
     private var bytes = 0
+
+    init(limit: Int = WarmPolicy.rateLimit, window: CFTimeInterval = WarmPolicy.rateWindow) {
+        (self.limit, self.window) = (limit, window)
+    }
 
     mutating func reset(at now: CFTimeInterval) {
         start = now
@@ -84,9 +89,9 @@ struct WarmRate {
     /// Counts `count` bytes that arrived at `now`. True when the window that just ended held
     /// more than the limit allows.
     mutating func add(_ count: Int, at now: CFTimeInterval) -> Bool {
-        if now - start >= WarmPolicy.rateWindow {
+        if now - start >= window {
             // The window ended before these bytes: judge it, and start the next one with them.
-            let over = Double(bytes) > Double(WarmPolicy.rateLimit) * (now - start)
+            let over = Double(bytes) > Double(limit) * (now - start)
             start = now
             bytes = count
             return over

@@ -398,6 +398,16 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// (and again if a warm pane parks): the pool's bound adds these up without asking the
     /// engine again.
     private(set) var keptBytes = 0
+    /// What came since it was read, while the pane streams unseen.
+    private var grown = 0
+    /// It parked because its program writes more than a pane nobody sees may (`WarmPolicy.rateLimit`).
+    private(set) var writesTooMuch = false
+    /// Its memory was read again, off screen.
+    var onMeasured: (() -> Void)?
+    /// Bytes came for a pane nobody sees: output, or a part of its history.
+    var onUnseenBytes: ((Int, _ output: Bool) -> Void)?
+    /// It became current, or its loading ended.
+    var onNews: (() -> Void)?
     /// Off screen for `leaveTiming.settle`. The pool answers with `warm()` or `park()`; without
     /// a pool the pane parks.
     var onLeft: (() -> Void)?
@@ -2455,7 +2465,34 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Whether the pane fits another grid is known at the layout that comes in this turn,
         // when the pane has its place (`layoutTerminal`): then the fence goes up there.
         if sizing == .fit, claimedSize == nil, !lostOwnership { stream.returned() }
-        returnedWarm = true
+    }
+
+    private func measure() {
+        grown = 0
+        keptBytes = term.core.memoryBytes
+        onMeasured?()
+    }
+
+    /// The network's and the memory's share of a pane nobody sees.
+    private func cameUnseen(_ count: Int, output: Bool) {
+        onUnseenBytes?(count, output)
+        guard output else { return }
+        grown += count
+        guard grown >= 1 << 20 else { return }
+        grown = 0
+        term.whenParsed { [weak self] in
+            guard let self, self.isWarm else { return }
+            self.measure()
+        }
+    }
+
+    /// Goes on with the stream of one that was set aside, for as long as the server has it (`TerminalStream.canGoOn`).
+    func resumeAhead() {
+        guard isAhead, isParked else { return }
+        isParked = false
+        onUnparked?()
+        isWarm = true
+        stream.unpark()
     }
 
     /// Starts the stream of a pane that no window has shown: its screen and its history are here when one does.
@@ -2745,6 +2782,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// a resize on its way, it stays until the hold ends.
     private func screenArrived() {
         hasScreen = true
+        if isWarm { measure() }
         if !holdsForCatchUp { endLoader() }
         noteCurrent()
     }
@@ -2785,6 +2823,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         lastCurrent = nil
         changedSinceCurrent = false
         windowPanes?.screenNews()
+        onNews?()
     }
 
     private func endLoader() {
@@ -3096,6 +3135,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         case .bytes(let b):
             // Past the phone's limit the snapshot is refused and freed; the stream falls back
             // to `terminal.format`.
+            if isWarm { cameUnseen(b.count, output: false) }
             if snapshot.append(b) { return true }
             dropPicture()
             return false
@@ -3138,13 +3178,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         PerfProbe.active?.fed(bytes.count, host: self)  // PERF
         // The terminal copies the bytes and parses them on its own queue, in stream order.
         term.feed(buffer: bytes)
+        if isWarm { cameUnseen(bytes.count, output: true) }
         if !isAhead { EchoProbe.active?.fed(bytes, core: term.core) }  // PERF: after the bytes, so its mark follows them
         // A pane nobody sees may not cost much: one that writes a lot parks. After this chunk
         // has been passed on whole, so the resume's byte count is exact.
         if isWarm, warmRate.add(bytes.count, at: CACurrentMediaTime()) {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isWarm, self.window == nil else { return }
-                self.park()
+                self.writesTooMuch = true
+                if self.isAhead { self.parkAhead() } else { self.park() }
             }
         }
     }

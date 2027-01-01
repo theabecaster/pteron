@@ -627,13 +627,14 @@ is not a cold start.
   be exact. Then the Mac gets its size back, and a later return claims again beside its RESUME.
   Going to the background releases a parked pane's claim at once; a pane on screen keeps its own
   10 s (Back from the background).
-- **How many** (`TerminalHostPool`, `ParkPolicy`): the 4 panes parked last, within 96 MB of
+- **How many** (`TerminalHostPool`, `ParkPolicy`): 12 panes off screen, within 96 MB of
   terminal memory by the engine's own figure (`GhosttyCore.memoryBytes`, read when a pane leaves
-  the screen and again if a warm pane parks: `TerminalHost.keptBytes`). Oldest goes first. Panes
+  the screen, when its history is whole, after every 1 MB that a pane off screen got and as it parks: `TerminalHost.keptBytes`).
+  Panes nobody has opened go first, the least likely of them before the others, then the oldest. Panes
   on screen don't count.
 - **Warm panes** (`WarmPolicy`, `TerminalHost.warm`): the 2 panes left last don't park. Their
   streams go on off screen, parsed and never drawn (no drawables, find or timers), so the screen
-  is current the moment one is back: no RESUME, no round trip. They count toward the 4 and the
+  is current the moment one is back: no RESUME, no round trip. They count toward the 12 and the
   96 MB.
   - Foreground only. The background, Low Power Mode and a thermal state of serious or worse park
     every warm pane at once; on an expensive network (`NetworkSnapshot.expensive`) one stays warm, not
@@ -674,6 +675,26 @@ is not a cold start.
     of its own. If the pane is shown before that write is answered, what is typed waits for it
     (`InputActivity.writePast`), also when the job no longer does. Over the short connection that wait ends after 30 s
     at the latest (`OneShotActionChannel.close`).
+- **Which panes are loaded ahead** (`AheadPolicy` has the rules and their numbers, `TabsAhead` asks and acts): the active pane
+  of each tab of the open session, on the computer on screen. Where Next Agent goes comes first, then the tabs viewed
+  last, then the neighbours in the strip. They stay live, so that a first visit is a round trip and no load.
+  - **When.** Once every pane on screen is current, nothing typed is on its way, and nobody has touched or typed for 1 s.
+    Never in the background or behind the lock, in Low Power Mode, in Low Data Mode or on a hot phone, for a server that takes no
+    snapshot as the HELLO arrives (`RexAPI.snapshotAtHello`), or without a connection. Nothing is dialled for a computer that hasn't answered.
+  - **On a fast link** six load at once, and typing or another tab ends none of them.
+  - **On a slow one** two, those known to be short first. What is under way stands in front of the next key, and a load that
+    is cut is lost whole: a RESUME inside it is refused. So a key, a paste, the keyboard, Compose and another tab end all loads in their own
+    turn. A tab that was loading as it is opened goes on alone. After typing cut a load nothing begins until 10 s without a
+    key, then 30, then 60; going to another tab makes that no shorter.
+  - **One that writes too much** (`WarmPolicy.rateLimit`) parks as a warm pane does, and isn't gone on with until it is opened. Without a screen it is let go.
+  - **A load that fails or is cut twice in an hour** isn't tried again. All loads together bringing less than 15 KB/s over 10 s
+    end them on this connection.
+  - **On a paid network** (`NetworkSnapshot.expensive`) everything that comes for panes off screen counts, lost loads too:
+    10 MB in an hour, as it is once unpacked, since nobody tells the app how well a connection compresses. Then every pane off screen
+    parks, until the hour has gone by. One busy pane (over 1 KB/s on average over 30 s) stays live there, and the others park.
+  - **Memory.** A load needs a place and room for its terminal within the 96 MB, 8 MB while nobody knows its size. Two snapshots over
+    4 MB come at once at most. After a memory warning nothing is loaded for 10 minutes.
+  - **The computer's own reads** wait for the loads on a slow link (docs/architecture.md, Offline).
 - **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
   doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
   show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same

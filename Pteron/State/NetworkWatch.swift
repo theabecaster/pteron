@@ -50,7 +50,7 @@ final class NetworkWatch {
                 : path.usesInterfaceType(.wiredEthernet) ? .wired : cellular ? .cellular : .other
             let snap = NetworkSnapshot(reachable: path.status == .satisfied, onPrivateNetwork: tailnet,
                                        route: path.availableInterfaces.map(\.name).joined(separator: ","),
-                                       expensive: expensive, interface: kind, tunnel: tunnel)
+                                       expensive: expensive, constrained: path.isConstrained, interface: kind, tunnel: tunnel)
             // Four yes-or-no facts and no interface name; the log leaves out a repeat.
             log?.record(.network(.init(satisfied: path.status == .satisfied, expensive: expensive,
                                        constrained: path.isConstrained, tailnet: tailnet)))
@@ -64,8 +64,11 @@ final class NetworkWatch {
     private func apply(_ snap: NetworkSnapshot) {
         // The first report is the starting state, not a change; the first connect is already on it.
         defer { primed = true }
-        let changed = snap != snapshot
-        if changed { snapshot = snap }
+        // Low Data Mode is no news of the way to a computer.
+        var was = snapshot
+        was.constrained = snap.constrained
+        let changed = snap != was
+        if snap != snapshot { snapshot = snap }
         if !primed {
             onStart?(snap)
         } else if changed {
