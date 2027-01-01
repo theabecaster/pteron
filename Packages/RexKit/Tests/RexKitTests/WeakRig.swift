@@ -16,6 +16,8 @@ final class WeakRig {
         private(set) var fence: [(up: Bool, at: Double)] = []
         /// The program's output its screen was given.
         private(set) var fed = 0
+        /// The waits of its silence watch that run now.
+        private(set) var silenceWaits = 0
         /// Something came since the fence went up.
         private var moved = false
 
@@ -27,6 +29,11 @@ final class WeakRig {
             stream.sleep = sleep
             stream.handshakeSleep = sleep
             stream.earlySleep = sleep
+            stream.silenceSleep = { [unowned self] in
+                silenceWaits += 1
+                await sleep($0)
+                silenceWaits -= 1
+            }
             stream.now = { start + .seconds(clock.now.timeIntervalSinceReferenceDate) }
             stream.sink = self
         }

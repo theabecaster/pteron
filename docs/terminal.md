@@ -260,6 +260,22 @@ socket to a host whose control connection has no welcome; it waits on
   each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
   Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one that is
   being checked already.
+- **A data socket that died while the control connection works** is found by typing
+  (`TerminalStream.silenceStep`). Text the person typed starts one timer; reports and focus reports
+  don't. Any byte ends the watch, and so do the background, a park and a stop.
+  1. Nothing came for 3 s, or for 6 of the link's round trips if that is longer: one ping on the
+     data socket, and no fence. Most often the program has nothing to say, as at a password prompt,
+     and the pong ends the matter.
+  2. No pong for as long again: the quiet fence goes up, so nothing more is typed blind (about 6 s
+     after the key), and the control connection is asked.
+  3. 10 s after the data socket's ping it is dropped and a RESUME follows, if the control
+     connection's pong came within its round trip and 150 ms. Then nothing else is on its way on
+     the link. After an outage, or beside messages that show nothing before they are whole, that
+     pong is late: the socket then has the patience of any check, 20 s (30 s on cellular) from its
+     ping. So has one over SSH, and one whose reading is paused starts over.
+
+  The text that began it was written once and is never written again. Where programs answer, this
+  costs one sleeping task and no packet.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
   host is dropped at once, without a status 1000 close: the fence goes up and
   the token is kept. If the server still has the client at the welcome (over SSH, or after a lost
