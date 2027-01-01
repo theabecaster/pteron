@@ -246,7 +246,12 @@ final class FakeSocket: StreamSocket {
 
     func receive() async throws -> Data? {
         receives += 1
-        if !inbox.isEmpty { return try inbox.removeFirst().get() }
+        pongs.asked()
+        if !inbox.isEmpty {
+            let next = inbox.removeFirst()
+            pongs.took(next)
+            return try next.get()
+        }
         return try await withCheckedThrowingContinuation { waiter = $0 }
     }
 
@@ -273,6 +278,8 @@ final class FakeSocket: StreamSocket {
     private(set) var aborted = false
     private var pongTasks: [TwicePongTask] = []
     private var heldPings: [CheckedContinuation<Void, Error>] = []
+    /// Answered, and behind messages that were written before the answer and are still to be read.
+    private var pongs = HeldPongs()
 
     var waitingPings: Int { heldPings.count }
 
@@ -280,6 +287,13 @@ final class FakeSocket: StreamSocket {
     func pong() {
         guard !heldPings.isEmpty else { return XCTFail("no ping is waiting") }
         heldPings.removeFirst().resume()
+    }
+
+    /// As the real ones: the pong keeps its place behind what was written before it.
+    func pingBehindMessages() async throws {
+        try await ping()
+        guard waiter == nil else { return }
+        try await withCheckedThrowingContinuation { pongs.hold($0, behind: inbox.count) }
     }
 
     func ping() async throws {
@@ -311,6 +325,7 @@ final class FakeSocket: StreamSocket {
 
     /// The socket ended: URLSession calls each pong handler (again) with an error.
     private func endPongs() {
+        pongs.fail(URLError(.cancelled))
         for t in pongTasks { t.callAgain(URLError(.cancelled)) }
         let failed = heldPings
         heldPings = []

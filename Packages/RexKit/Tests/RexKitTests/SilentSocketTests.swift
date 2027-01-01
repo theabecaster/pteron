@@ -447,6 +447,7 @@ final class SilentSocketTests: XCTestCase {
     func testThePongOfAReturnDoesNotGoPastARedraw() async {
         let rig = WeakRig(.sockets, .threeG)
         await rig.measured()
+        Task { _ = try? await rig.control.call("session.own_block", ["session_id": "session:1", "block_ids": ["block:1"], "mode": "take"]) }
         await rig.clock.advance(by: 20)
         let s = rig.pane.stream
         s.returnedWarm()
