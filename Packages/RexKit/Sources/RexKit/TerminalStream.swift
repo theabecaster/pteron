@@ -986,6 +986,17 @@ public final class TerminalStream {
         if !owes { fence.arrived() }
     }
 
+    /// A pane whose stream ran on while it was off screen is on screen again, whether its size changes or
+    /// not (`returned`, which comes after this). A socket that said nothing for `restLimit` may have died
+    /// unseen: it is asked behind a quiet fence, which costs a key typed at once one round trip.
+    public func returnedWarm() {
+        guard !stopped, owesNothing, check == nil, !readingPaused, link.isConnected, !control.awaitsVerdict,
+              now() - lastByte >= Self.restLimit else { return }
+        raiseFence(quietly: true)
+        askSilent()
+        runSilenceWatch()
+    }
+
     /// The stream is live, with no snapshot and no screen read out.
     private var owesNothing: Bool { live && snapshotState == .none && !resyncing }
 
@@ -1106,8 +1117,8 @@ public final class TerminalStream {
             case stream
             /// A control connection that was lost and is back.
             case reconnect
-            /// Typed text that nothing came after (`silenceStep`). The only one that begins with the fence
-            /// down.
+            /// Typed text that nothing came after (`silenceStep`), with the fence down, or the return of a
+            /// pane whose socket was silent (`returnedWarm`).
             case silence
         }
         var after: Boundary
@@ -1494,6 +1505,9 @@ public final class TerminalStream {
     private var unanswered: (at: ContinuousClock.Instant, received: UInt64)?
     /// The one timer behind `silenceStep`. It sleeps on when a byte came and more is typed.
     private var silenceWatch: Task<Void, Never>?
+    /// When the last message or WELCOME came on the data socket, or reading went on.
+    private var lastByte: ContinuousClock.Instant = .now
+    private static let restLimit: Duration = .seconds(10)
     /// How long after its ping a silent socket is dropped, when the control connection works.
     private static let silenceLimit: Duration = .seconds(10)
 
@@ -1618,6 +1632,7 @@ public final class TerminalStream {
                 judge(after: patience)
             }
         }
+        lastByte = now()
         readingPaused = false
         wakeReader()
     }
@@ -2283,6 +2298,7 @@ public final class TerminalStream {
         welcomedGeneration = link.clientGeneration
         resumeWindow = .milliseconds(Int64(welcome.resumeWindowMs))
         droppedAt = nil
+        lastByte = now()
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
         if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
@@ -2321,6 +2337,7 @@ public final class TerminalStream {
                 guard let message else { continue }
                 // Counted as it is used: a RESUME must give exactly the bytes taken so far.
                 self.received += UInt64(message.count)
+                self.lastByte = self.now()
                 self.consume(message)
                 // The sink may have stopped or restarted the stream from inside a callback.
                 guard myGen == self.gen else { return }

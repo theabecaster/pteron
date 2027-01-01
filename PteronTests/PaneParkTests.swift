@@ -1,4 +1,4 @@
-import RexKit
+@_spi(Bench) @testable import RexKit
 import XCTest
 @testable import Pteron
 
@@ -556,6 +556,27 @@ final class PaneParkTests: XCTestCase {
         XCTAssertEqual(transport.calls, calls, "nothing is claimed again")
         XCTAssertFalse(host.stream.isClaimPending)
         host.removeFromSuperview()
+    }
+
+    /// Its socket may have died unseen: it is asked before a key goes, and nobody sees that.
+    func testAWarmPaneWhoseSocketWasQuietIsAskedOnReturn() async {
+        let link = ScriptedEchoLink(writeDelay: .zero) { _ in await Task.yield() }
+        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        let stream = link.stream(control: control, sessionID: "s", blockID: "b", echoGate: nil)
+        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        stream.start()
+        await eventually { stream.isLive && stream.isCurrent }
+        let began = ContinuousClock.now
+        for (away, asked) in [(9, false), (11, true)] {
+            host.warm()
+            stream.now = { began + .seconds(away) }
+            host.cameBackOnScreen()
+            XCTAssertEqual(stream.isCurrent, !asked, "\(away) s")
+            XCTAssertFalse(host.isCatchingUp, "\(away) s")
+            await eventually { stream.isCurrent }
+            XCTAssertTrue(stream.isCurrent, "\(away) s")
+        }
+        stream.stop()
     }
 
     func testAWarmFittedPaneWhoseClaimLapsedIsFencedOnReturn() throws {

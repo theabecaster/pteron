@@ -184,4 +184,65 @@ final class SilentSocketTests: XCTestCase {
             }
         }
     }
+
+    // MARK: A pane that comes back warm
+
+    /// As `TerminalHost.unwarm` calls it: `claims` as for a fitted pane whose claim lapsed.
+    private func comeBack(_ rig: WeakRig, claims: Bool = false) {
+        rig.pane.stream.returnedWarm()
+        if claims { rig.pane.stream.returned() }
+    }
+
+    func testAWarmPaneWhoseSocketDiedTakesNothingBlind() async {
+        for claims in [false, true] {
+            let rig = await dead()
+            await rig.clock.advance(by: 10)
+            let t0 = rig.time
+            comeBack(rig, claims: claims)
+            rig.pane.stream.send(text: "a")
+            await rig.clock.advance(by: 5)
+            XCTAssertEqual(typed(rig), [], "held: nobody knows what the program shows")
+            await rig.until(60) { rig.sockets(of: rig.pane).count == 2 }
+            XCTAssertEqual(rig.time - t0, 11, accuracy: 0.7)
+            await rig.until(20) { rig.pane.stream.isCurrent }
+            XCTAssertEqual(rig.server.snapshots, 1)
+            await rig.stop()
+        }
+    }
+
+    /// One round trip for a key typed at once, and nobody sees anything if none is.
+    func testAWarmPaneThatWasQuietIsAskedOnce() async {
+        for (claims, types) in [(false, false), (false, true), (true, true)] {
+            let rig = WeakRig(.sockets, .threeG)
+            await rig.start(history: 1000)
+            let shown = rig.pane.fence.count, pings = rig.sockets(of: rig.pane)[0].pings.count
+            comeBack(rig, claims: claims)
+            if types { rig.pane.stream.send(text: "a") }
+            await rig.clock.advance(by: 0.1)
+            XCTAssertEqual(typed(rig), [])
+            await rig.clock.advance(by: 0.5)
+            XCTAssertTrue(rig.pane.stream.isCurrent)
+            XCTAssertEqual(typed(rig), types ? ["a"] : [])
+            if !types, !claims { XCTAssertEqual(rig.pane.fence.count, shown, "quiet") }
+            await rig.clock.advance(by: 30)
+            XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings + (types ? 2 : 1), "the second is the key's own")
+            XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
+            await rig.stop()
+        }
+    }
+
+    func testAWarmPaneThatJustHeardSomethingIsNotAsked() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.start(history: 1000)
+        rig.server.write(10, in: "block:1")
+        await rig.clock.advance(by: 9)
+        let pings = rig.sockets(of: rig.pane)[0].pings.count
+        comeBack(rig)
+        XCTAssertTrue(rig.pane.stream.isCurrent)
+        rig.pane.stream.send(text: "a")
+        await rig.clock.advance(by: 0.2)
+        XCTAssertEqual(typed(rig), ["a"])
+        XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings)
+        await rig.stop()
+    }
 }

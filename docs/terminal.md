@@ -341,7 +341,7 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     change measures nothing. Before the first, 300 ms in all count.
   - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
     a 200 ms one), and one more behind an old pong. A warm pane's return asks
-    nothing: its stream ran on.
+    nothing, as its stream ran on, unless nothing came on its socket for 10 s or more (Parking).
   - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
     the pong, so once the check is a second old, output came and the control connection is up, Ctrl-C goes
     (`TerminalStream.letPast`), pressed once or many times, with those that wait already. What else was typed before it is dropped, with
@@ -573,7 +573,10 @@ is not a cold start.
     arrive, no timer): a build log is not followed unseen.
   - A warm pane comes back with no fence when nothing will change (`WarmReturn`): a mirror pane
     always, and a fitted pane still holding its claim at the size that fits, inside its 10 s
-    grace. It streamed at that size throughout, so typing goes at once, even on a busy pane. A
+    grace. It streamed at that size throughout, so typing goes at once, even on a busy pane. If
+    nothing came for 10 s or more, its socket may have died unseen: it is asked behind a quiet fence
+    (`TerminalStream.returnedWarm`), which a key typed at once waits out for one round trip. A dead
+    one is dropped 10 s after that ping, as for typed text (Reconnect). A
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
