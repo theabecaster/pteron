@@ -531,6 +531,13 @@ public final class TerminalStream {
     /// (READY) or its text is read, also over a RESUME that goes on with that snapshot.
     public private(set) var owesFirstScreen = false
 
+    /// The pane's whole history is on its way, or about to be asked for.
+    public var loadsHistory: Bool { !isOver && (owesFirstScreen || snapshotState != .none) }
+
+    /// The pane came on screen, new or back from the park, and starts fresh: called in the turn it dials, before that.
+    public var onOpening: (@MainActor () -> Void)?
+    private var isOpening = false
+
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
     /// screen while it waits its turn gives the place up and starts now.
@@ -888,6 +895,7 @@ public final class TerminalStream {
         attachRetries = 0
         control.streamStarted(self)
         owesFirstScreen = true
+        isOpening = true
         raiseFence()
         Task { await self.fullStart() }
     }
@@ -930,8 +938,12 @@ public final class TerminalStream {
     ///
     /// Input still queued is dropped, as on `stop()`: keys typed for a pane must not go out when
     /// it is shown again later. A request that is out ends on its own and is never sent again.
+    ///
+    /// A snapshot that is cut here on a slow link is not resumed: what is on its way counts as sent for the
+    /// server, so it would refuse the count, after a connection and a round trip.
     public func park() {
         guard !stopped else { return }
+        if snapshotState != .none, control.linkIsMeasuredSlow { token = nil }
         stopped = true
         isParked = true
         cutRead()
@@ -968,6 +980,7 @@ public final class TerminalStream {
         isParked = false
         stopped = false
         control.streamStarted(self)
+        isOpening = true
         raiseFence()
         let myGen = gen
         Task {
@@ -1968,6 +1981,10 @@ public final class TerminalStream {
         // A fresh start needs a ticket, and so the control connection. It isn't tried without.
         guard mayOpen else { waitForControl(); return }
         owesFirstScreen = true
+        if isOpening {
+            isOpening = false
+            onOpening?()
+        }
         let epoch = connectEpoch
         sink?.streamStatus(.connecting)
         do {
@@ -2334,6 +2351,7 @@ public final class TerminalStream {
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
         if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
+        isOpening = false
         failedStarts = 0
         attachRetries = 0
         live = true

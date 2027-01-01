@@ -345,6 +345,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// (`leftForAnother`), cleared when it is back (`cameBackOnScreen`). A fold, which moves
     /// the pane through no window for a moment, never sets it.
     private var leftScreen = true
+    /// Off screen, and not for the moment of a fold or a move between windows: it stayed away, or it was its
+    /// tab's active pane and another one is in front.
+    var hasLeft: Bool { window == nil && leftScreen && (isActive || !isSettling) }
+    /// Out of its window for less than `leaveTiming.settle`.
+    var isSettling: Bool { stopWork != nil }
+    /// Out of its window with another pane in front.
+    var onLeftForAnother: (() -> Void)?
     /// This pane became the front pane. The pool tells the panes that are on their way out.
     var onCameToFront: (() -> Void)?
     /// Whether another pane of its window is the front pane now.
@@ -2245,6 +2252,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // Its tab was left for one whose pane is in front already: gone for good.
             if anotherIsFront?() == true { leftForAnother() }
             scheduleStop()
+            if leftScreen { onLeftForAnother?() }
         } else {
             cancelStopWork()
             cancelGraceWork()

@@ -157,6 +157,52 @@ final class StreamSnapshotFaultTests: XCTestCase {
         XCTAssertEqual(sink.screens, [])
     }
 
+    /// What was on its way when a slow link's load was cut counts as sent: the server would refuse the count.
+    func testALoadThatParkedOnASlowLinkStartsFreshAndAnAccidentalDropResumes() async {
+        for slow in [true, false] {
+            let link = FakeLink()
+            let (s, _) = await halfway(link)
+            s.control.measureForTesting(slow ? 0.3 : 0.02)
+            link.sockets[0].drop()
+            let resumed = await eventually { link.sockets.count == 2 && s.isLive }
+            XCTAssertTrue(resumed)
+            XCTAssertTrue(link.sockets[1].isResume, "slow: \(slow)")
+            XCTAssertTrue(s.loadsHistory)
+            s.park()
+            XCTAssertFalse(s.loadsHistory)
+            s.unpark()
+            let back = await eventually { link.sockets.count == 3 && s.isLive }
+            XCTAssertTrue(back)
+            XCTAssertEqual(link.sockets[2].isResume, !slow)
+        }
+    }
+
+    func testAPaneThatOpensSaysSoOnceBeforeItDials() async {
+        let link = FakeLink()
+        let (s, sink) = stream(link)
+        var opened: [Int] = []
+        s.onOpening = { opened.append(link.sockets.count) }
+        s.start()
+        _ = await eventually { sink.statuses.last == .live }
+        link.sockets[0].push(Wire.opening)
+        _ = await eventually { !s.isFenced }
+        XCTAssertEqual(opened, [0])
+        // Back from the park with its stream kept, and after a drop, nothing opens.
+        s.park()
+        s.unpark()
+        _ = await eventually { link.sockets.count == 2 && s.isLive }
+        link.plans = [.reject(0x01)]
+        link.sockets[1].drop()
+        _ = await eventually { link.sockets.count == 4 && s.isLive }
+        XCTAssertEqual(opened, [0])
+        // The server no longer has the stream.
+        link.plans = [.reject(0x01)]
+        s.park()
+        s.unpark()
+        _ = await eventually { link.sockets.count == 6 && s.isLive }
+        XCTAssertEqual(opened, [0, 5])
+    }
+
     // MARK: The first screen (`owesFirstScreen`)
 
     func testTheFirstScreenIsOwedUntilTheSnapshotCanBeDrawn() async {

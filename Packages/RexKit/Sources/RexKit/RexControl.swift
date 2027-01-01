@@ -225,6 +225,9 @@ public final class RexControl {
     /// Every round trip shows on this link, by the ones measured on it (`LinkSpeed`); until one was, by its path:
     /// cellular and a hotspot count as slow. The one place that says so.
     public var linkIsSlow: Bool { link.isSlow ?? pathExpensive }
+    /// The same by its round trips alone: false until one was measured, whatever the path. For what takes something
+    /// away from a pane, which a fast cellular link must not see.
+    public var linkIsMeasuredSlow: Bool { link.isSlow == true }
     /// How many reads of a sync this connection takes at once (`CallGate.limit`). On a slow link it doubles each time
     /// as many came back together without waiting for each other, and halves when one did, so a thin one stays narrow
     /// and 3G is at its most after two round trips.
@@ -241,6 +244,10 @@ public final class RexControl {
     #if DEBUG
     /// Testing: how long every round trip is taken to be, however busy the machine is.
     public var tripForTesting: Double?
+    /// The link's next trip, without a connection: it decides, as a new socket's first one does.
+    public func measureForTesting(_ trip: Double) {
+        measure { $0.connects(at: 0); $0.answered(sentAt: 0, at: trip) }
+    }
     #endif
     /// One fresh snapshot at a time for this host while the link is slow (`SnapshotTurns`).
     let snapshotTurns = SnapshotTurns()
