@@ -48,7 +48,8 @@ final class SilentSocketTests: XCTestCase {
     /// Who types on sees the fence with the first key behind it, and is told once, after the connect deadline, that
     /// nothing was sent. Until then it may still go.
     func testWhoTypesOnAtADeadSocketIsTold() async {
-        for (expensive, deadline) in [(false, 10.0), (true, 15)] {
+        // A key every 0.1 s: the next one always leaves before the last is answered.
+        for (expensive, deadline, pause) in [(false, 10.0, 0.3), (true, 15, 0.3), (false, 10, 0.1)] {
             let rig = WeakRig(.sockets, .threeG, expensive: expensive)
             await rig.measured()
             swallow(rig)
@@ -57,12 +58,12 @@ final class SilentSocketTests: XCTestCase {
             while rig.sockets(of: rig.pane).count == 1, rig.time - t0 < 60 {
                 let begun = shown != nil
                 rig.pane.stream.send(text: "a")
-                await rig.clock.advance(by: 0.3)
+                await rig.clock.advance(by: pause)
                 if !begun { sent = typed(rig).count }
                 if shown == nil, rig.pane.fence.last?.up == true { shown = rig.time - t0 }
                 if told == nil, !rig.pane.notices.isEmpty { told = rig.time - t0 }
             }
-            XCTAssertEqual(shown ?? 0, 6.3, accuracy: 0.7, "expensive: \(expensive)")
+            XCTAssertEqual(shown ?? 0, 6.3, accuracy: 0.7, "expensive: \(expensive), a key every \(pause) s")
             XCTAssertEqual((told ?? 0) - (shown ?? 0), deadline, accuracy: 0.7)
             XCTAssertEqual(rig.pane.notices, [.stillReconnecting])
             XCTAssertLessThanOrEqual(typed(rig).count, sent + 1, "nothing leaves behind the fence")

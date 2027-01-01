@@ -148,7 +148,7 @@ final class SocketWatchTests: XCTestCase {
     /// Typed text, then one more thing a second after its answer, and nothing ever again: what is done, and when.
     func testWhatFollowsTypedTextAndOneMoreThing() {
         let table: [(Event, [String])] = [
-            (.leaves, []),
+            (.leaves, ["ping 3", "fence 6", "drop 23"]),
             (.bytes, []),
             (.beside, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.route, ["ping 3", "fence 6", "ping 6", "drop 23"]),

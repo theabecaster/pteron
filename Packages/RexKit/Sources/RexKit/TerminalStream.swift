@@ -2358,6 +2358,8 @@ public final class TerminalStream {
 
         /// Text that describes a place on the screen (`send(report:)`). It goes at once or not at all.
         var isReport = false
+        /// Text that more of the same follows (`cutFront`).
+        var isPiece = false
 
         /// Text that was typed.
         var isText: Bool { if case .text = body { !isReport } else { false } }
@@ -2730,9 +2732,9 @@ public final class TerminalStream {
             let ended: @MainActor (Error?) -> Void = { failure in
                 if failure == nil { self.onWritten?() }
                 self.finished(item, failure: failure, id: id, epoch: epoch, timed: timed)
-                // Behind that: the next piece of a long text has left by now.
+                // Behind that: what comes next has left by now.
                 guard isTyped else { return }
-                self.watch.textEnded(delivered: failure == nil && self.live, self.now())
+                self.watch.textEnded(delivered: failure == nil && self.live, isPiece: item.isPiece, self.now())
                 self.look()
             }
             let write = writeRequest(text)
@@ -2820,6 +2822,7 @@ public final class TerminalStream {
         var piece = item
         piece.body = .text(String(text[..<cut]))
         piece.through = min(leftThrough, item.through)
+        piece.isPiece = true
         inputQueue[0].body = .text(String(text[cut...]))
         inputQueue.insert(piece, at: 0)
     }

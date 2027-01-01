@@ -140,15 +140,17 @@ struct SocketWatch {
         messagesThen = messages
     }
 
-    mutating func textEnded(delivered: Bool, _ now: Instant) {
+    /// The next one may have left by now: who types on without a pause is to learn of a dead socket too. Only the
+    /// pieces of one long text (`isPiece`) wait for the answer to its last.
+    mutating func textEnded(delivered: Bool, isPiece: Bool = false, _ now: Instant) {
         textsOut -= 1
-        guard textsOut == 0 else { return }
-        if delivered, messages == messagesThen {
+        if delivered, messages == messagesThen, !isPiece || textsOut == 0 {
             // From here on the socket has the time of typed text.
             if !isTyped { deadline = nil }
             // Where a ping already asks about earlier text, this one waits for its own.
-            if answered == nil || isAsked { answered = now }
+            if answered == nil || isAsked && !pings.isEmpty { answered = now }
         }
+        guard textsOut == 0 else { return }
         // What the text does to the screen comes behind its answer. Text that never arrived does nothing, so a ping
         // that is out still counts.
         if delivered || !pings.contains(where: { $0.number >= counts }) { counts = sent + 1 }
@@ -251,7 +253,7 @@ struct SocketWatch {
                         return .fence
                     }
                 }
-                if !isAsked, textsOut == 0 { asks.append(answered + reply) }
+                if !isAsked || pings.isEmpty { asks.append(answered + reply) }
             }
         }
         if asks.contains(where: { now >= $0 }) { return .ping }
