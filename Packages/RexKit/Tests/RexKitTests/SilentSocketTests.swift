@@ -456,7 +456,7 @@ final class SilentSocketTests: XCTestCase {
         s.send(text: "k")
         rig.server.resize(cols: 60, in: "block:1")
         await rig.clock.advance(by: 0.1)
-        s.resizedBehindFence()
+        s.resizedBehindFence(cols: 60, rows: 24)
         s.setClaimPending(false)
         await rig.clock.advance(by: 0.3)
         XCTAssertEqual(typed(rig), [], "the redraw has not begun")

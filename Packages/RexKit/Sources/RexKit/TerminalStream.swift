@@ -797,7 +797,10 @@ public final class TerminalStream {
             self.fence.leftScreen()
             if self.inputWaits { self.dropWaiting(.paneChanged) }
         }
-        fence.onLowering = { [weak self] in self?.judgeWaiting() }
+        fence.onLowering = { [weak self] in
+            self?.sizeMoved = false
+            self?.judgeWaiting()
+        }
         fence.onDown = { [weak self] shown in
             guard let self else { return }
             self.inputChanged()
@@ -820,7 +823,6 @@ public final class TerminalStream {
             inputQueue.removeAll(where: \.isReport)
             echoCleared(.fence)
         }
-        if !fence.isUp { sizeMoved = false }
         // Text that is out may come back, if the link never took it: this is the screen it was typed at.
         fence.raise(exact: hasScreen, quietly: quietly && !queueHoldsInput && !(inFlight && textIsOut))
         inputChanged()
@@ -842,6 +844,7 @@ public final class TerminalStream {
     /// was resized, the claim was given up, or another client took it. While one is on its way
     /// a raised fence stays up: the resize changes the screen.
     public func setClaimPending(_ pending: Bool) {
+        if pending { claims += 1 }
         if fence.claimPending, !pending { claimEnded = now() }
         fence.setClaimPending(pending)
     }
@@ -849,27 +852,26 @@ public final class TerminalStream {
 
     /// The host's resize was answered while the fence is up: the program may redraw for it, and
     /// the fence waits for that (`CatchUpFence.expectRedraw`), until the stream shows that no size changed.
-    public func resizedBehindFence() {
+    public func resizedBehindFence(cols: Int, rows: Int) {
         claimEnded = now()
+        answered = (claims, cols, rows)
         fence.expectRedraw()
-        askAfterResize()
     }
 
-    /// The pane's size changed since the fence went up, or may have where this stream can't show it: a fresh one
-    /// begins with the new size in its snapshot.
+    /// The pane's size changed behind the fence, or may have where this stream can't show it: a fresh one begins with
+    /// the new size in its snapshot. Lasts until a fence comes down, also over a park: until then a redraw may be due.
     private var sizeMoved = false
+    /// Counts the sizes the host asked for.
+    private var claims = 0
+    /// The last of them that was answered behind a fence, and its grid.
+    private var answered: (claim: Int, cols: Int, rows: Int)?
 
-    /// A program redraws only for another size, and a stream that goes on says every change of it, in order and
-    /// before the resize's answer. So with a pong to a ping from after that answer, and no change, no redraw comes.
-    /// A ping of its own: nothing waits for it that did not wait before.
-    private func askAfterResize() {
-        guard owesNothing, fence.awaitsRedraw, !sizeMoved, let socket = ws else { return }
-        let mine = fence.epoch
-        Task { [weak self] in
-            guard (try? await socket.pingBehindMessages()) != nil, let self, self.ws === socket, self.fence.epoch == mine,
-                  !self.sizeMoved else { return }
-            self.fence.expectsNoRedraw()
-        }
+    /// A shell redraws only for another size, and a stream that goes on says every change of it, in order and before
+    /// the resize's answer. So the arrival's pong after a RESUME shows that no redraw comes, if its ping left behind
+    /// the answer to the newest claim (`then`) and no change came by.
+    private func showsNoRedraw(since then: (claim: Int, cols: Int, rows: Int)?) -> Bool {
+        guard let then, then.claim == claims, !fence.claimPending, !sizeMoved else { return false }
+        return (then.cols, then.rows) == (serverCols, serverRows) && BlockCall.isShell(creator: creator)
     }
 
     /// The sink's screen follows the stream again before the fence is down.
@@ -1063,7 +1065,6 @@ public final class TerminalStream {
     private func arriveIfCurrent() {
         guard owesNothing else { return }
         ask(after: .stream)
-        askAfterResize()
     }
 
     /// When this fresh stream's HELLO was handed to its socket. Nil for a RESUME and a second HELLO of one start.
@@ -1087,7 +1088,6 @@ public final class TerminalStream {
         shortest = trip
         endSilenceWatch()
         fence.arrived()
-        askAfterResize()
     }
 
     deinit {
@@ -1487,7 +1487,7 @@ public final class TerminalStream {
 
     private func ping() {
         guard let socket = ws else { return }
-        let before = received, left = now(), route = routes
+        let before = received, left = now(), route = routes, resize = answered
         checkSerial += 1
         let serial = checkSerial
         check?.ping = serial
@@ -1530,6 +1530,7 @@ public final class TerminalStream {
     /// too and handles the drop. An `abort` now would throw those messages away, and the RESUME ask for them
     /// again. Nothing renews the time it has for that, and a reader that is paused doesn't stop it.
     private func dropFailed(_ socket: any StreamSocket) {
+            if check.after == .stream, self.showsNoRedraw(since: resize) { self.fence.expectsNoRedraw() }
         let myGen = gen, sleep = self.sleep, grace = wakeGrace
         Task { [weak self] in
             await sleep(grace)
@@ -2557,9 +2558,10 @@ public final class TerminalStream {
             guard self.gen == myGen else { return }
             let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
             let resizes = m.str("type") == "resize", moves = resizes && (max(c, 2), max(r, 2)) != (self.serverCols, self.serverRows)
-            if moves { self.sizeMoved = true }
-            if resizes, let me = self.link.clientID, m["owner"] as? String == me {
-                // A size the pane didn't have makes the program redraw.
+            if moves, fence.isUp { self.sizeMoved = true }
+            let owner = m["owner"] as? String
+            if resizes, owner.map({ $0 == self.link.clientID }) ?? moves {
+                // A size the pane didn't have makes the program redraw. One that nobody is named for may be ours.
                 fence.resizeEchoed(changedSize: moves)
             } else {
                 fence.changed()
@@ -2573,7 +2575,7 @@ public final class TerminalStream {
             switch m.str("type") {
             case "resize":
                 self.sizesSaid += 1
-                self.owner = m["owner"] as? String
+                self.owner = owner
                 self.serverCols = max(c, 2); self.serverRows = max(r, 2)
                 self.cellPixels = CellPixels(m)
                 sink?.streamResized(cols: self.serverCols, rows: self.serverRows, owner: self.owner)

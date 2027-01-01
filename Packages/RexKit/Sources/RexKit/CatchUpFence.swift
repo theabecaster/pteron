@@ -114,6 +114,8 @@ final class CatchUpFence {
     private var quietEpoch = -1
     /// Counts quiet waits: one that was started over gives way to the newer one.
     private var quietSerial = 0
+    /// The `activity` after which it was quiet for the whole wait.
+    private var quietSince = -1
     /// Counts the caps armed: only the newest lowers the fence (conditions 1 and 2 began to
     /// hold again, or our resize changed the size).
     private var capSerial = 0
@@ -218,15 +220,8 @@ final class CatchUpFence {
     }
 
     /// It did not change the size after all, so the program has nothing to redraw: what is left to wait for is
-    /// what any return waits for.
-    func expectsNoRedraw() {
-        guard isUp, resized else { return }
-        resized = false
-        redrawing = false
-        guard ready else { return }
-        armCap()
-        armQuiet(restart: true)
-    }
+    /// what any return waits for. Told before the arrival.
+    func expectsNoRedraw() { resized = false }
 
     /// Only over a screen the user saw: a pane that opens has nothing to keep still, and its
     /// keys are not held.
@@ -251,7 +246,8 @@ final class CatchUpFence {
             await sleep(start)
             guard let self, self.epoch == mine, self.redrawSerial == serial, self.resized, !self.redrawing else { return }
             self.redrawOverdue = true
-            if self.ready { self.lowerWhenDrained(epoch: mine, activity: self.activity) }
+            // Else the quiet wait goes on, and ends with the fence.
+            if self.ready, self.quietSince == self.activity { self.lowerWhenDrained(epoch: mine, activity: self.activity) }
         }
     }
 
@@ -324,21 +320,23 @@ final class CatchUpFence {
     }
 
     /// One wait at a time: it starts over while bytes keep coming. `restart`: a new wait takes
-    /// the place of the one asleep (the redraw began during the long wait for it).
+    /// the place of the one asleep (the redraw began). A redraw that may still begin has a wait of its own
+    /// beside this one (`waitForRedraw`), and the later of the two lowers the fence.
     private func armQuiet(restart: Bool = false) {
-        guard !redrawMayBegin, restart || quietEpoch != epoch else { return }
+        guard restart || quietEpoch != epoch else { return }
         quietEpoch = epoch
         quietSerial += 1
         let mine = epoch, serial = quietSerial, sleep = self.sleep
         Task { [weak self] in
             while true {
-                guard let self, self.epoch == mine, self.ready, self.quietSerial == serial, !self.redrawMayBegin else { break }
+                guard let self, self.epoch == mine, self.ready, self.quietSerial == serial else { break }
                 let seen = self.activity
                 await sleep(self.quietWait)
-                guard self.epoch == mine, self.ready, self.quietSerial == serial, !self.redrawMayBegin else { break }
+                guard self.epoch == mine, self.ready, self.quietSerial == serial else { break }
                 guard self.activity == seen else { continue }
                 self.quietEpoch = -1
-                self.lowerWhenDrained(epoch: mine, activity: seen)
+                self.quietSince = seen
+                if !self.redrawMayBegin { self.lowerWhenDrained(epoch: mine, activity: seen) }
                 return
             }
             // Only this fence's own, newest wait gives the place back: a newer one has armed its own.
@@ -349,7 +347,7 @@ final class CatchUpFence {
     /// The quiet that lowers the fence: longer once our resize came back, while the program redraws.
     private var quietWait: Duration { echoed ? timing.resizeQuiet : timing.quiet }
 
-    /// No quiet counts until the redraw has begun, or is overdue.
+    /// No quiet lowers the fence until the redraw has begun, or is overdue.
     private var redrawMayBegin: Bool { resized && !redrawing && !redrawOverdue }
 
     private func armCap() {

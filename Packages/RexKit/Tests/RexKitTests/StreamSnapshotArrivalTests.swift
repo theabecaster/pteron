@@ -195,7 +195,7 @@ final class StreamSnapshotArrivalTests: XCTestCase {
             log.held.formUnion([timing.redrawStart, timing.redrawCap])
             s.setClaimPending(true)
             pass(.milliseconds(300), s)
-            s.resizedBehindFence()
+            s.resizedBehindFence(cols: 60, rows: 24)
             s.setClaimPending(false)
             pass(.milliseconds(300), s)
             socket.firstLeft = s.now()

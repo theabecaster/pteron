@@ -352,7 +352,7 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
      request until the resize returned, the claim is released or the pane is lost);
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
      stream. After our resize changed the size over a screen the user saw, the wait for the
-     redraw's first byte is 700 ms (Our resize's redraw, below);
+     redraw's first byte is 700 ms, beside the quiet and never in its place (Our resize's redraw, below);
   4. the engine has parsed everything fed (`streamWhenParsed`), and nothing came meanwhile.
 - **A pane that never goes quiet** (`yes`, a build log) would never pass 3, not even for Ctrl-C.
   So 300 ms after 1 and 2 hold, the fence comes down once the engine has parsed what it has.
@@ -505,13 +505,17 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   screen holds still and draws the redraw as one frame. A pane that opens does not wait.
   - The 700 ms run once, from the later of the resize's answer and its size in the stream
     (`CatchUpFence.waitForRedraw`). Neither the arrival nor another message starts them over, so a program that
-    redraws nothing is waited for no longer than that.
-  - A resize to the size the pane had redraws nothing, and the stream shows it: after a RESUME, or on a stream
-    that never left, every change of size comes as a `resize` message, in order and before the resize's answer. So
-    the data socket is pinged after that answer (`TerminalStream.askAfterResize`), and with the pong, if no size
-    changed since the fence went up, whoever's it was, the fence waits for what any return waits for. A pong to an
-    earlier ping proves nothing. A fresh start and a screen read may have missed a change, so they wait, and a
-    change that still comes after the pong brings the wait back.
+    redraws nothing is waited for no longer than that. An older server names no owner with a size, so a size that
+    changed without one counts as ours and starts them anew; the same size again doesn't.
+  - Their end stands in for the redraw only: the quiet after the arrival and after the last byte runs beside them,
+    and the later of the two lowers the fence.
+  - A shell's resize to the size it had redraws nothing, and the stream shows it: after a RESUME every change of size
+    comes as a `resize` message, in order and before the resize's answer. So the arrival's pong ends the wait
+    (`TerminalStream.showsNoRedraw`), if its ping left after that answer, the answer was to the newest size asked for,
+    the stream has that size, and no size changed behind the fence, whoever's it was. Nothing is asked for this: an
+    answer that comes after the arrival's ping left has the 700 ms.
+  - A fresh start and a screen read may have missed a change, so they wait, and so does a RESUME after a park in the
+    middle of one, or of a redraw: what may have changed counts until a fence comes down by itself.
   - Why: with only the 60 ms quiet wait the fence fell while the program was still laying out its
     reprint; a key typed then reached the program first, and the reprint scrolled under the
     user's typing.
