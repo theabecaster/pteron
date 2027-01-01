@@ -17,12 +17,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REX = [process.env.REX_BIN, `${os.homedir()}/.local/bin/rex`,
   `${os.homedir()}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`].find((p) => p && fs.existsSync(p));
+/// The server's release, as it says it.
+export const version = () => execFileSync(REX, ['version'], { encoding: 'utf8' }).split('\n')[0];
 /// Three sessions, eight tabs, ten panes. The kinds: `shell` is empty, the others end in a shell too, but `alternate`.
 export const LAYOUT = [
   ['zz-link-a', [['shell'], ['plain'], ['colour']]],
   ['zz-link-b', [['alternate'], ['shell', 'shell'], ['shell']]],
   ['zz-link-c', [['shell', 'plain'], ['shell']]],
 ];
+/// The same with a pane of a fault run in the coloured one's place: `story` is the coloured history with
+/// recorder.mjs behind it, `busy` that with a program that writes all the time, `typed` the program alone.
+export const withRecorder = (kind) => LAYOUT.map(([label, tabs]) => [label, tabs.map((t) => t.map((k) => (k === 'colour' ? kind : k)))]);
+/// Where the program in that pane writes down what it got.
+export const paneLog = (folder) => `${path.resolve(folder)}/pane.log`;
 const clean = (folder) => ({ HOME: `${folder}/home`, PATH: '/usr/bin:/bin:/usr/sbin:/sbin', USER: os.userInfo().username, LOGNAME: os.userInfo().username, SHELL: '/bin/zsh', LANG: 'en_US.UTF-8', TMPDIR: `${folder}/tmp` });
 /// Where the user's own server listens. Nothing here may ever name it.
 const DEFAULTS = [`${os.homedir()}/Library/Application Support/rex/server.sock`, process.env.REX_SERVER?.replace(/^unix:\/\//, '')].filter(Boolean).map((p) => decodeURIComponent(p));
@@ -48,7 +55,7 @@ export function first(folder) {
   for (const [label] of [...LAYOUT].reverse()) rex(folder, 'window', 'focus', '-s', list.find((s) => s.label === label).session_id, '1');
 }
 
-export async function start(folder, made) {
+export async function start(folder, made, layout = LAYOUT) {
   folder = path.resolve(folder);
   const socket = own(folder);
   if (Buffer.byteLength(socket) > 100) throw new Error('the folder\'s path is too long for a socket');
@@ -60,11 +67,13 @@ export async function start(folder, made) {
   fs.writeFileSync(`${folder}/pid`, String(child.pid)); child.unref();
   for (let i = 0; !fs.existsSync(socket); i++) { if (i > 100) throw new Error('the server did not start: ' + fs.readFileSync(`${folder}/server.log`)); await new Promise((r) => setTimeout(r, 100)); }
   if (made) for (const [kind] of KINDS) fs.copyFileSync(`${made}/${kind}.txt`, `${folder}/${kind}.txt`); else content(folder);
+  const recorder = `exec ${process.execPath} ${here}/recorder.mjs ${paneLog(folder)}`;
   const program = (kind) => ['--shell=none', '--', '/bin/sh', '-c', {
+    typed: recorder, story: `cat ${folder}/colour.txt; ${recorder}`, busy: `cat ${folder}/colour.txt; ${recorder} busy`,
     shell: `PS1='%% ' exec /bin/zsh -f`,
     alternate: `cat ${folder}/alternate.txt; exec sleep 1000000`,
   }[kind] ?? `cat ${folder}/${kind}.txt; PS1='%% ' exec /bin/zsh -f`];
-  for (const [label, tabs] of LAYOUT) {
+  for (const [label, tabs] of layout) {
     let session = null;
     for (const [i, panes] of tabs.entries()) {
       const name = `${panes.join('-')}-${i}`;

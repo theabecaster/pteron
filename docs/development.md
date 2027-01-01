@@ -117,17 +117,28 @@ connections (780 kbit/s down, 330 up, 100 ms each way), against a Rex server of 
 content from this repository. It touches no other server: `server.mjs` starts it on a Unix socket in
 a folder you name and deletes it afterwards.
 
-- `node scripts/bench/link/proxy-check.mjs`: the link itself against its profile, about 40 s.
+- `node scripts/bench/link/proxy-check.mjs`: the links themselves against their profiles, and every event, about
+  4 minutes.
 - `run.mjs` with the `Harness` package: RexKit alone, on the Mac, with the app's calls in the app's
-  order. `report.mjs <results> [table|bytes|waterfall]` prints it.
-- `against.sh <worktree> <baseline results>`: another checkout's RexKit against a baseline, one
-  command, about 7 minutes. A change to what the app itself asks for (`ServerConnection`) doesn't
-  show there: the harness has its own copy of that order.
+  order. Each run has a Rex server and a link of its own. `report.mjs <results> [table|faults|bytes|waterfall]` prints it.
+- `against.sh <dev checkout> <new checkout> <results>`: two checkouts' RexKit, run by run in turns, and the
+  difference. A change to what the app itself asks for (`ServerConnection`) doesn't show there: the harness
+  has its own copy of that order.
 - `app-job.sh <content folder> <results folder>`: the app itself (a `BENCH` build with `-linkMarks`), in a
   simulator and against a server made for the batch and deleted after it. `app.mjs` runs the scenarios;
   with `--against <Pteron.app>` two builds take turns run by run, which a claim under 0.3 s needs,
   with 7 runs each: some moments have two usual values 0.3 s apart.
 - `compare.mjs <baseline> <new>`: the difference, for either kind of results.
+
+Other links are profiles of the proxy: `3gl10`, `3gl20` and `3gl30` lose packets, `edge` and `k64` are slower, `fast` is good
+5G or Wi-Fi, `none` is no link at all. `compare.mjs` judges all of them, and a change for weak links must not cost
+anything on `fast` and `none` (7 runs there: the differences are small).
+
+**Faults.** `--only faults` runs what goes wrong on a weak link: connections that are cut inside a message, reset or silently dead, a
+link that freezes, a welcome that comes late, a return from the background, at rest or in the middle of a history.
+The program in the pane (`recorder.mjs`) writes down every byte it gets, so the letters that were lost, with and
+without a notice, and those that arrived twice are counted there. A doubled letter fails the comparison whatever dev
+does. The names of the cells are at the top of `run.mjs`, what the harness does in them in `Faults.swift`.
 
 What the proxy models and what it leaves out is at the top of `proxy.mjs`.
 
