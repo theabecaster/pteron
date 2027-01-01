@@ -248,6 +248,7 @@ final class SilentSocketTests: XCTestCase {
 
     // MARK: A history that stops arriving
 
+    /// This server resends what was lost on its way; Rex refuses that RESUME, and a fresh start follows.
     func testAHistoryThatFellSilentIsResumed() async {
         let rig = WeakRig(.sockets, .threeG)
         await rig.start(history: 1000)

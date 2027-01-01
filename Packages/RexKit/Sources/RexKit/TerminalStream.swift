@@ -1592,7 +1592,7 @@ public final class TerminalStream {
 
     /// The same for a snapshot on its way. Nothing is asked: a pong would come behind the message under
     /// way, and says no more than that message does. So the socket is dropped once nothing came for the
-    /// connect deadline and then for the patience of any check, and the RESUME brings the rest.
+    /// connect deadline and then for the patience of any check.
     private func snapshotStep() -> Duration? {
         guard live, !readingPaused, let socket = ws else { return nil }
         let heard = control.dataHandshakeWait.heard()

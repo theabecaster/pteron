@@ -279,10 +279,14 @@ socket to a host whose control connection has no welcome; it waits on
 
   The text that began it was written once and is never written again. Where programs answer, this
   costs one sleeping task and no packet.
+- **Rex refuses the RESUME of a socket that swallowed output** (REJECT `0x03`, seen with Rex 1.0.1):
+  it keeps what a stream says while no socket is there, but not what it had already sent. So a dead
+  socket on which the program answered costs a fresh start, with its snapshot, and one that swallowed
+  nothing doesn't.
 - **A snapshot that falls silent** is watched from the WELCOME to its end by one timer
   (`TerminalStream.snapshotStep`), and nothing is asked: a pong would come behind the message under
   way. Nothing for 30 s (45 s on cellular), which is the connect deadline and then the patience of
-  any check, drops the socket, and the RESUME brings the rest of the same snapshot. Any message
+  any check, drops the socket, and a RESUME follows, or the fresh start after its refusal. Any message
   starts the time over, and over SSH any byte of the link. It doesn't run while reading is paused,
   nor in the background.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
