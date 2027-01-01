@@ -84,9 +84,11 @@ final class HandshakeClock {
     private(set) var expired = false
     private var task: Task<Void, Never>?
     private let expire: @MainActor () -> Void
+    /// Wakes what waits in `run`.
+    private var wake: ((any Error) -> Void)?
 
     /// Starts the one wait: when `wait` is over, `expire` runs, unless `end()` came first. `expire`
-    /// must end the socket's wait (`abort()` or `close()`), which is how the waiting side wakes.
+    /// ends the socket (`abort()` or `close()`).
     init(_ wait: ProgressWait, sleep: @escaping @MainActor (Duration) async -> Void,
          expire: @escaping @MainActor () -> Void) {
         self.expire = expire
@@ -94,8 +96,21 @@ final class HandshakeClock {
             await wait.run { await sleep(.milliseconds(Int64(($0 * 1000).rounded()))) }
             guard !Task.isCancelled, let self, self.task != nil else { return }
             self.task = nil
-            self.expired = true
-            expire()
+            self.pass()
+        }
+    }
+
+    /// The HELLO or RESUME and its answer. It throws `HandshakeTimeout` once the deadline has passed and
+    /// `CancellationError` after `end()`, and doesn't wait for the socket to say that it ended: a
+    /// URLSession task cancelled while it still opens can leave its `send` waiting for good.
+    func run(_ steps: @escaping @MainActor () async throws -> Data?) async throws -> Data? {
+        guard !expired else { throw HandshakeTimeout() }
+        return try await withCheckedThrowingContinuation { c in
+            let once = ResumeOnce(c)
+            wake = { once.resume(throwing: $0) }
+            Task {
+                do { once.resume(returning: try await steps()) } catch { once.resume(throwing: self.expired ? HandshakeTimeout() : error) }
+            }
         }
     }
 
@@ -103,14 +118,23 @@ final class HandshakeClock {
     func end() {
         task?.cancel()
         task = nil
+        wake?(CancellationError())
+        wake = nil
+    }
+
+    private func pass() {
+        expired = true
+        expire()
+        wake?(HandshakeTimeout())
+        wake = nil
     }
 
     /// Ends the wait as the deadline would, now. Nothing if it is over already.
     func expireNow() {
         guard task != nil else { return }
-        end()
-        expired = true
-        expire()
+        task?.cancel()
+        task = nil
+        pass()
     }
 }
 
@@ -122,11 +146,9 @@ extension StreamSocket {
                    sleep: @escaping @MainActor (Duration) async -> Void) async throws -> Data? {
         let deadline = HandshakeClock(wait, sleep: sleep) { [weak self] in self?.abort() }
         defer { deadline.end() }
-        do {
-            try await send(hello)
-            return try await receive()
-        } catch {
-            throw deadline.expired ? HandshakeTimeout() : error
+        return try await deadline.run {
+            try await self.send(hello)
+            return try await self.receive()
         }
     }
 }

@@ -205,6 +205,9 @@ socket to a host whose control connection has no welcome; it waits on
   `HandshakeClock`). Over SSH it starts again while the connection's bytes come, up to
   60 s in all (`ProgressWait`). One scheduled wait, ended by the first answer, inert for a stream
   that has moved on.
+  - The deadline ends the socket and the wait for it, each by itself (`HandshakeClock.run`):
+    URLSession can leave the `send` of a socket that was cancelled while it still opened waiting for
+    good, and the next try would never come.
   - A RESUME with no answer is dropped without a status 1000 close, so the server keeps the
     stream and the token stays good; the fence is already up. The stream asks the control
     connection whether the host is there (`RexControl.checkLiveness`, a ping with the pong

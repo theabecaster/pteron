@@ -2289,10 +2289,13 @@ public final class TerminalStream {
         do {
             // `stop()` or `restart()` may run during either wait. A handshake that finishes
             // after that must change nothing.
-            try await socket.send(Data(hello))
-            guard myGen == gen, !stopped else { throw CancellationError() }
-            let answer: Data?
-            if let first = opened.first { answer = try await first.value.get() } else { answer = try await socket.receive() }
+            let first = opened.first
+            let answer = try await clock.run { [weak self] in
+                try await socket.send(Data(hello))
+                guard let self, myGen == self.gen, !self.stopped else { throw CancellationError() }
+                if let first { return try await first.value.get() }
+                return try await socket.receive()
+            }
             guard let d = answer else { throw RexError.local("bad handshake") }
             over()
             try acceptWelcome([UInt8](d), gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)

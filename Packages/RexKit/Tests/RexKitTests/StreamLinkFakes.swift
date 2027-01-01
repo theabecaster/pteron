@@ -21,6 +21,8 @@ final class FakeLink: StreamLink {
         case fail
         /// Takes the handshake and answers nothing until the test does.
         case silent
+        /// The socket never opens: the HELLO or RESUME waits, and its end is told to nobody.
+        case stuck
     }
 
     private(set) var isConnected: Bool
@@ -229,12 +231,13 @@ final class FakeSocket: StreamSocket {
     func send(_ data: Data) async throws {
         if case .fail = plan { throw URLError(.notConnectedToInternet) }
         sent.append([UInt8](data))
+        if case .stuck = plan { let _: Void = await withUnsafeContinuation { _ in } }
         // Only the handshake is answered; a file's bytes after it are not.
         guard sent.count == 1 else { return onSend?(data) ?? () }
         switch plan {
         case .welcome(let keep): deliver(.success(Data(FakeLink.welcome(keepMs: keep))))
         case .reject(let reason): deliver(.success(Data([0x82, reason])))
-        case .fail, .silent: break
+        case .fail, .silent, .stuck: break
         }
     }
 

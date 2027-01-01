@@ -67,13 +67,13 @@ final class StreamHandshakeTests: XCTestCase {
 
     /// A stream that is live with its screen current, then its data socket drops and the RESUME
     /// that follows gets no answer.
-    private func silentResume(_ link: FakeLink, cellular: Bool = false) async -> Rig {
+    private func silentResume(_ link: FakeLink, _ plan: FakeLink.SocketPlan = .silent, cellular: Bool = false) async -> Rig {
         let r = rig(link, cellular: cellular)
         r.stream.start()
         await catchUp(r.stream, link)
         link.sockets[0].push([1, 2, 3, 4, 5])
         await settle()
-        link.plans = [.silent]
+        link.plans = [plan]
         link.sockets[0].drop()
         let resuming = await eventually { link.sockets.count == 2 && link.sockets[1].isResume }
         XCTAssertTrue(resuming)
@@ -196,6 +196,70 @@ final class StreamHandshakeTests: XCTestCase {
         XCTAssertEqual(link.count("data.connect"), 1)
         XCTAssertEqual(TerminalStream.retryDelays, [.seconds(3), .seconds(6), .seconds(12), .seconds(24), .seconds(30)])
     }
+
+    // MARK: A socket that is ended while it opens, and says so to nobody
+
+    func testAResumeOnASocketThatNeverOpensIsTriedAgain() async {
+        let link = FakeLink()
+        let r = await silentResume(link, .stuck)
+        r.gate.pass()
+        let live = await eventually { r.sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        XCTAssertTrue(link.sockets[1].aborted)
+        XCTAssertEqual(link.sockets.count, 3)
+        XCTAssertEqual(link.sockets.last?.isResume, true)
+        XCTAssertEqual(r.log.backoffs.filter { $0 != .seconds(30) }, [.seconds(3)], "the pause after any failed start")
+        XCTAssertEqual(link.count("data.connect"), 1)
+    }
+
+    func testAStartOnASocketThatNeverOpensIsTriedAgain() async {
+        let link = FakeLink()
+        link.plans = [.stuck]
+        let r = rig(link)
+        r.stream.start()
+        let sent = await eventually { link.sockets.first?.isHello == true }
+        XCTAssertTrue(sent)
+        r.gate.pass()
+        let live = await eventually { r.sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        XCTAssertTrue(link.sockets[0].closed)
+        XCTAssertEqual(link.sockets.count, 2)
+        XCTAssertEqual(link.count("data.connect"), 2, "a ticket is good once")
+        XCTAssertEqual(r.log.backoffs.filter { $0 != .seconds(30) }, [.seconds(3)])
+    }
+
+    /// A stream that was closed meanwhile is held until the deadline, and no longer.
+    func testAStoppedStreamIsNotKeptByASocketThatNeverOpens() async {
+        let link = FakeLink()
+        link.plans = [.stuck]
+        let control = RexControl(address: "http://127.0.0.1:9", client: ClientInfo(name: "test", version: "0", label: "test"))
+        var stream: TerminalStream? = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: "block:test")
+        let gate = DeadlineGate()
+        stream?.handshakeSleep = gate.sleep
+        stream?.start()
+        let sent = await eventually { link.sockets.first?.isHello == true }
+        XCTAssertTrue(sent)
+        weak let gone = stream
+        stream?.stop()
+        stream = nil
+        gate.pass()
+        let freed = await eventually { gone == nil }
+        XCTAssertTrue(freed)
+    }
+
+    func testAFilesHandshakeOnASocketThatNeverOpensEnds() async {
+        let socket = FakeSocket(.stuck), gate = DeadlineGate()
+        var failure: Error?
+        Task { do { _ = try await socket.handshake(Data([1]), within: 10, sleep: gate.sleep) } catch { failure = error } }
+        let waits = await eventually { gate.waiting == 1 && !socket.sent.isEmpty }
+        XCTAssertTrue(waits)
+        gate.pass()
+        let ended = await eventually { failure is HandshakeTimeout }
+        XCTAssertTrue(ended)
+        XCTAssertTrue(socket.aborted)
+    }
+
+    // MARK: The deadline
 
     func testAnAnswerJustBeforeTheDeadlineEndsIt() async {
         let link = FakeLink()
