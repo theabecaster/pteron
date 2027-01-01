@@ -547,6 +547,38 @@ public final class TerminalStream {
             endSnapshotTurn()
         }
     }
+
+    /// The pane was on screen at least once. Before that it was only loaded (`startUnseen`): nothing that is meant for
+    /// a person's screen counts for it, nothing leaves for its program, and its stream repairs nothing by itself.
+    public private(set) var wasShown = true
+    /// The stream of a pane nobody has seen ended, for whatever reason: the socket, the server's no, a snapshot that
+    /// can't be restored, a connection that isn't there. It is parked. Told in a turn of its own.
+    public var onUnseenEnded: (@MainActor () -> Void)?
+
+    /// Starts the stream of a pane that was never on screen.
+    public func startUnseen() {
+        wasShown = false
+        isOnScreen = false
+        start()
+    }
+
+    /// The pane is on screen for the first time.
+    public func firstShown() { wasShown = true }
+
+    /// What would go on by itself under a person's eyes ends here for a pane nobody has seen.
+    private func unseenEnds() -> Bool {
+        guard !wasShown else { return false }
+        park()
+        Task { [weak self] in
+            guard let self, !self.wasShown, self.stopped else { return }
+            self.onUnseenEnded?()
+        }
+        return true
+    }
+
+    /// Parked, and the server can still go on with the stream where it stopped.
+    public var canGoOn: Bool { isParked && canResume && clientSurvives }
+
     /// This stream's place among its host's fresh starts on cellular: waiting, or holding the
     /// turn until its snapshot ends. Nil on Wi-Fi, and whenever no fresh start is under way.
     private var snapshotTurn: SnapshotTurns.Turn?
@@ -603,8 +635,8 @@ public final class TerminalStream {
     public var isFenced: Bool { fence.isShown }
     /// What the person sees is what the program shows, as far as anyone can know: the stream runs, its fence
     /// is down and the control connection is there. A stream that never started has nothing that could be
-    /// behind.
-    public var isCurrent: Bool { !fence.isUp && !isOver && (link.isConnected || !live) }
+    /// behind. Of a pane that was never on screen nobody sees anything.
+    public var isCurrent: Bool { wasShown && !fence.isUp && !isOver && (link.isConnected || !live) }
     /// Moves each time the fence goes up, so whoever watched the screen for a while can tell that
     /// it was current all along.
     public var fenceCount: Int { fence.epoch }
@@ -1100,6 +1132,7 @@ public final class TerminalStream {
     /// Re-read the whole screen and open a fresh stream, also of a pane that was parked. Queued input is
     /// left to the fence, but for a Ctrl-C that was to pass it, which is dropped with all that waits.
     public func restart() {
+        if unseenEnds() { return }
         let passing = inputQueue.contains(where: \.passes)
         raiseFence()
         if passing { dropWaiting() }
@@ -1395,6 +1428,7 @@ public final class TerminalStream {
     private var retrySerial = 0
 
     private func resumeTimedOut(gen myGen: Int) {
+        if unseenEnds() { return }
         sink?.streamStatus(.reconnecting)
         waitingForControl = true
         // In the background, or with the control connection down: its verdict or its welcome
@@ -1877,6 +1911,7 @@ public final class TerminalStream {
     /// Nothing can be done until the control connection is back, or has answered after the
     /// background; `controlConnected()` or `controlAnswered()` goes on.
     private func waitForControl() {
+        if unseenEnds() { return }
         waitingForControl = true
         sink?.streamStatus(.reconnecting)
     }
@@ -2027,7 +2062,7 @@ public final class TerminalStream {
     /// read is done; see `resync()` for what that can lose or repeat. A text laid out for a size
     /// the pane no longer has is read again, `screenReads` times at most; then it is drawn as it is.
     private func readScreenAndRedraw() {
-        guard !stopped, ws != nil else { return }
+        guard !stopped, ws != nil, !unseenEnds() else { return }
         let myGen = gen
         resyncSeq += 1
         let mySeq = resyncSeq
@@ -2235,6 +2270,11 @@ public final class TerminalStream {
     /// with the control connection up, the stream itself after a growing pause.
     private func startFailed(_ error: Error, gen myGen: Int, epoch: Int) {
         guard myGen == gen, !stopped else { return }
+        if !wasShown {
+            dropEarly()
+            _ = unseenEnds()
+            return
+        }
         if link.isConnected, epoch != connectEpoch {
             dropEarly()
             // The control connection came back while this start was failing on the old one.
@@ -2607,7 +2647,7 @@ public final class TerminalStream {
             dropWhileMoving = code
             return
         }
-        if code == 4000, closesMayBeMoves() { return holdClose(code: code, gen: myGen) }
+        if code == 4000, wasShown, closesMayBeMoves() { return holdClose(code: code, gen: myGen) }
         afterDrop(code: code, gen: myGen)
     }
 
@@ -2652,13 +2692,15 @@ public final class TerminalStream {
             if inputWaits { dropWaiting(.paneChanged) } else { inputQueue = [] }
             endFence()
             sink?.streamStatus(.ended("pane closed"))
+            _ = unseenEnds()
             return
         }
+        // 1013: the server dropped the stream (e.g. too much output piled up); a resume can't work.
+        if code == 1013 { token = nil }
+        if unseenEnds() { return }
         raiseFence()
         sink?.streamStatus(.reconnecting)
         droppedAt = now()
-        // 1013: the server dropped the stream (e.g. too much output piled up); a resume can't work.
-        if code == 1013 { token = nil }
         let sleep = self.sleep, delay = resumeDelay
         Task {
             if self.resumes {
@@ -2693,6 +2735,7 @@ public final class TerminalStream {
             // No answer in time is not a refusal: the server may still have the stream.
             if error is HandshakeTimeout { return resumeTimedOut(gen: myGen) }
             if error is Refused { token = nil }
+            if unseenEnds() { return }
             await fullStart()
         }
     }
@@ -3081,16 +3124,18 @@ public final class TerminalStream {
     }
 
     /// Sends the next item, unless one is out, the queue is empty or the gate is shut (`mayLeave`). What opens
-    /// that pumps again: `controlConnected()`, and the fence as it comes down.
+    /// that pumps again: `controlConnected()`, and the fence as it comes down. So does the end of a write that went
+    /// to this pane past its stream (`InputActivity.writePast`): Rex orders no two writes that are out together.
     ///
     /// A write of text is handed to the socket before this returns (`StreamLink.start`), so it
     /// doesn't wait for a task to start, and nothing can change between its turn and its request.
     /// Where the link can't take it now, and for every item that isn't text, the request starts in
     /// a task (`request`), and goes only if nothing changed since its turn. Either way the item is in
     /// flight before its request starts, and its end goes through `finished`.
-    private func pump() {
+    func pump() {
         guard !inFlight, !isOver, let first = inputQueue.first else { return }
         if inputWaits { fenceTyped() }
+        guard !control.inputActivity.isWrittenPast(blockID) else { return }
         guard mayLeave(first) else { return }
         if let message = first.message, !message.isWanted {
             dropFirst(message)
@@ -3516,7 +3561,7 @@ public final class TerminalStream {
     /// socket's answer and for a connection, and is never sent again.
     @discardableResult
     public func send(report bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
-        guard !isOver, !fence.isShown, !bytes.isEmpty, let text = String(bytes: bytes, encoding: .utf8) else { return false }
+        guard wasShown, !isOver, !fence.isShown, !bytes.isEmpty, let text = String(bytes: bytes, encoding: .utf8) else { return false }
         let write = writeRequest(text)
         var work = Work(method: write.method, payload: write.payload)
         work.leaves = {

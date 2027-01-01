@@ -313,6 +313,7 @@ public final class RexControl {
         self.clock = clock
         self.transport = transport
         governorID = governor.register(self)
+        inputActivity.pastEnded = { [weak self] in self?.streams[$0]?.stream?.pump() }
     }
 
     /// The WebSocket origin (`wss://host[:port]`) for a server address, or nil if the address has
@@ -1524,10 +1525,10 @@ public final class RexControl {
             && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isLive } ?? false }
     }
 
-    /// The running stream of a block, whose queue every input to that pane goes through. Nil
-    /// when no pane of this connection shows the block.
+    /// The running stream of a pane that is or was on screen here, whose queue every input to that pane goes through.
+    /// Nil when no pane of this connection shows the block, and for one that was only loaded: nobody has looked at it.
     public func stream(block: String) -> TerminalStream? {
-        streams[block]?.stream
+        streams[block]?.stream.flatMap { $0.wasShown ? $0 : nil }
     }
 
     /// Whether a pane on screen has yet to be given its first screen (`TerminalStream.owesFirstScreen`).
