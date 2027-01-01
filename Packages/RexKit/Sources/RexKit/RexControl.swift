@@ -1521,11 +1521,10 @@ public final class RexControl {
     /// The data sockets that lengthen another one's patience now (`TerminalStream.isWaitedFor`), and those of them whose
     /// snapshot is on its way.
     var streamsLive: Int { streams.values.count { $0.stream?.isWaitedFor == true } }
-    var streamsLoading: Int { streams.values.count { $0.stream.map { $0.isWaitedFor && $0.isLoading } ?? false } }
+    var streamsLoading: Int { streams.values.count { $0.stream?.isLoading == true } }
 
     /// On a link that was measured to be fast, nothing but `stream` can have a large message under way: one shows
-    /// nothing before it is whole, and the others wait behind it. Panes nobody has seen don't count: a control connection
-    /// that answers as fast as the link can (`TerminalStream.askControl`) shows that they don't fill it.
+    /// nothing before it is whole, and the others wait behind it.
     func carriesOnly(_ stream: TerminalStream) -> Bool {
         link.isSlow == false && sentAt.isEmpty && (transport?.heard ?? 0) == 0
             && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isWaitedFor } ?? false }

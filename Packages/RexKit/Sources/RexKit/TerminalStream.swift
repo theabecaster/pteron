@@ -1118,9 +1118,9 @@ public final class TerminalStream {
         runSilenceWatch()
     }
 
-    /// Others give it its part of the link, and wait longer for their own bytes: not for a pane that was left and brings
-    /// nothing, and never for one that nobody has seen.
-    var isWaitedFor: Bool { live && wasShown && (isOnScreen || isLoading || now() - lastByte < Self.restLimit) }
+    /// Others give it its part of the link, and wait longer for their own bytes: not for a pane off screen that brings
+    /// nothing.
+    var isWaitedFor: Bool { live && (isOnScreen || isLoading || now() - lastByte < Self.restLimit) }
 
     /// Its snapshot is on its way.
     var isLoading: Bool { live && snapshotState != .none }
