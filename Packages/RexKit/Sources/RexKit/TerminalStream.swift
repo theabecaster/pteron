@@ -2177,9 +2177,10 @@ public final class TerminalStream {
                         times.early = true
                         do {
                             try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: true)
-                        } catch where opened.isSpare && opened.socket.firstLeft == nil && !(error is Refused || error is HandshakeTimeout)
-                                    && myGen == gen && !stopped {
-                            // It never opened, so the ticket is unused: one socket of the stream's own takes it.
+                        } catch where opened.isSpare && opened.socket.provedUnsent && myGen == gen && !stopped
+                                    && epoch == connectEpoch && mayOpen {
+                            // The HELLO never left, so the ticket is unused: one socket of the stream's own takes it.
+                            if error is HandshakeTimeout { control.checkLiveness() }
                             try await openData(hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: true)
                         }
                     } else {
@@ -2416,7 +2417,8 @@ public final class TerminalStream {
             // after that must change nothing.
             let first = opened.first
             let answer = try await clock.run { [weak self] in
-                try await socket.send(Data(hello))
+                // One that ended meanwhile is given nothing, and its end is the answer.
+                if !opened.ended { try await socket.send(Data(hello)) }
                 guard let self, myGen == self.gen, !self.stopped else { throw CancellationError() }
                 if let first { return try await first.value.get() }
                 return try await socket.receive()

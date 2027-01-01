@@ -347,32 +347,111 @@ final class SpareSocketStreamTests: XCTestCase {
         XCTAssertEqual(link.sockets.count, 0)
     }
 
-    /// Its dial fails with the HELLO waiting for it: nothing was sent, so the ticket goes on a new socket at once.
+    /// The HELLO waited for a dial that fails, or that its deadline ends: nothing was sent, so the ticket goes on a new
+    /// socket at once.
     func testOneThatNeverOpensIsAFreeMiss() async {
+        for end in ["failed", "deadline"] {
+            let link = FakeLink()
+            let (stream, sink, log, spare) = make(link, spare: end == "failed" ? .opening : .stuck)
+            spare.opened = nil
+            let deadline = DeadlineGate()
+            stream.handshakeSleep = deadline.sleep
+            stream.start()
+            let waits = await eventually { spare.given == 1 && deadline.waiting == 1 }
+            XCTAssertTrue(waits, "the HELLO is the spare's: \(end)")
+            XCTAssertEqual(link.sockets.count, 0)
+            if end == "failed" { spare.drop() } else { deadline.pass() }
+            let live = await isLive(sink)
+            XCTAssertTrue(live)
+            XCTAssertTrue(spare.closed, end)
+            XCTAssertEqual(link.sockets.count, 1, end)
+            XCTAssertEqual(link.sockets.first?.isHello, true)
+            XCTAssertEqual(stream.socketTimes.sockets, 2)
+            XCTAssertEqual(link.count("data.connect"), 1, "the same ticket")
+            XCTAssertEqual(log.backoffs, [], "no failed start: \(end)")
+            XCTAssertFalse(sink.statuses.contains { if case .failed = $0 { return true } else { return false } })
+        }
+    }
+
+    /// It ends in the turn the ticket comes: the HELLO isn't handed to it any more.
+    func testOneThatEndsAsItsTicketComesIsAFreeMiss() async {
         let link = FakeLink()
-        let (stream, sink, log, spare) = make(link, spare: .fail)
-        spare.opened = nil
+        link.held = ["data.connect"]
+        let (stream, sink, log, spare) = make(link, spare: .silent)
         stream.start()
+        let asked = await eventually { link.waitingCount == 1 }
+        XCTAssertTrue(asked)
+        link.release()
+        spare.drop()
         let live = await isLive(sink)
         XCTAssertTrue(live)
+        XCTAssertEqual(stream.socketTimes.sockets, 2)
+        XCTAssertEqual(spare.given, 0)
         XCTAssertEqual(link.sockets.count, 1)
-        XCTAssertTrue(link.sockets[0].isHello)
         XCTAssertEqual(link.count("data.connect"), 1, "the same ticket")
-        XCTAssertEqual(log.backoffs, [], "no failed start")
-        XCTAssertFalse(sink.statuses.contains { if case .failed = $0 { return true } else { return false } })
+        XCTAssertEqual(log.backoffs, [])
     }
 
     /// The free miss is one: the socket after it fails as any other.
     func testTheSocketAfterAMissFailsAsBefore() async {
         let link = FakeLink()
         link.plans = [.fail]
-        let (stream, sink, log, _) = make(link, spare: .fail)
+        let (stream, sink, log, spare) = make(link, spare: .fail)
         stream.start()
         let live = await isLive(sink)
         XCTAssertTrue(live)
+        XCTAssertEqual(spare.given, 1)
         XCTAssertEqual(log.backoffs.count, 1)
         XCTAssertEqual(link.sockets.count, 2)
         XCTAssertEqual(link.count("data.connect"), 2)
+    }
+
+    /// The connection breaks between the HELLO and its answer, on a socket that doesn't say when anything left.
+    func testAHelloThatMayHaveLeftIsNotSentAgain() async {
+        let link = FakeLink()
+        let (stream, sink, log, spare) = make(link, spare: .silent)
+        stream.start()
+        let sent = await eventually { spare.isHello }
+        XCTAssertTrue(sent)
+        XCTAssertNil(spare.firstLeft)
+        spare.drop()
+        let live = await isLive(sink)
+        XCTAssertTrue(live)
+        XCTAssertEqual(link.sockets.count, 1)
+        XCTAssertEqual(link.count("data.connect"), 2, "a ticket of its own")
+        XCTAssertEqual(log.backoffs.count, 1)
+    }
+
+    /// The control connection dropped and is back while the spare still opened: its ticket is the old connection's.
+    func testATicketOfAnEarlierConnectionIsNotUsedAgain() async {
+        let link = FakeLink()
+        let (stream, sink, log, spare) = make(link, spare: .opening)
+        spare.opened = nil
+        stream.start()
+        let waits = await eventually { spare.given == 1 }
+        XCTAssertTrue(waits)
+        link.disconnect()
+        link.connect()
+        spare.drop()
+        let live = await isLive(sink)
+        XCTAssertTrue(live)
+        XCTAssertEqual(link.count("data.connect"), 2)
+        XCTAssertEqual(link.sockets.count, 1)
+        XCTAssertEqual(log.backoffs, [], "the start it is owed")
+    }
+
+    func testAMissInTheBackgroundDialsNothing() async {
+        let link = FakeLink()
+        let (stream, _, _, spare) = make(link, spare: .opening)
+        spare.opened = nil
+        stream.start()
+        let waits = await eventually { spare.given == 1 }
+        XCTAssertTrue(waits)
+        stream.control.enteredBackground()
+        await settle()
+        XCTAssertTrue(spare.closed)
+        XCTAssertEqual(link.sockets.count, 0)
+        XCTAssertTrue(stream.waitingForControl)
     }
 
     /// A REJECT that answers a HELLO used up its ticket: the usual way, with a new one.

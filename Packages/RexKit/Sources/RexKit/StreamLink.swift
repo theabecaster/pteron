@@ -198,6 +198,9 @@ public protocol StreamSocket: AnyObject {
     /// When the first message was handed to the socket, which was open by then. Nil: it wasn't yet, or the
     /// socket can't say.
     var firstLeft: ContinuousClock.Instant? { get }
+    /// The socket is over and no message ever left on it, so none can any more: what it was given may go on another
+    /// one. False also for a socket that can't say.
+    var provedUnsent: Bool { get }
     /// The next binary message, or nil for a text message (the server sends none). Throws when
     /// the socket closes or fails.
     func receive() async throws -> Data?
@@ -218,6 +221,7 @@ public protocol StreamSocket: AnyObject {
 extension StreamSocket {
     public var opened: ContinuousClock.Instant? { nil }
     public var firstLeft: ContinuousClock.Instant? { nil }
+    public var provedUnsent: Bool { false }
 
     /// For a socket whose pong keeps its place behind the messages, as URLSession's does.
     public func pingBehindMessages() async throws { try await ping() }
@@ -279,12 +283,22 @@ private final class SocketOpening: NSObject, URLSessionWebSocketDelegate, @unche
 
     var opened: ContinuousClock.Instant? { lock.withLock { openedAt } }
     var firstLeft: ContinuousClock.Instant? { lock.withLock { left } }
+    var provedUnsent: Bool { lock.withLock { isOver && left == nil } }
+
+    /// The socket is about to be closed: what still waits for its opening never goes.
+    func close() {
+        lock.withLock {
+            isOver = true
+            waiting = []
+        }
+    }
 
     /// Calls `send` now, or as the socket opens or fails to: on URLSession's queue, whatever the main thread does.
     func whenOpen(_ send: @escaping @Sendable () -> Void) {
         let goes = lock.withLock {
-            if openedAt != nil { left = left ?? .now } else if !isOver { waiting.append(send) }
-            return openedAt != nil || isOver
+            if isOver { return true }
+            if openedAt != nil { left = left ?? .now } else { waiting.append(send) }
+            return openedAt != nil
         }
         if goes { send() }
     }
@@ -328,6 +342,7 @@ final class URLSessionStreamSocket: StreamSocket {
 
     var opened: ContinuousClock.Instant? { opening.opened }
     var firstLeft: ContinuousClock.Instant? { opening.firstLeft }
+    var provedUnsent: Bool { opening.provedUnsent }
 
     func send(_ data: Data) async throws {
         let task = task, opening = opening
@@ -351,6 +366,7 @@ final class URLSessionStreamSocket: StreamSocket {
     }
 
     func close() {
+        opening.close()
         task.cancel(with: .normalClosure, reason: nil)
         sends.end()
     }
@@ -362,6 +378,7 @@ final class URLSessionStreamSocket: StreamSocket {
     }
 
     func abort() {
+        opening.close()
         task.cancel()
         sends.end()
     }
