@@ -71,6 +71,7 @@ xcodebuild -project Pteron.xcodeproj -scheme Pteron -destination id=<simulator i
 swift test --package-path Packages/RexKit         # protocol and stream tests on macOS
 swift test --package-path Packages/RexGlance      # what the app shares with its extensions, on macOS
 swift test --package-path Packages/RexSSH         # Rex over SSH, on macOS, against a server in the process
+SSH_CHECK_REX=$(which rex) swift test --package-path Packages/RexSSH --filter SSHRexTests   # against a real Rex
 scripts/ssh-check.sh                              # Rex over SSH against a real sshd
 scripts/ssh-linux-check.sh                        # the same on Linux, with four login shells (needs Docker)
 xcodebuild -project Pteron.xcodeproj -scheme PteronWatch -destination id=<watch simulator id> \
@@ -79,6 +80,9 @@ cargo test --manifest-path Relay/Cargo.toml       # the helper
 (cd Gateway && npm ci && npx vitest run)          # the gateway
 ```
 
+- `SSHRexTests` starts a Rex server of its own on a Unix socket in a temporary folder, with its own
+  state and an empty configuration, and stops it at the end. Your server is not touched. Without
+  `SSH_CHECK_REX` the test is skipped.
 - `scripts/ssh-check.sh` starts an `sshd` of its own on 127.0.0.1 with its own keys and
   configuration in a temporary folder, and stops it at the end. It never reads `~/.ssh` or touches
   the system's `sshd`, and the server allows nothing but the tests' own sockets.

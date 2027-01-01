@@ -179,6 +179,7 @@ extension GhosttyTerminalView {
             stopKeyRepeat()
             inputState.pending = nil
             inputState.down.removeAll()
+            inputState.textKey = nil
             inputState.modeLanguage = nil
             focusChanged(false)
         }
@@ -319,7 +320,7 @@ extension GhosttyTerminalView {
     /// about 20 ms. Only a Return and an over-long line reset the shadow and tell it. One plain
     /// key (`GhosttyPlainInsertion`) is sent at once, with nothing else asked.
     func insertText(_ text: String) {
-        guard !takesNothing else { return }
+        guard !takesNothing, !repeatsHeldKey else { return }
         if takeCommandKey(text) { return }
         if text == "\n" {
             // Return ends the line: nothing on it is edited any more.
@@ -392,7 +393,7 @@ extension GhosttyTerminalView {
     }
 
     func deleteBackward() {
-        guard !takesNothing else { return }
+        guard !takesNothing, !repeatsHeldKey else { return }
         if takeCommandKey("\u{7f}") { return }
         // The keyboard's own edit: it is not told.
         let edit = inputState.document.deleteBackward()
@@ -490,6 +491,8 @@ extension GhosttyTerminalView {
             inputState.down[usage] = k
             return false
         case .textInput(let k):
+            inputState.heldOver.stop()
+            inputState.textKey = usage
             // While an input method composes, Return and Delete are its own.
             inputState.pending = composing ? nil : (usage, k)
             return false
@@ -524,6 +527,8 @@ extension GhosttyTerminalView {
 
     func hardwareKeyUp(usage: Int) {
         inputState.keyRepeat.released(usage: usage)
+        inputState.heldOver.released(usage: usage)
+        if inputState.textKey == usage { inputState.textKey = nil }
         if inputState.pending?.usage == usage { inputState.pending = nil }
         guard var k = inputState.down.removeValue(forKey: usage) else { return }
         // Empty unless the program asked the Kitty protocol for release events.
@@ -552,14 +557,29 @@ extension GhosttyTerminalView {
         isFirstResponder && window != nil && UIApplication.shared.applicationState == .active
     }
 
-    /// Keys that are down now were not typed at the screen that comes: their release says nothing.
-    func forgetKeysDown() {
+    /// Another screen comes than the one that was typed at: nothing begun there goes on. A key that is down
+    /// says nothing as it comes up and repeats no more, a drag of the space bar moves nothing more, and a
+    /// composition goes. The keyboard is told, also where nothing was typed yet, which ends dictation; words
+    /// that still come are typed as any text.
+    func letGoOfTyping() {
+        inputState.screens += 1
         stopKeyRepeat()
         inputState.pending = nil
         inputState.down.removeAll()
+        inputState.floatingCursor = nil
+        // With the keyboard elsewhere (Compose's field) nobody is told.
+        guard isFirstResponder else { return inputState.document.reset() }
+        if let usage = inputState.textKey ?? inputState.keyDown() {
+            inputState.heldOver.start(usage: usage, while: { [weak self] in self?.mayRepeatKeys ?? false }) {}
+        }
+        editInputDocument { $0.reset() }
     }
+
+    /// A key that was down as the screen changed still is: what UIKit types now is its repeat, and goes nowhere.
+    var repeatsHeldKey: Bool { inputState.heldOver.isRepeating }
 
     func stopKeyRepeat() {
         inputState.keyRepeat.stop()
+        inputState.heldOver.stop()
     }
 }
