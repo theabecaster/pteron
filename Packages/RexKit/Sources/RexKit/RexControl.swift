@@ -1241,7 +1241,6 @@ public final class RexControl {
         if unreachableForTesting == false { unreachableForTesting = nil }
         #endif
         suspended = false
-        measure { $0.away(at: clock.uptime, costly: pathExpensive) }
         guard wantConnected else { awaitsVerdict = false; return }
         guard state == .connected, task != nil else {
             // The selected host is the one the user came back for: if the breaker holds it, it
@@ -1250,6 +1249,7 @@ public final class RexControl {
             kick(.foreground)
             return
         }
+        measure { $0.away(at: clock.uptime, costly: pathExpensive) }
         startPings(gen: generation)
         let deadline = policy.wakePongDeadline(expensive: pathExpensive)
         // The socket usually fails by itself moments after the app wakes; that drop retries at once too.

@@ -250,6 +250,22 @@ final class SlowLinkTests: XCTestCase {
         XCTAssertFalse(control.linkIsSlow)
     }
 
+    /// The app is back while the connection is being made: its welcome is as good as any.
+    func testAReturnWhileConnectingLeavesTheWelcomesMeasureAlone() async {
+        path(cellular: true)
+        let control = control!
+        Task { @MainActor in try? await control.connect() }
+        await pump()
+        sockets.last.takeLastSend()
+        await clock.advance(by: 0.01)
+        control.wake()
+        await clock.advance(by: 0.02)
+        sockets.last.welcome()
+        await pump()
+        XCTAssertEqual(sockets.count, 1)
+        XCTAssertFalse(control.linkIsSlow)
+    }
+
     /// The time the phone slept is no round trip, whether the answer is heard before `wake()` or after it. And the ping
     /// of the return, for which the radio wakes, proves no slow link.
     func testTheTimeInTheBackgroundMakesNoFastLinkSlow() async throws {
@@ -272,7 +288,7 @@ final class SlowLinkTests: XCTestCase {
         }
     }
 
-    func testASlowLinkStaysSlowOverTheBackgroundAndItsWidthIsShownAnew() async {
+    func testASlowLinkStaysSlowOverTheBackgroundAndItsWidthIsShownAnew() async throws {
         for cellular in [true, false] {
             control.disconnect()
             path(cellular: cellular)
@@ -283,6 +299,10 @@ final class SlowLinkTests: XCTestCase {
             control.wake()
             XCTAssertTrue(control.linkIsSlow)
             XCTAssertEqual(control.callWidth, 4, "cellular \(cellular)")
+            await pong(after: 0.12)
+            XCTAssertTrue(control.linkIsSlow, "one trip between the limits, cellular \(cellular)")
+            for _ in 0..<2 { try await call(answeredAfter: 0.12) }
+            XCTAssertFalse(control.linkIsSlow, "the third, cellular \(cellular)")
         }
     }
 

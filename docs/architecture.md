@@ -889,8 +889,8 @@ Two words say what a link is, and each has its own uses:
   - Another route (`RexControl.pathChanged`) is measured at once, by one ping that ends no connection. Until it is
     back a fast verdict stays only from one Wi-Fi to another. The first report of the path is no change of route, and
     a lost path is no other kind of path.
-  - As the app leaves the front, and as it is back, the count begins anew. On cellular the verdict is gone, so the link
-    is slow until one trip says otherwise; on Wi-Fi it stays. The ping of the return can show a fast link and never a
+  - As the app leaves the front, and as it is back over a live connection, the count begins anew. On cellular a fast
+    verdict is gone, so the link is slow until one trip says otherwise; any other stays. The ping of the return can show a fast link and never a
     slow one: the radio may still be waking.
   - Times are taken where the socket calls back, before the main thread has its turn, and a question that left before
     the route changed, on another socket or before the app was away doesn't count.

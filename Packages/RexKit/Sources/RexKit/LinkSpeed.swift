@@ -61,7 +61,7 @@ struct LinkSpeed {
     /// keeps its verdict as if nothing had been, cellular has to show again that it is fast.
     mutating func away(at now: Double, costly: Bool) {
         forget(at: now)
-        if costly { (isSlow, isNew) = (nil, true) }
+        if costly, isSlow == false { (isSlow, isNew) = (nil, true) }
     }
 
     private mutating func forget(at now: Double) {
