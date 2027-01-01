@@ -427,7 +427,7 @@ final class SleepLog {
     /// would otherwise let typing overtake every action at once, the fence's cap and the second in
     /// which the screen keeps still, how long typed keys may wait and the silence of a checked socket,
     /// which would otherwise end every fence, what waits for it, or its socket at once.
-    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300), typedLife, longSilence]
+    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300), typedLife, longSilence, cellularSilence]
     /// Waits that do not pass until the test says so (`release`): a test whose outcome must not
     /// depend on how fast the machine is holds the wait that would race it.
     var held: Set<Duration> = []
@@ -481,6 +481,8 @@ let typedLife = Duration.seconds(ReconnectPolicy.standard.connectDeadline)
 
 /// The silence a checked socket may keep that has just worked.
 let longSilence = typedLife * 2
+/// The same on a cellular network.
+let cellularSilence: Duration = .seconds(ReconnectPolicy.standard.connectDeadlineExpensive) * 2
 
 @MainActor
 func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "", policy: ReconnectPolicy = .standard) -> (TerminalStream, SleepLog) {

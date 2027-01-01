@@ -61,8 +61,10 @@ final class StreamSnapshotTurnTests: XCTestCase {
         XCTAssertEqual(started, blocks, message, line: line)
     }
 
-    /// The snapshot of the pane whose socket was opened as number `n` arrives whole.
-    private func finishSnapshot(_ n: Int) {
+    /// The snapshot of the pane whose socket was opened as number `n` arrives whole, once the pane has asked for it.
+    private func finishSnapshot(_ n: Int) async {
+        let asked = await eventually { self.link.sockets.count > n && !self.link.sockets[n].sent.isEmpty }
+        XCTAssertTrue(asked)
         link.sockets[n].push(Wire.opening)
     }
 
@@ -87,10 +89,10 @@ final class StreamSnapshotTurnTests: XCTestCase {
         XCTAssertTrue(three)
         XCTAssertFalse(started.contains("h2"))
         // The holder's snapshot ends: the unseen pane that waited starts.
-        finishSnapshot(started.firstIndex(of: "h1")!)
+        await finishSnapshot(started.firstIndex(of: "h1")!)
         let next = await eventually { self.started.contains("h2") }
         XCTAssertTrue(next)
-        finishSnapshot(started.firstIndex(of: "h2")!)
+        await finishSnapshot(started.firstIndex(of: "h2")!)
         let free = await eventually { !self.turns.isHeld }
         XCTAssertTrue(free, "the last one gave its turn back")
         XCTAssertEqual(turns.waitingCount, 0)
@@ -113,7 +115,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         let behind = await eventually { self.turns.waitingCount == 1 }
         XCTAssertTrue(behind)
         XCTAssertTrue(link.sockets[0].closed)
-        finishSnapshot(1)
+        await finishSnapshot(1)
         await wait(["h1", "h2", "h1"])
         XCTAssertEqual(link.sockets.count, 3, "its ticket goes on a socket of its own")
         log.release(TerminalStream.attachWaitCap)
@@ -130,7 +132,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         await wait(["h1", "h2"], "it gave its place up and started")
         XCTAssertTrue(turns.isHeld, "the holder still holds")
         XCTAssertEqual(turns.waitingCount, 1, "and the other unseen pane still waits")
-        finishSnapshot(0)
+        await finishSnapshot(0)
         await wait(["h1", "h2", "h3"])
     }
 
@@ -142,7 +144,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         h1.isOnScreen = true
         await settle()
         XCTAssertEqual(started, ["h1"], "one fresh snapshot of the two is still under way")
-        finishSnapshot(0)
+        await finishSnapshot(0)
         await wait(["h1", "h2"])
     }
 
@@ -186,13 +188,13 @@ final class StreamSnapshotTurnTests: XCTestCase {
     // MARK: A turn is always given back
 
     /// With `a` holding the turn and `b` waiting, `body` happens to `a`. Then `b` must start.
-    private func holderThen(_ name: String, _ body: (TerminalStream) -> Void, line: UInt = #line) async {
+    private func holderThen(_ name: String, _ body: (TerminalStream) async -> Void, line: UInt = #line) async {
         cellular()
         let a = start("a", onScreen: false)
         start("b", onScreen: false)
         await wait(["a"], name, line: line)
         XCTAssertEqual(turns.waitingCount, 1, name, line: line)
-        body(a)
+        await body(a)
         let next = await eventually { self.started.contains("b") }
         XCTAssertTrue(next, "\(name): the turn was not given back", line: line)
     }
@@ -211,7 +213,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         await holderThen("restart") { $0.restart() }
         XCTAssertEqual(started, ["a", "b"], "b first; a waits its new turn")
         XCTAssertEqual(turns.waitingCount, 1)
-        finishSnapshot(1)
+        await finishSnapshot(1)
         await wait(["a", "b", "a"])
     }
 
@@ -226,7 +228,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
     func testAHolderWhoseSnapshotCantBeRestoredGivesTheTurnBack() async {
         await holderThen("snapshot refused") { _ in
             self.sinks["a"]?.answer = { _ in false }
-            self.finishSnapshot(0)
+            await self.finishSnapshot(0)
         }
     }
 
@@ -264,7 +266,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         b.stop()
         await settle()
         XCTAssertEqual(turns.waitingCount, 1)
-        finishSnapshot(0)
+        await finishSnapshot(0)
         await wait(["a", "c"], "c, not the pane that stopped")
     }
 
@@ -281,11 +283,11 @@ final class StreamSnapshotTurnTests: XCTestCase {
         XCTAssertFalse(link.sockets[0].closed)
         XCTAssertFalse(link.sockets[0].aborted)
         // The first one's snapshot still lands, and its late end takes nobody's turn away.
-        finishSnapshot(0)
+        await finishSnapshot(0)
         let shown = await eventually { self.streams["a"]?.isFenced == false }
         XCTAssertTrue(shown)
         XCTAssertTrue(turns.isHeld, "b still holds its own")
-        finishSnapshot(1)
+        await finishSnapshot(1)
         let free = await eventually { !self.turns.isHeld }
         XCTAssertTrue(free)
     }
