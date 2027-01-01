@@ -234,10 +234,20 @@ final class WeakRexServer {
     }
 
     /// A program in the pane writes `count` bytes now.
-    func write(_ count: Int, in block: String) {
-        for i in streams.indices where streams[i].block == block {
+    func write(_ count: Int, in block: String) { add([UInt8](repeating: 0x2e, count: count), to: block) { _ in true } }
+
+    /// Each client that shows the pane made it this wide, as its own stream says it.
+    func resize(cols: Int, in block: String) {
+        for s in streams where s.block == block {
+            let json = #"{"type":"resize","cols":\#(cols),"rows":24,"owner":"\#(s.client)"}"#
+            add(Array("\u{1b}_rex1;\(s.nonce);\(json)\u{1b}\\".utf8), to: block) { $0 == s.nonce }
+        }
+    }
+
+    private func add(_ bytes: [UInt8], to block: String, where isMeant: (UInt64) -> Bool) {
+        for i in streams.indices where streams[i].block == block && isMeant(streams[i].nonce) {
             let from = streams[i].log.count
-            streams[i].log += [UInt8](repeating: 0x2e, count: count)
+            streams[i].log += bytes
             if streams[i].speaks, let socket = streams[i].socket { say(from: from, of: i, on: socket, cut: messageBytes) }
         }
     }

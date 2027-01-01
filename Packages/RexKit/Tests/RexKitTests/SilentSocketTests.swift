@@ -432,6 +432,7 @@ final class SilentSocketTests: XCTestCase {
         s.returned()
         s.setClaimPending(true)
         s.send(text: "k")
+        rig.server.resize(cols: 60, in: "block:1")
         await rig.clock.advance(by: 0.1)
         s.resizedBehindFence()
         s.setClaimPending(false)
