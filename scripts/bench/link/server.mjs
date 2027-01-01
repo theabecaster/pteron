@@ -20,10 +20,10 @@ const REX = [process.env.REX_BIN, `${os.homedir()}/.local/bin/rex`,
 /// The server's release, as it says it.
 export const version = () => execFileSync(REX, ['version'], { encoding: 'utf8' }).split('\n')[0];
 /// One session with six long tabs beside its first: what loading them costs, in memory and to a key.
-export const LONG = [['zz-link-a', [['shell'], ...Array.from({ length: 6 }, () => ['colour'])]]];
+export const long = (kind) => [['zz-link-a', [['shell'], ...Array.from({ length: 6 }, () => [kind])]]];
 /// Three sessions, eight tabs, ten panes. The kinds: `shell` is empty, the others end in a shell too, but `alternate`.
-/// LINK_LAYOUT=long: `LONG` in its place.
-export const LAYOUT = process.env.LINK_LAYOUT === 'long' ? LONG : [
+/// LINK_LAYOUT=long: `long` in its place.
+export const LAYOUT = process.env.LINK_LAYOUT === 'long' ? long('colour') : [
   ['zz-link-a', [['shell'], ['plain'], ['colour']]],
   ['zz-link-b', [['alternate'], ['shell', 'shell'], ['shell']]],
   ['zz-link-c', [['shell', 'plain'], ['shell']]],

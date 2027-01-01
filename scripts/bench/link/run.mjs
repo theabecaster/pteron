@@ -6,7 +6,8 @@
 // types into. `--jobs`: so many runs side by side. They share nothing but the machine; 1 for `none` and
 // `fast`, whose times are short. A result file that is there is kept, so the same command goes on after a stop.
 //
-// A cell is a scenario of the harness with its pane, `switch:plain`, or how many loads a key cuts, `cut:2`, or a fault:
+// A cell is a scenario of the harness with its pane, `switch:plain`, or how many loads a key cuts, `cut:2`, or goes beside,
+// `beside:2`, of the coloured history or of the plain one, `cut:2-plain`, or a fault:
 //   <event>[<seconds>][-data|-control|-all]@<launch|half|rest|away<seconds>>[+option…]
 //   hole-data@rest   freeze10-all@half   late8-control@launch   hole-all@away20+return   calm@rest+type
 // The events are proxy.mjs's (`fault`); `calm` is none. `late` at rest ends the connections first, as a late welcome needs
@@ -18,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { startProxy, PROFILES, clock } from './proxy.mjs';
-import { start, stop, content as makeContent, version, withRecorder, paneLog, LONG } from './server.mjs';
+import { start, stop, content as makeContent, version, withRecorder, paneLog, long } from './server.mjs';
 import { measure } from './stats.mjs';
 const SCENARIOS = ['launch:shell', 'launch:plain', 'launch:colour', 'launch:alternate', 'switch:shell', 'switch:plain', 'switch:colour', 'switch:alternate', 'parked:shell', 'parked:plain', 'key:shell'];
 /// `--only faults`: the cells that matter on each link.
@@ -57,7 +58,7 @@ async function one({ harness, cell, profile, run, file, folder, content, server,
   const load = os.loadavg()[0];
   let r, proxy = null;
   try {
-    await start(folder, content, fault ? withRecorder(fault.kind) : cell.startsWith('cut') ? LONG : undefined);
+    await start(folder, content, fault ? withRecorder(fault.kind) : /^(cut|beside):/.test(cell) ? long(cell.endsWith('-plain') ? 'plain' : 'colour') : undefined);
     proxy = await startProxy({ to: `${folder}/rex.sock`, profile, tls: 'charge', deflate, seed: run });
     const log = paneLog(folder), args = fault ? ['fault', fault.kind, fault.moment, fault.options.join(',') || '-', String(LIMIT[profile] ?? 110), log] : cell.split(':');
     const ask = () => process.kill(JSON.parse(fs.readFileSync(log, 'utf8').split('\n').find((l) => l.includes('"pid"'))).pid, 'SIGUSR2');
