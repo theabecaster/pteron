@@ -137,8 +137,7 @@ final class SlowSyncTests: XCTestCase {
         for stalls in [true, false] {
             let l = try await Launch(), rig = l.rig
             defer { l.stop() }
-            var loads = true
-            rig.server.loadsAhead = { loads }
+            rig.server.loadsAhead = { true }
             await l.held()
             l.pane.stop()
             await l.steps.pass()
@@ -152,7 +151,7 @@ final class SlowSyncTests: XCTestCase {
             if stalls {
                 await l.steps.pass(140)
             } else {
-                loads = false
+                rig.server.loadsAhead = { false }
                 await l.steps.pass()
             }
             await assertWhole(rig, stalls ? "eight seconds" : "nothing loads any more")
