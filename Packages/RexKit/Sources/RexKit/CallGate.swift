@@ -25,8 +25,8 @@ public final class CallGate {
     @MainActor private final class Place { var hasAsked = false }
     @TaskLocal private static var place: Place?
 
-    /// Whether the call made now is the one a read of a measured gate has its place for: what it starts besides, or makes of the
-    /// answer, is no read of the gate. True once for each place.
+    /// Whether the call made now is the one a read of a measured gate has its place for: what it starts besides, or
+    /// makes of the answer, is no read of the gate. True once for each place.
     static func takesPlace() -> Bool {
         guard let place, !place.hasAsked else { return false }
         place.hasAsked = true
