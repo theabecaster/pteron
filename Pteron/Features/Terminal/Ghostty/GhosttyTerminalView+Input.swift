@@ -205,8 +205,9 @@ extension GhosttyTerminalView {
     func sayFocus(_ moment: ProgramFocus.Moment) {
         guard !focusUntold, let gained = programFocus.due(at: moment) else { return }
         let report = core.input.focusReport(gained: gained)
-        guard !report.isEmpty else {
-            // A program that doesn't ask is told nothing, now or later for this change.
+        guard !report.isEmpty, gained || programFocus.hasGained else {
+            // A program that doesn't ask is told nothing, now or later for this change. Nor is one told
+            // of a loss that never heard it had the focus.
             programFocus.told(gained)
             return
         }
@@ -221,7 +222,7 @@ extension GhosttyTerminalView {
         let taken = engineDelegate.engineSendFocusGained(report) { [weak self] in
             self?.programFocus.gainedLeft(at: CACurrentMediaTime())
         }
-        if taken { programFocus.told(true) } else { programFocus.gainedDropped() }
+        if taken { programFocus.toldGained() } else { programFocus.gainedDropped() }
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {

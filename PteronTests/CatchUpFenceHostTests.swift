@@ -339,17 +339,31 @@ final class CatchUpFenceHostTests: XCTestCase {
         leave(host)
     }
 
-    func testAPaneThatIsNotInFrontSaysSoWhenTheFenceComesDown() {
+    /// Somebody at the computer may use that program: it must not hear that it lost the focus from a
+    /// phone that never gave it any. Each time the stream is back counts, and on screen or not.
+    func testAPaneThatNeverSaidItWasInFrontSaysNothingWhenTheFenceComesDown() {
         let (host, stream) = makeHost()
         host.term.feed(text: "\u{1b}[?1004h")
         host.term.core.sync()
-        // Not in front. Whether the program knows is not known: an earlier report may have
-        // been dropped with a parked stream's queue.
+        for round in 1...2 {
+            stream.start()
+            stream.fence.reset()
+            XCTAssertFalse(stream.hasPendingInput, "round \(round)")
+            stream.stop()
+        }
+        // In front at last, it says so, and from then on also that it left.
+        stream.start()
+        stream.fence.reset()
+        bringToFront(host)
+        XCTAssertTrue(stream.hasPendingInput)
+        XCTAssertTrue(host.term.programFocus.said)
+        stream.stop()
+        host.isActive = false
         stream.start()
         stream.fence.reset()
         XCTAssertTrue(stream.hasPendingInput)
-        XCTAssertFalse(host.term.programFocus.said)
         stream.stop()
+        leave(host)
     }
 
     func testNoFocusReportForAProgramThatNeverAsked() {
