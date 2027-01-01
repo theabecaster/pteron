@@ -1101,8 +1101,9 @@ public final class TerminalStream {
         runSilenceWatch()
     }
 
-    /// Off screen, and it brings nothing: it takes no part of the link that another stream would have to wait for.
-    var isUnseenAndQuiet: Bool { !isOnScreen && !isLoading && now() - lastByte >= Self.restLimit }
+    /// Others give it its part of the link, and wait longer for their own bytes: not for a pane that was left and brings
+    /// nothing, and never for one that nobody has seen.
+    var isWaitedFor: Bool { live && wasShown && (isOnScreen || isLoading || now() - lastByte < Self.restLimit) }
 
     /// Its snapshot is on its way.
     var isLoading: Bool { live && snapshotState != .none }
@@ -1659,6 +1660,10 @@ public final class TerminalStream {
         check = nil
         socket.abort()
     }
+
+    /// The control connection is lost, however that came, and nothing was tried again yet. A pane nobody has seen has no
+    /// part in what follows: its stream ends here, and the server can go on with it later.
+    func controlLost() { _ = unseenEnds() }
 
     /// The control connection's ping passed its deadline and waits on (`RexControl.controlLate`),
     /// because bytes come on some socket of the computer. That says nothing about this one: the
@@ -2269,7 +2274,7 @@ public final class TerminalStream {
                     }
                     break
                 } catch let refused as Refused
-                            where failedStarts == 0 && Self.retriesHello(reason: refused.reason, attempt: busyRetries) {
+                            where wasShown && failedStarts == 0 && Self.retriesHello(reason: refused.reason, attempt: busyRetries) {
                     // The old socket's close hasn't reached the server yet. A refused HELLO used
                     // up its ticket, so each try gets a new one. Past the limit it is a failure,
                     // and the starts that follow a failure ask once each: a terminal that is

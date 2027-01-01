@@ -164,6 +164,39 @@ final class StreamUnseenTests: XCTestCase {
         }
     }
 
+    /// The server still has the old socket. A pane on screen asks again for a moment (`busyRetryLimit`).
+    func testABusyTerminalIsNotAskedAgain() async {
+        link.plans = Array(repeating: .reject(TerminalStream.busyReason), count: 10)
+        let s = stream()
+        s.startUnseen()
+        await staysEnded(s, sockets: 1)
+    }
+
+    /// Only the control connection is lost, with an answer: the data socket is as alive as before.
+    func testTheEndOfTheControlConnectionEndsItBeforeTheNextOneIsTried() async {
+        let sockets = FakeControlSockets()
+        control = RexControl(address: "https://desk.example.ts.net", client: ClientInfo(name: "test", version: "0", label: "test"),
+                             clock: FakeControlClock(), transport: sockets)
+        let connecting = Task { [control] in try? await control!.connect() }
+        let asked = await eventually { sockets.count == 1 && sockets.last.isWaitingToReceive }
+        XCTAssertTrue(asked)
+        sockets.last.welcome()
+        await connecting.value
+        let s = await loaded()
+        let pings = link.sockets[0].pings
+        sockets.last.closeCode = .goingAway
+        sockets.last.failReceive()
+        let dropped = await eventually { self.control.state != .connected }
+        XCTAssertTrue(dropped)
+        XCTAssertFalse(s.isLive, "in the turn of the loss")
+        XCTAssertEqual(sockets.count, 1, "no other attempt was made yet")
+        link.connect()
+        await staysEnded(s, sockets: 1)
+        XCTAssertEqual(link.sockets[0].pings, pings)
+        XCTAssertTrue(s.canGoOn)
+        control.disconnect()
+    }
+
     func testWithoutAConnectionItDoesNotWaitForOne() async {
         link.disconnect()
         let s = stream()

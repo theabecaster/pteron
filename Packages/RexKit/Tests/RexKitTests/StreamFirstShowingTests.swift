@@ -266,13 +266,30 @@ final class StreamFirstShowingTests: XCTestCase {
 
     // MARK: Who shares the link
 
-    func testQuietStreamsOffScreenDontCountForTheOthersPatience() async {
-        await load()
-        XCTAssertEqual(s.control.streamsLive, 1, "it brought bytes a moment ago")
+    /// A pane that waits for its own socket gives it as long with panes loaded ahead as without.
+    func testPanesAheadLengthenNobodysPatience() async {
+        s.startUnseen()
+        await wait("the HELLO") { self.link.sockets.last?.isHello == true }
+        await wait("its snapshot to be on its way") { self.s.isLive }
+        XCTAssertEqual(s.control.streamsLoading, 0)
+        XCTAssertEqual(s.control.streamsLive, 0)
+        await catchUp(s, link)
+        await settle()
+        XCTAssertEqual(s.control.streamsLive, 0, "though it brought bytes a moment ago")
+        s.firstShown()
+        XCTAssertEqual(s.control.streamsLive, 1)
+    }
+
+    func testAPaneThatWasLeftCountsOnlyWhileItBringsSomething() async {
+        s.start()
+        await catchUp(s, link)
+        await settle()
+        s.isOnScreen = false
+        XCTAssertEqual(s.control.streamsLive, 1)
         let later = ContinuousClock.now + .seconds(11)
         s.now = { later }
         XCTAssertEqual(s.control.streamsLive, 0)
-        s.firstShown()
+        s.isOnScreen = true
         XCTAssertEqual(s.control.streamsLive, 1)
     }
 }

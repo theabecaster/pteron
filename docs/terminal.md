@@ -282,7 +282,7 @@ socket to a host whose control connection has no welcome; it waits on
      prompt that the program wrote since. The control connection is asked too, once.
   3. 10 s after the first ping the socket is dropped, and its patience cut short, only where nothing
      else explains the silence (`RexControl.carriesOnly`): the link was measured to be fast, this is
-     the connection's only live stream, no call is out, nothing shares the connection (so not over
+     the connection's only live stream but for panes nobody has seen and quiet ones off screen, no call is out, nothing shares the connection (so not over
      SSH), and the control connection answered within a round trip and 150 ms. A message shows
      nothing before it is whole, and after an outage each connection recovers in its own time.
 
@@ -661,11 +661,16 @@ is not a cold start.
     Only the view that is about to show it finds it (`hostToShow`).
   - What its program copies is dropped where it is parsed (`GhosttyClipboard.setDeaf`), until the pane is current for the
     first time. A copy made before that never reaches the pasteboard later.
-  - Its stream repairs nothing by itself. A lost socket, a refused RESUME, a snapshot that can't be restored, a lost
-    connection or a move ends it, and `TerminalStream.onUnseenEnded` says so. The pane then parks if it has a screen and
-    the server can go on with the stream, and else it is let go. It never falls back to reading the screen.
-  - An answer from the watch goes past the stream while there is none to use. If the pane is shown before that write is
-    answered, what is typed waits for it (`InputActivity.writePast`).
+  - Its stream repairs nothing by itself. A lost socket, a refused RESUME, a terminal that is busy, a snapshot that can't
+    be restored, a move, or the end of the control connection before the next attempt at one
+    (`TerminalStream.controlLost`) ends it, and `TerminalStream.onUnseenEnded` says so. The pane then parks if it has a
+    screen and the server can go on with the stream, and else it is let go. It never falls back to reading the screen. A
+    pane that is shown in the very turn of that end starts its stream again.
+  - It lengthens nobody's patience (`TerminalStream.isWaitedFor`) and takes no turn for its snapshot (`SnapshotTurns`).
+  - An answer from the watch or a notification goes past the stream while there is none to use, or over a short connection
+    of its own. If the pane is shown before that write is answered, what is typed waits for it
+    (`InputActivity.writePast`), also when the job no longer does. Over the short connection that wait ends after 30 s
+    at the latest (`OneShotActionChannel.close`).
 - **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
   doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
   show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same
