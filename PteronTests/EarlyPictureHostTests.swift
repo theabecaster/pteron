@@ -136,9 +136,8 @@ final class EarlyPictureHostTests: XCTestCase {
         host.early.make = { maker.asked.append(($0, $1, $2)) }
         host.early.later = { _, _ in looks += 1 }
 
-        rig.fake.slowDown(to: 0.2)
+        rig.on3G()
         server.start()
-        control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
         await wait("the stream to ask for its ticket") { rig.fake.count("data.connect") >= 1 && stream.isFenced }
         let source = GhosttyCore(cols: 40, rows: 10)
         source.feed(Array("$ ".utf8))
@@ -152,13 +151,12 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual(looks, 0)
 
         // A fast 5G: whether it carries the history fast too shows only as the history comes.
-        rig.fake.slowDown(to: 0)
+        control.tripForTesting = 0.02
         _ = try? await control.call("session.list")
-        await wait("a fast answer") { !control.linkIsSlow }
+        XCTAssertFalse(control.linkIsSlow)
         XCTAssertNil(host.early.linkIsSlow())
-        control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
-        _ = try? await control.call("session.list")
-        await wait("Wi-Fi") { host.early.linkIsSlow() == false }
+        rig.on3G(false)
+        XCTAssertEqual(host.early.linkIsSlow(), false, "Wi-Fi")
     }
 
     /// The snapshot up to READY.

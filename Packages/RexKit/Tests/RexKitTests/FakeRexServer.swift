@@ -90,7 +90,8 @@ final class FakeRexServer: @unchecked Sendable {
     private var replies: [String: Reply] = [:]
     private var fallback: Reply = .error(code: "method_not_found", status: 404)
     private var delays: [String: Double] = [:]
-    private var trip = 0.0
+    private var holds: Set<String> = []
+    private var held: [() -> Void] = []
     private var handler: (@Sendable (Request) -> Reply?)?
     private var hellos: [JSONObject] = []
     private var helloBytes: [Int] = []
@@ -117,8 +118,7 @@ final class FakeRexServer: @unchecked Sendable {
         self.features = features
         self.maxMessageBytes = maxMessageBytes
         let ws = NWProtocolWebSocket.Options()
-        // Answered here, as late as everything else (`slowDown`).
-        ws.autoReplyPing = false
+        ws.autoReplyPing = true
         // Takes any message, so that it can close for one over the limit itself.
         ws.maximumMessageSize = 64 * 1024 * 1024
         ws.setClientRequestHandler(queue) { protocols, _ in
@@ -173,8 +173,15 @@ final class FakeRexServer: @unchecked Sendable {
     func reply(_ method: String, _ result: JSONObject) { reply(method, .result(result)) }
     /// Answers to this method, "hello" for the welcome, leave that many seconds late. 0 answers at once again.
     func delay(_ method: String, seconds: Double) { queue.sync { delays[method] = seconds } }
-    /// The link's round trip: the welcome, every answer and every pong come that many seconds late at least.
-    func slowDown(to seconds: Double) { queue.sync { trip = seconds } }
+    /// The answers to these methods stay here until `release()`, which sends them in order and holds no more.
+    func hold(_ methods: [String]) { queue.sync { holds = Set(methods) } }
+    func release() {
+        queue.sync {
+            holds = []
+            for send in held { send() }
+            held = []
+        }
+    }
     /// What a method without an entry gets. A real server says `method_not_found`.
     func replyOtherwise(_ reply: Reply) { queue.sync { fallback = reply } }
     /// Asked first for every request; nil falls through to the table.
@@ -232,14 +239,9 @@ final class FakeRexServer: @unchecked Sendable {
 
     private func receive(_ c: NWConnection) {
         reading += 1
-        c.receiveMessage { [weak self] data, context, _, error in
+        c.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             self.reading -= 1
-            let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
-            if error == nil, meta?.opcode == .ping {
-                self.late(0) { self.sendFrame(c, .pong, data ?? Data()) }
-                return self.receive(c)
-            }
             self.frames += 1
             if error == nil, self.takesUpload(c, data ?? Data()) { return }
             guard error == nil, let data else {
@@ -277,7 +279,7 @@ final class FakeRexServer: @unchecked Sendable {
                 if let r = self.serverRevision { w["api_server_revision"] = r }
                 if let f = self.features { w["features"] = f }
                 let text = JSONCodec.encode(w)
-                self.late(self.delays["hello"] ?? 0) { self.sendText(c, text) }
+                self.answer(c, text, after: self.delays["hello"])
             case "request":
                 let req = Request(method: m.str("method") ?? "", payload: m.obj("payload") ?? [:])
                 self.received.append(req)
@@ -290,7 +292,11 @@ final class FakeRexServer: @unchecked Sendable {
                 case .none: self.receive(c); return
                 }
                 let text = JSONCodec.encode(out)
-                self.late(self.delays[req.method] ?? 0) { self.sendText(c, text) }
+                if self.holds.contains(req.method) {
+                    self.held.append { self.sendText(c, text) }
+                } else {
+                    self.answer(c, text, after: self.delays[req.method])
+                }
             default:
                 break
             }
@@ -321,18 +327,15 @@ final class FakeRexServer: @unchecked Sendable {
         return true
     }
 
-    /// Runs `body` after `delay` or the link's round trip, whichever is longer.
-    private func late(_ delay: Double, _ body: @escaping @Sendable () -> Void) {
-        let wait = max(delay, trip)
-        if wait > 0 { queue.asyncAfter(deadline: .now() + wait, execute: body) } else { body() }
+    private func answer(_ c: NWConnection, _ text: String, after late: Double?) {
+        guard let late, late > 0 else { return sendText(c, text) }
+        queue.asyncAfter(deadline: .now() + late) { self.sendText(c, text) }
     }
 
-    private func sendText(_ c: NWConnection, _ text: String) { sendFrame(c, .text, Data(text.utf8)) }
-
-    private func sendFrame(_ c: NWConnection, _ opcode: NWProtocolWebSocket.Opcode, _ data: Data) {
-        let meta = NWProtocolWebSocket.Metadata(opcode: opcode)
-        let ctx = NWConnection.ContentContext(identifier: "frame", metadata: [meta])
-        c.send(content: data, contentContext: ctx, completion: .idempotent)
+    private func sendText(_ c: NWConnection, _ text: String) {
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let ctx = NWConnection.ContentContext(identifier: "text", metadata: [meta])
+        c.send(content: Data(text.utf8), contentContext: ctx, completion: .idempotent)
     }
 
     private func sendClose(_ c: NWConnection, code: UInt16, reason: String) {

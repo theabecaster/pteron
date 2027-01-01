@@ -154,8 +154,7 @@ final class PortsTests: XCTestCase {
         _ = await eventually { r.fake.count(Self.ports) == 4 }
         XCTAssertEqual(r.server.syncCalls.total, 0, "on Wi-Fi nothing goes through the gate")
 
-        r.fake.slowDown(to: 0.2)
-        r.server.control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+        r.on3G()
         r.fake.forget()
         r.fake.dropAll()
         _ = await eventually { r.server.connectionSerial == 2 && r.fake.count(Self.ports) == 4 }

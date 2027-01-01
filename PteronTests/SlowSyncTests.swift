@@ -68,17 +68,16 @@ final class SlowSyncTests: XCTestCase {
             pane.start()
         }
 
-        /// Every answer takes a fifth of a second.
         func connectOn3G() {
-            rig.fake.slowDown(to: 0.2)
-            connectOnCellular()
+            rig.on3G()
+            rig.server.start()
         }
 
-        /// As fast as the link is: 5G, if nothing slows it down.
-        func connectOnCellular() {
+        /// On cellular, with trips as quick as 5G's.
+        func connectOn5G() {
+            rig.on3G()
+            rig.server.control.tripForTesting = 0.02
             rig.server.start()
-            // In the turn that starts it, so the first welcome finds it.
-            rig.server.control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
         }
 
         /// Connected over 3G, with the sync waiting for the pane.
@@ -171,7 +170,7 @@ final class SlowSyncTests: XCTestCase {
         let l = try await Launch(), rig = l.rig
         defer { l.stop() }
         l.showPane()
-        if cellular { l.connectOnCellular() } else { rig.server.start() }
+        if cellular { l.connectOn5G() } else { rig.server.start() }
         await rig.settle()
         XCTAssertEqual(rig.server.control.onExpensivePath, cellular)
         XCTAssertFalse(rig.server.control.linkIsSlow)
@@ -230,12 +229,13 @@ final class SlowSyncTests: XCTestCase {
         for cellular in [false, true] {
             let l = try await Launch(), rig = l.rig
             defer { l.stop() }
-            rig.fake.slowDown(to: 0.25)
             l.showPane()
-            if cellular { l.connectOnCellular() } else { rig.server.start() }
+            if cellular { rig.on3G() }
+            rig.server.control.tripForTesting = 0.25
+            rig.server.start()
             await l.steps.pass()
             XCTAssertEqual(others(rig), [])
-            rig.fake.slowDown(to: 0)
+            rig.server.control.tripForTesting = 0.02
             _ = try? await rig.server.control.call("session.list")
             XCTAssertFalse(rig.server.control.linkIsSlow)
             XCTAssertEqual(rig.server.syncCalls.limit, 16)
@@ -307,12 +307,13 @@ final class SlowSyncTests: XCTestCase {
     func testNothingIsReadInTheBackgroundAlsoWithNothingToWaitFor() async throws {
         let l = try await Launch()
         defer { l.stop() }
-        l.rig.fake.delay("session.attach", seconds: 0.5)
+        l.rig.fake.hold(["session.attach"])
         l.rig.server.readNow()
         l.connectOn3G()
         let out = await eventually { l.rig.fake.count("session.attach") == 2 }
         XCTAssertTrue(out)
         l.rig.server.enteredBackground()
+        l.rig.fake.release()
         l.rig.server.scheduleResync(after: 0)
         let ended = await eventually { !l.rig.server.syncing }
         XCTAssertTrue(ended)
@@ -339,21 +340,19 @@ final class SlowSyncTests: XCTestCase {
                 defer { l.stop() }
                 rig.setSessions((1...8).map { "session:\($0)" })
                 let late = step.hasSuffix("program_status") ? ["program_status", "title", "process"].map { "\(Self.terminal).\($0)" } : [step]
-                for m in late { rig.fake.delay(m, seconds: 1) }
+                rig.fake.hold(late)
                 rig.server.readNow()
                 if slow { l.connectOn3G() } else { rig.server.start() }
-                // On a slow link so many at least: all that have their turn, as wide as the gate is by then.
-                let left = await eventually {
-                    rig.fake.requests.count >= out && (!slow || rig.fake.requests.count == 1 + rig.server.syncCalls.total)
-                }
+                // At the gate the next read waits behind them: it has asked for its turn, and the first call asks for none.
+                let waits = slow && step != "session.bootstrap"
+                let left = await eventually { rig.fake.requests.count == out && (!waits || rig.server.syncCalls.total == out) }
                 XCTAssertTrue(left, why)
                 if background { rig.server.enteredBackground() } else { rig.server.scheduleResync(after: 0) }
-                let sent = rig.fake.requests.count
-                for m in late { rig.fake.delay(m, seconds: 0) }
+                rig.fake.release()
                 let ended = await eventually { background ? !rig.server.syncing : rig.fake.count("session.bootstrap") == 2 }
                 XCTAssertTrue(ended, why)
                 let all = rig.fake.requests.map(\.method)
-                XCTAssertEqual(background ? all.count : all.lastIndex(of: "session.bootstrap"), sent, why)
+                XCTAssertEqual(background ? all.count : all.lastIndex(of: "session.bootstrap"), out, why)
                 if background { rig.server.resume(fromBackground: true) }
                 let whole = await eventually { rig.server.agentsCurrent && !rig.server.syncing }
                 XCTAssertTrue(whole, why)
@@ -370,18 +369,16 @@ final class SlowSyncTests: XCTestCase {
             let l = try await Launch(), rig = l.rig, ports = "\(Self.terminal).ports"
             defer { l.stop() }
             rig.setSessions((1...8).map { "session:\($0)" })
-            rig.fake.delay(ports, seconds: 1)
+            rig.fake.hold([ports])
             rig.server.readNow()
             if slow { l.connectOn3G() } else { rig.server.start() }
-            let out = await eventually { rig.fake.count(ports) >= 4 && rig.fake.count("client.keymap") == 1 && !rig.server.syncing }
+            let out = await eventually { rig.fake.count(ports) == 4 && rig.fake.count("client.keymap") == 1 && !rig.server.syncing }
             XCTAssertTrue(out)
             rig.server.enteredBackground()
-            let sent = rig.fake.count(ports)
-            XCTAssertLessThan(sent, 16)
-            rig.fake.delay(ports, seconds: 0)
-            let leftOut = await eventually { rig.server.portsRead.count == sent }
+            rig.fake.release()
+            let leftOut = await eventually { rig.server.portsRead.count == 4 }
             XCTAssertTrue(leftOut, "slow \(slow)")
-            XCTAssertEqual(rig.fake.count(ports), sent, "slow \(slow)")
+            XCTAssertEqual(rig.fake.count(ports), 4, "slow \(slow)")
             rig.server.resume(fromBackground: true)
             let whole = await eventually { rig.fake.count(ports) == 16 }
             XCTAssertTrue(whole)
@@ -473,20 +470,15 @@ final class SlowSyncTests: XCTestCase {
         func reads() -> Int { rig.fake.calls(status).filter { $0.str("block_id") == "block:3a" }.count }
         l.showPane()
         await rig.connect()
-        rig.fake.slowDown(to: 0.2)
-        rig.server.control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+        rig.on3G()
         rig.server.scheduleResync(after: 0)
         await l.steps.reached()
-        rig.failStatus(["block:3a"])
-        rig.fake.delay(status, seconds: 1)
+        rig.failStatusOnce("block:3a")
         rig.fake.send(event: "session_created", ["session": ["session_id": "session:3", "label": "new"] as JSONObject])
         let shows = await eventually { rig.server.views["session:3"] != nil }
         XCTAssertTrue(shows)
         rig.server.readNow()
         await l.steps.pass()
-        let first = await eventually { reads() == 1 }
-        XCTAssertTrue(first)
-        rig.failStatus([])
         let second = await eventually { rig.server.currentMeta("block:3a")?.statuses["claude"] != nil }
         XCTAssertTrue(second)
         XCTAssertEqual(reads(), 2)
