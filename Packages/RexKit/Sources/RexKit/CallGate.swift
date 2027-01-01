@@ -21,11 +21,11 @@ import Foundation
 /// sync depends on another's place.
 @MainActor
 public final class CallGate {
-    /// What a sync's read has of the gate while it is out.
+    /// What a read has of a measured gate while it is out.
     @MainActor private final class Place { var hasAsked = false }
     @TaskLocal private static var place: Place?
 
-    /// Whether the call made now is the one a sync's read has its place for: what it starts besides, or makes of the
+    /// Whether the call made now is the one a read of a measured gate has its place for: what it starts besides, or makes of the
     /// answer, is no read of the gate. True once for each place.
     static func takesPlace() -> Bool {
         guard let place, !place.hasAsked else { return false }
@@ -48,6 +48,7 @@ public final class CallGate {
     /// Calls for the user under way now. They never wait.
     public private(set) var userInFlight = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let isMeasured: Bool
 
     public enum Priority: Sendable {
         /// A sync's read: at most `limit` at once, in the order asked.
@@ -56,8 +57,11 @@ public final class CallGate {
         case user
     }
 
-    public init(limit: Int = ReconnectPolicy.standard.syncCalls) {
+    /// `isMeasured`: its reads show how many calls the connection takes at once (`RexControl.callWidth`), which a
+    /// connection's one gate that follows that width asks for.
+    public init(limit: Int = ReconnectPolicy.standard.syncCalls, isMeasured: Bool = false) {
         self.limit = max(1, limit)
+        self.isMeasured = isMeasured
     }
 
     /// A sync read is under way or waits its turn.
@@ -80,7 +84,7 @@ public final class CallGate {
         }
         await enter()
         defer { leave() }
-        return try await Self.$place.withValue(Place()) { try await body() }
+        return try await Self.$place.withValue(isMeasured ? Place() : nil) { try await body() }
     }
 
     /// Runs `body` for every item, starting them in the items' order with at most `limit` under
@@ -91,7 +95,7 @@ public final class CallGate {
         for item in items {
             await enter()
             tasks.append(Task { @MainActor in
-                await Self.$place.withValue(Place()) { await body(item) }
+                await Self.$place.withValue(self.isMeasured ? Place() : nil) { await body(item) }
                 self.leave()
             })
         }

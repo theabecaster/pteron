@@ -63,7 +63,7 @@ final class SlowLinkTests: XCTestCase {
 
     /// The gate of a sync's reads, as wide as the connection says.
     private func gate() -> CallGate {
-        let gate = CallGate(limit: control.callWidth)
+        let gate = CallGate(limit: control.callWidth, isMeasured: true)
         control.onCallWidth = { gate.limit = $0 }
         return gate
     }
@@ -491,6 +491,10 @@ final class SlowLinkTests: XCTestCase {
             await answer(one)
         }
         XCTAssertEqual(control.callWidth, 8, "one after the other shows nothing")
+        let elsewhere = await send(8, through: CallGate(limit: 8))
+        await clock.advance(by: 0.2)
+        await answer(elsewhere)
+        XCTAssertEqual(control.callWidth, 8, "another gate's reads")
         let long = await send(8, "block_creator.list", through: gate)
         await clock.advance(by: 0.2)
         await answer(long)

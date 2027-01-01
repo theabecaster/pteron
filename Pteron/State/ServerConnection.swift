@@ -445,7 +445,7 @@ final class ServerConnection: Identifiable {
     /// the link shows that it takes (`RexControl.callWidth`, followed live): one call for each session, three for
     /// each pane and one for each pane's ports don't go out in one turn there. On a fast link nothing goes
     /// through it. What the user does never waits here.
-    @ObservationIgnored let syncCalls = CallGate()
+    @ObservationIgnored let syncCalls = CallGate(isMeasured: true)
     /// When predicted echo is on for this computer's panes: the round trip of the writes typing
     /// makes, shared by its panes because they share the control connection (`EchoGate`). It
     /// starts again on every connect and every change of route (`EchoGate.follow`).
