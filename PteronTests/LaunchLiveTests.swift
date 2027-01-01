@@ -200,7 +200,9 @@ final class LaunchLiveTests: XCTestCase {
     }
 
     func testUnderAnEarlyPictureAlsoOneThatFadesItWaits() async throws {
-        let r = try rig(), (host, display, word) = try await drawn(r), picture = UIView()
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        let picture = EarlyPictureView(.init(image: UIImage(), size: CGSize(width: 360, height: 300), cursorRow: 3, rowHeight: 15),
+                                       paneWidth: 360, coversScreen: false, background: .black)
         host.early.leaving = picture
         display.show()
         await pause()
@@ -388,7 +390,7 @@ final class LaunchLiveTests: XCTestCase {
         host.layoutIfNeeded()
         XCTAssertTrue(host.term.isFirstResponder)
         XCTAssertEqual(host.term.frame.size, size)
-        host.term.resignFirstResponder()
+        _ = host.term.resignFirstResponder()
     }
 
     /// The Mac's shortcuts go by the menus, not by the pane.

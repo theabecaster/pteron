@@ -36,7 +36,7 @@ final class EarlyPicture {
     /// The picture on show.
     fileprivate(set) var view: EarlyPictureView?
     /// The image of a picture that is over, until the live screen is drawn under it.
-    fileprivate(set) var leaving: EarlyPictureView?
+    var leaving: EarlyPictureView?
     /// The pane's touches, as long as UIKit keeps them. One that is down belongs to the screen it
     /// began on: a picture laid over it would let it open or select what is no longer seen.
     let touches = NSHashTable<UITouch>.weakObjects()
