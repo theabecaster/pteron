@@ -71,6 +71,7 @@ xcodebuild -project Pteron.xcodeproj -scheme Pteron -destination id=<simulator i
 swift test --package-path Packages/RexKit         # protocol and stream tests on macOS
 swift test --package-path Packages/RexGlance      # what the app shares with its extensions, on macOS
 swift test --package-path Packages/RexSSH         # Rex over SSH, on macOS, against a server in the process
+SSH_CHECK_REX=$(which rex) swift test --package-path Packages/RexSSH --filter SSHRexTests   # against a real Rex
 scripts/ssh-check.sh                              # Rex over SSH against a real sshd
 scripts/ssh-linux-check.sh                        # the same on Linux, with four login shells (needs Docker)
 xcodebuild -project Pteron.xcodeproj -scheme PteronWatch -destination id=<watch simulator id> \
@@ -79,6 +80,9 @@ cargo test --manifest-path Relay/Cargo.toml       # the helper
 (cd Gateway && npm ci && npx vitest run)          # the gateway
 ```
 
+- `SSHRexTests` starts a Rex server of its own on a Unix socket in a temporary folder, with its own
+  state and an empty configuration, and stops it at the end. Your server is not touched. Without
+  `SSH_CHECK_REX` the test is skipped.
 - `scripts/ssh-check.sh` starts an `sshd` of its own on 127.0.0.1 with its own keys and
   configuration in a temporary folder, and stops it at the end. It never reads `~/.ssh` or touches
   the system's `sshd`, and the server allows nothing but the tests' own sockets.
@@ -105,6 +109,27 @@ cargo test --manifest-path Relay/Cargo.toml       # the helper
 **The app drives real sessions.** A simulator connects to real Rex servers, resizes the pane you
 look at, and types into real shells. Test only in throwaway sessions you create, named `zz-…`
 (`rex new zz-test`), and close them afterwards. AGENTS.md, "Safety", has the rest.
+
+### The slow link benchmark
+
+`scripts/bench/link` measures launches, pane switches and key echo over one slow link shared by all
+connections (780 kbit/s down, 330 up, 100 ms each way), against a Rex server of its own with
+content from this repository. It touches no other server: `server.mjs` starts it on a Unix socket in
+a folder you name and deletes it afterwards.
+
+- `node scripts/bench/link/proxy-check.mjs`: the link itself against its profile, about 40 s.
+- `run.mjs` with the `Harness` package: RexKit alone, on the Mac, with the app's calls in the app's
+  order. `report.mjs <results> [table|bytes|waterfall]` prints it.
+- `against.sh <worktree> <baseline results>`: another checkout's RexKit against a baseline, one
+  command, about 7 minutes. A change to what the app itself asks for (`ServerConnection`) doesn't
+  show there: the harness has its own copy of that order.
+- `app-job.sh <content folder> <results folder>`: the app itself (a `BENCH` build with `-linkMarks`), in a
+  simulator and against a server made for the batch and deleted after it. `app.mjs` runs the scenarios;
+  with `--against <Pteron.app>` two builds take turns run by run, which a claim under 0.3 s needs,
+  with 7 runs each: some moments have two usual values 0.3 s apart.
+- `compare.mjs <baseline> <new>`: the difference, for either kind of results.
+
+What the proxy models and what it leaves out is at the top of `proxy.mjs`.
 
 ## Project layout
 

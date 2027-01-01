@@ -417,7 +417,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   ([notifications.md](notifications.md), Replying from a notification).
 - **On the phone, `GlanceActions`** (`Pteron/State/GlanceActions.swift`) does three things, in
   order:
-  1. reads the pane's status records from the server, now;
+  1. reads the pane's status records from the server, now. The app's own connection can be so new that it has
+     no access to the pane's session yet, which the server refuses with `conflict`: then the app attaches the
+     session and reads once more, inside the same limit;
   2. `ActionGuard.allows`: the pane's top record is still `blocked`, has the same id, gives
      the same fingerprint, and is the very report the action names (`at`). Anything else types
      nothing;

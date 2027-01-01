@@ -707,4 +707,20 @@ final class EchoHostTests: XCTestCase {
         await wait("the answer") { !p.stream.hasPendingInput }
         XCTAssertEqual(p.link.written.joined(), "x", "sent once")
     }
+
+    /// The control connection is back, and nobody sees that the stream still catches up. ↑ comes on again by
+    /// itself as that ends, which the host isn't told.
+    func testSendComesOnAgainAfterAFenceThatNobodySaw() async {
+        let p = await pane(level: nil)
+        p.host.composeWaits()
+        XCTAssertNil(p.host.keyBar.compose.waiting)
+        p.stream.fence.raise(exact: true, quietly: true)
+        p.host.controlCameBack()
+        p.host.composeWaits()
+        XCTAssertFalse(p.stream.isFenced)
+        XCTAssertNotNil(p.host.keyBar.compose.waiting)
+        p.stream.fence.arrived()
+        await wait("Send to be on again") { p.host.keyBar.compose.waiting == nil }
+        XCTAssertTrue(p.stream.isCurrent)
+    }
 }

@@ -15,6 +15,7 @@ struct PteronApp: App {
     static let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init() {
+        LinkMarks.mark("app")  // PERF
         #if DEBUG || BENCH
         PerfProbe.cleanUpIfAsked()
         PortsLoop.runIfAsked()
@@ -36,6 +37,7 @@ struct PteronApp: App {
         _model = State(initialValue: model)
         // For an action on a notification in a launch that never shows a view.
         AppDelegate.launching(with: model)
+        LinkMarks.mark("model")  // PERF
     }
 
     /// A launch argument asked for an offline screen instead of the app: `-replay <file>` (Debug
@@ -166,9 +168,9 @@ private struct WindowRoot: View {
 
     @ViewBuilder private func root(_ window: WindowModel) -> some View {
         if window.later {
-            RootView()
+            RootView(mode: prefs.sidebarMode)
         } else {
-            RootView(launchHold: window.launchHold).launchTransition { window.savedTabs.splashOpens() }
+            RootView(launchHold: window.launchHold, mode: prefs.sidebarMode).launchTransition { window.savedTabs.splashOpens() }
         }
     }
 

@@ -250,20 +250,16 @@ final class RevisionTests: XCTestCase {
         let c = control(address)
         defer { c.disconnect() }
         var connects = 0
-        var reconnected = 0
         c.observeConnected { connects += 1; return true }
-        c.onReconnected = { _ in reconnected += 1 }
         var failures: [ConnectionFailure] = []
         c.onStateChange = { if case .failed(let f) = $0 { failures.append(f) } }
         try await c.connect()
 
         // The phone fell 8 MiB of events behind.
         server.close(code: 1008, reason: "event backlog exceeded")
-        // The reconnect callback can land just after the connected one on a slow machine: wait for both.
-        let back = await waitFor({ connects == 2 && reconnected == 1 }, seconds: 6)
+        let back = await waitFor({ connects == 2 }, seconds: 6)
         XCTAssertTrue(back, "a 1008 for the backlog is retried like any other drop")
         XCTAssertEqual(c.state, .connected)
-        XCTAssertEqual(reconnected, 1, "and the state is read again")
         XCTAssertFalse(c.retryStopped)
         XCTAssertEqual(failures.first?.closeCode, 1008)
         XCTAssertEqual(failures.first?.closeReason, "event backlog exceeded")

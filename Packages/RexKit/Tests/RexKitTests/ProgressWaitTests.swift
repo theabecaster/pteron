@@ -28,6 +28,28 @@ final class ProgressWaitTests: XCTestCase {
         }
     }
 
+    /// Cellular is reported after the dial: the wait is as if it had been known then, with bytes that come all
+    /// along, that come only after the plain deadline, and that never come.
+    func testCellularReportedAfterTheDialMovesTheDeadlineAndNotTheCap() async {
+        for (from, ends) in [(0.0, 30.0), (11, 30), (100, 15)] {
+            let clock = FakeControlClock(), sockets = FakeControlSockets()
+            clock.yields = 20
+            let control = RexControl(address: "ssh://someone@desk", client: client, clock: clock, transport: sockets, random: { 0.5 })
+            control.startConnecting()
+            control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+            await pump()
+            var waited = 0.0
+            while control.state == .connecting, waited < 100 {
+                if waited >= from { sockets.heard += 1 }
+                await clock.advance(by: 1)
+                waited += 1
+            }
+            XCTAssertEqual(waited, ends, "bytes from \(from) s on")
+            XCTAssertEqual(sockets.count, 1)
+            control.disconnect()
+        }
+    }
+
     /// A pane's and a file's handshake: both wait on a `HandshakeClock`.
     func testADataHandshakeWithBytesAndNoWelcomeEndsAtSixtySeconds() async {
         for (comes, waits) in [(true, 6), (false, 1)] {

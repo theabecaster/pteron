@@ -523,6 +523,10 @@ public final class TerminalStream {
     /// The latest one, while the sink may still be decoding or parsing it. It outlives a park.
     private var decoding: Int?
 
+    /// The pane has yet to be given its first screen: from a fresh start until its snapshot can be drawn
+    /// (READY) or its text is read, also over a RESUME that goes on with that snapshot.
+    public private(set) var owesFirstScreen = false
+
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
     /// screen while it waits its turn gives the place up and starts now.
@@ -830,8 +834,8 @@ public final class TerminalStream {
     /// The sink's screen follows the stream again before the fence is down.
     public func screenFollows() { fence.follows() }
 
-    /// Something the person began, a message that is being saved or a paste that is asked about, is meant for
-    /// the screen of this moment. If that may be behind, it keeps still from here on, as for a typed key.
+    /// Something the person began, a paste that is asked about, is meant for the screen of this moment.
+    /// If that may be behind, it keeps still from here on, as for a typed key.
     public func holdScreen() { if fence.isUp { fence.show(exact: hasScreen) } }
 
     /// The fence waits for the program's redraw for our resize: the screen stays still until it
@@ -874,6 +878,7 @@ public final class TerminalStream {
         failedStarts = 0
         attachRetries = 0
         control.streamStarted(self)
+        owesFirstScreen = true
         raiseFence()
         Task { await self.fullStart() }
     }
@@ -1387,7 +1392,7 @@ public final class TerminalStream {
     /// nothing shows of a message before it is whole: 8 s at 8 KB/s, and panes that share a slow link can
     /// each have one under way. So a return has its short patience only outside a snapshot.
     private var patience: Duration {
-        let deadline = Duration.seconds(control.dataHandshakeWait.seconds)
+        let deadline = Duration.seconds(control.dataHandshakeWait.seconds())
         guard check?.after == .wake else { return deadline * 2 }
         return snapshotState == .none ? wakeTimeout : max(wakeTimeout, deadline)
     }
@@ -1651,6 +1656,7 @@ public final class TerminalStream {
                 return true
             }
         } else if ok {
+            if case .ready = part { owesFirstScreen = false }
             snapshotState = .restoring
             return true
         }
@@ -1664,6 +1670,7 @@ public final class TerminalStream {
     /// The sink was given a whole screen, a snapshot or a text. It may still be decoding or parsing
     /// it: the pane has a screen only once that is done and `worked`.
     private func screenGiven(worked: @escaping @MainActor (TerminalStream) -> Bool = { _ in true }) {
+        owesFirstScreen = false
         screensGiven += 1
         let mine = screensGiven
         decoding = mine
@@ -1766,6 +1773,7 @@ public final class TerminalStream {
         if !fromSnapshot { token = nil }
         // A fresh start needs a ticket, and so the control connection. It isn't tried without.
         guard mayOpen else { waitForControl(); return }
+        owesFirstScreen = true
         let epoch = connectEpoch
         sink?.streamStatus(.connecting)
         do {
@@ -2125,6 +2133,7 @@ public final class TerminalStream {
         droppedAt = nil
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
+        if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
         failedStarts = 0
         attachRetries = 0
         live = true
@@ -2284,6 +2293,7 @@ public final class TerminalStream {
     private func afterDrop(code: Int, gen myGen: Int) {
         if code == 4000 {
             token = nil
+            owesFirstScreen = false
             closed = true
             revokeInterrupts()
             // What was typed for a pane that is gone is dropped, and the user is told.
@@ -2646,7 +2656,7 @@ public final class TerminalStream {
         guard waitEpoch != fence.epoch else { return }
         waitEpoch = fence.epoch
         waitSerial += 1
-        let mine = fence.epoch, serial = waitSerial, sleep = self.sleep, left = since + .seconds(control.dataHandshakeWait.seconds) - now
+        let mine = fence.epoch, serial = waitSerial, sleep = self.sleep, left = since + .seconds(control.dataHandshakeWait.seconds()) - now
         Task { [weak self] in
             await sleep(left)
             guard let self, self.fence.epoch == mine, self.waitSerial == serial, self.inputWaits else { return }

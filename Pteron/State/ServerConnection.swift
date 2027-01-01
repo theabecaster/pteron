@@ -331,6 +331,10 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var undoNotice: Notice.PlainID?
     /// The notice's button. Set by `AppModel`, which shows what comes back.
     @ObservationIgnored var undoAsked: (@MainActor (ServerConnection, CloseUndo.Token) -> Void)?
+    /// The server refused a sync that named sessions: the next ones name none, for as long as the app runs.
+    @ObservationIgnored private var namesNone = false
+    /// The sessions the last launch saw here, while this one has seen none (`LastTabFile`).
+    @ObservationIgnored var savedSessions: (@MainActor () -> [String])?
     /// The connection each session was last attached on.
     @ObservationIgnored private var attachedOn: [String: Int] = [:]
     /// Counts what makes the agent states stale, so a sync that began before the latest one
@@ -399,12 +403,15 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var started = false
     // Resync bookkeeping.
     @ObservationIgnored var lastSeq = 0
+    /// The sync that is due after its pause (`scheduleResync`).
     @ObservationIgnored private var resyncTask: Task<Void, Never>?
     @ObservationIgnored var syncing = false
     @ObservationIgnored private var syncAgain = false
     /// The connection (`connectionSerial`) the last full read was made on, while nothing has put
     /// it in doubt: nil from when a sync is asked for until one has read everything.
     @ObservationIgnored private var wholeRead: Int?
+    /// A sync has brought this connection's sessions and tabs.
+    @ObservationIgnored private var listed = false
     /// A read of the sessions, a pane or the hosts failed since the last sync began:
     /// what shows may be old.
     @ObservationIgnored var readFailed = false
@@ -412,6 +419,7 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var returns = 0
     @ObservationIgnored var touchedBlocks: Set<String> = []
     @ObservationIgnored var touchedSessions: Set<String> = []
+    @ObservationIgnored var sessionNews = SessionNews()
     @ObservationIgnored var creatorsTask: Task<Void, Never>?
     /// Counts creator reads, so only the newest one's answer is used.
     @ObservationIgnored private var creatorsRead = 0
@@ -446,6 +454,47 @@ final class ServerConnection: Identifiable {
     /// by the same word the cellular deadlines go by. Asked once where a batch of reads starts,
     /// so a change of path in the middle leaves the batch as it began.
     var gatesSync: Bool { control.onExpensivePath }
+    /// On a slow link a sync's reads for anything but the panes on screen wait for those panes' first
+    /// screens: so much of the wait is left on this connection, or the one being made.
+    @ObservationIgnored private(set) var holdLeft = ServerConnection.longestHold
+    static let longestHold: Duration = .seconds(3)
+    /// How long of it goes by with no pane up yet, as right after the tabs came in.
+    static let mountWait: Duration = .milliseconds(500)
+    static let holdStep: Duration = .milliseconds(50)
+    /// One step of the wait. Tests end it.
+    @ObservationIgnored var holdSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// A sync on a slow link keeps the ports' reads for its end, whoever asks for them meanwhile.
+    @ObservationIgnored var portsHeld = false
+    /// The panes that came while a sync has yet to ask for the panes' metadata, which it then asks for theirs
+    /// too. Nil at any other time.
+    @ObservationIgnored private var panesForSync: Set<String>?
+
+    /// The person went for something a sync reads: it waits for no pane, on this connection or the one being made.
+    func readNow() { holdLeft = .zero }
+
+    /// A full read may be asked for: the connection is up and the app is in front. Without either the next
+    /// connection's sync reads, or the return's.
+    private var maySync: Bool {
+        control.state == .connected && (!control.suspended || control.policy.worksInBackground)
+    }
+
+    /// Whether a read the app makes by itself for connection `serial` may leave now. Not when another sync was
+    /// asked for: that one reads it again.
+    func mayRead(on serial: Int) -> Bool { serial == connectionSerial && maySync && !syncAgain }
+
+    /// Whether a sync asks for anything more: asked before each of its steps, and by what waited its turn at the gate.
+    private func goesOn(_ sync: Sync) -> Bool { mayRead(on: sync.connection) }
+
+    /// Waits until no pane owes its first screen. False when the sync is to ask for nothing more.
+    private func firstScreens(_ sync: Sync) async -> Bool {
+        while goesOn(sync), holdLeft > .zero, control.linkIsSlow,
+              control.firstScreenOwed ?? (holdLeft > Self.longestHold - Self.mountWait) {
+            await holdSleep(Self.holdStep)
+            if goesOn(sync) { holdLeft -= Self.holdStep }
+        }
+        return goesOn(sync)
+    }
+
     /// The session of the tab on screen, when it is on this computer: a sync reads it first.
     @ObservationIgnored var shownSession: (@MainActor () -> String?)?
 
@@ -458,6 +507,8 @@ final class ServerConnection: Identifiable {
     /// Counts what makes a session list read out of date: a session event, or a full sync. Only a
     /// read that saw no change after it began is applied, so an older list never lands last.
     @ObservationIgnored var sessionListGeneration = 0
+    /// A session list that was asked for after the sync under way began is in: its order is the newer one.
+    @ObservationIgnored var listIsNewer = false
     /// Another read is owed: an event came while one was out.
     @ObservationIgnored var sessionListAgain = false
     /// The latest session drag's call, which the next one waits for (`session.move` isn't ordered).
@@ -690,13 +741,9 @@ final class ServerConnection: Identifiable {
             self?.controlChanged(st)
         }
         control.onRetryScheduled = { reporter?.retryScheduled(after: $0) }
-        control.onAttempt = { reporter?.attempt($0) }
+        control.onAttempt = { LinkMarks.mark("dial"); reporter?.attempt($0) }  // PERF: the mark
         control.onDormant = { reporter?.wentDormant() }
         control.onNote = { reporter?.note($0) }
-        control.onReconnected = { [weak self] _ in
-            // Events that happened while disconnected are lost: start over from the server's state.
-            self?.scheduleResync(after: 0)
-        }
         // No method reads a progress bar back: a dropped report clears it until the next one.
         router.on(blockEvent: "progress_report") { [weak self] _, bid in self?.dropProgress(bid) }
         // The list is read back.
@@ -726,6 +773,7 @@ final class ServerConnection: Identifiable {
         if st != .connected { prompts.onDropped?() }
         switch st {
         case .connected:
+            LinkMarks.mark("welcome")  // PERF
             connectionSerial += 1
             agentsWentStale()
             // Nothing reads the bars back, and reports from before may be stale.
@@ -738,6 +786,16 @@ final class ServerConnection: Identifiable {
             // Likewise a move's hold: the new connection's views say where the tab is.
             if !transfers.isEmpty { dropTransfers() }
             dropArrivals()
+            // Events that happened while disconnected are lost: start from the server's state. Asked for in this
+            // turn, before a pane's stream, or anything else that waited for the connection, can send.
+            lastSeq = 0
+            let sync = beginSync()
+            Task { [weak self] in
+                await self?.finish(sync)
+                #if DEBUG
+                if sync.connection == 1 { self?.dropForTesting() }
+                #endif
+            }
             panesSupportChanged()
             prompts.onConnected?(connectionSerial)
             #if DEBUG
@@ -750,6 +808,8 @@ final class ServerConnection: Identifiable {
             // Only the first attempt shows. A retry while offline keeps the offline screen as it is.
             if phase == .idle { show(.connecting) }
         case .failed(let f):
+            connectionEnded()
+            lastError = f.message
             let snap = network?.snapshot ?? .unknown
             let p = ConnectionProblem.classify(f, network: snap)
             setupSignals?(.disconnected)
@@ -761,7 +821,8 @@ final class ServerConnection: Identifiable {
                 if wake.state != .background, !waking { waking = true }
             } else if phase == .online {
                 pendingProblem = p
-                waitOutDrop()
+                // It never showed anything, and nothing brings it back by itself.
+                if control.retryStopped, !synced { show(.offline(worded(gate.observe(p)))) } else { waitOutDrop() }
             } else if graceTask == nil {
                 show(.offline(worded(gate.observe(p))))
             } else {
@@ -769,9 +830,17 @@ final class ServerConnection: Identifiable {
             }
             endRetry()
         case .idle:
+            connectionEnded()
             show(.idle)
         }
         linkChanged?()
+    }
+
+    /// The next connection's syncs wait for the panes again, unless this one never got that far.
+    private func connectionEnded() {
+        guard listed else { return }
+        listed = false
+        holdLeft = Self.longestHold
     }
 
     /// The problem as shown: the server's own, or the tunnel's while that shows and this server
@@ -891,21 +960,10 @@ final class ServerConnection: Identifiable {
         started = true
         // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt.
         tellPath(interfaceChanged: false)
-        Task {
-            // Stopped in the turn that started it: a removed computer must not connect.
-            guard started else { return }
-            do {
-                try await control.connect()
-                lastSeq = 0
-                await bootstrap()
-                #if DEBUG
-                dropForTesting()
-                #endif
-            } catch {
-                // RexControl keeps retrying with backoff; a later connect resyncs via `onReconnected`.
-                lastError = ConnectionFailure(error).message
-            }
-        }
+        LinkMarks.mark("connect")  // PERF
+        // In this turn: at a launch the first layout of the window comes behind it, and takes long. Every welcome
+        // starts a sync, and RexControl keeps retrying with backoff (`controlChanged`).
+        control.startConnecting()
     }
 
     #if DEBUG
@@ -940,7 +998,8 @@ final class ServerConnection: Identifiable {
         guard fromBackground, started else {
             start()
             guard control.state == .connected else { return }
-            if returnRead(.front) == .keep {
+            // A sync under way answers it as well: nothing was missed since that began.
+            if syncing || returnRead(.front) == .keep {
                 control.checkLiveness()
             } else {
                 scheduleResync(after: 0)
@@ -991,9 +1050,20 @@ final class ServerConnection: Identifiable {
     /// The server's state is known on a live connection: whoever waits for that hears it.
     private func tellSynced() {
         push?.serverReady(self)
-        forward?.serverSynced(self)
+        tellForward()
         treeBlocks?.serverSynced(self)
         setupSignals?(.ready)
+    }
+
+    /// The browser's forward ends on a server without tunnels. Not known yet is no such answer: while the creators'
+    /// list is on its way it hears nothing.
+    private func tellForward() {
+        guard capabilities.creators == .unknown, let read = creatorsTask else { forward?.serverSynced(self); return }
+        let serial = connectionSerial
+        Task {
+            await read.value
+            if serial == connectionSerial, control.state == .connected { tellForward() }
+        }
     }
 
     /// The phone's network changed: whatever failed may work now, so try at once.
@@ -1101,7 +1171,10 @@ final class ServerConnection: Identifiable {
     func refresh(retry: Bool = true) async {
         if retry { wanted?() }
         if control.state == .connected {
+            readNow()
             await bootstrap()
+            // Also over the new client that a refused one is left for.
+            readNow()
         } else {
             if retry { retryNow(asked: false) }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -1113,10 +1186,13 @@ final class ServerConnection: Identifiable {
     func scheduleResync(after delay: Double = 0.25) {
         wholeRead = nil
         agentsWentStale()
+        // The one under way is followed by another.
+        if syncing { syncAgain = true; return }
         resyncTask?.cancel()
         resyncTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.maySync else { return }
+            self.resyncTask = nil
             await self.bootstrap()
         }
     }
@@ -1203,9 +1279,14 @@ final class ServerConnection: Identifiable {
             rereadStatuses(sid, bid)
             return
         }
+        applyStatuses(bid, answer, heard: heard, read: reread.read)
+    }
+
+    /// Applies a pane's statuses by themselves, as read `read` gave them.
+    private func applyStatuses(_ bid: String, _ answer: BlockMeta, heard: Set<String>, read: Int) {
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
         applyRead(answer.statuses, heard: heard, to: &cur, bid)
-        takenReads[bid, default: (0, 0)].statuses = reread.read
+        takenReads[bid, default: (0, 0)].statuses = read
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur
@@ -1244,27 +1325,89 @@ final class ServerConnection: Identifiable {
         agentsKnown?()
     }
 
+    /// The most sessions a sync names in `session.bootstrap`, so that its answer, which holds a view of
+    /// each, stays well inside the 1 MiB a message may have. The rest are attached one by one.
+    static let namedSessions = 32
+
+    /// The sessions this computer had when last seen, for `session.bootstrap` to attach and answer with
+    /// their views: those on screen first. The server skips what it doesn't know, and refuses the
+    /// whole call for something that is no session id.
+    private func sessionsToName() -> [String] {
+        guard !namesNone else { return [] }
+        let hidden = hiddenSessions()
+        var seen = Set<String>()
+        let onScreen = [shownSession?()].compactMap { $0 } + (shownTabs?() ?? []).map { $0.session }
+        let known = sessions.isEmpty ? savedSessions?() ?? [] : orderedSessions.map(\.id)
+        return Array((onScreen + known).filter { $0.hasPrefix("session:") && !hidden.contains($0) && seen.insert($0).inserted }
+            .prefix(Self.namedSessions))
+    }
+
+    /// A sync whose first call has left, and how things were then.
+    private struct Sync {
+        var bootstrap: RexControl.SentCall
+        /// The call named sessions to attach.
+        var named: Bool
+        var connection: Int
+        var stale: Int
+        var change: Int
+        /// Bars reported from here on are as new as anything this sync reads.
+        var progressMark = ContinuousClock.now
+        /// Its mark in `sessionNews`.
+        var asked: Int
+    }
+
+    // One full read is under way at a time (`syncing`): its first call, the attaches, the sessions and tabs, on a slow
+    // link the wait for the panes' screens, then the other reads. `finish` alone ends it. One asked for meanwhile
+    // (`syncAgain`) takes its place at the next step (`goesOn`), as a lost connection and the background end it there.
+
     /// Reads the whole server state and replaces the local copy with it.
     func bootstrap() async {
-        if syncing { syncAgain = true; return }
+        if syncing { syncAgain = true } else if control.refusal != nil { control.startOver() } else { await finish(beginSync()) }
+    }
+
+    /// Sends a sync's first call, in this turn.
+    private func beginSync() -> Sync {
         syncing = true
-        let stale = agentsStale
-        let connection = connectionSerial
-        let change = layoutChange
-        // Bars reported from here on are as new as anything this sync reads.
-        let progressMark = ContinuousClock.now
+        syncAgain = false
+        // One that is due would read the same again.
+        resyncTask?.cancel()
+        resyncTask = nil
+        panesForSync = nil
+        portsHeld = false
         touchedBlocks = []
         touchedSessions = []
         wholeRead = nil
         readFailed = false
         // A session list read that began before this sync is older than it.
         sessionListGeneration += 1
+        listIsNewer = false
+        let named = sessionsToName()
+        return Sync(bootstrap: control.callNow("session.bootstrap", ["event_scope": "all", "attach_session_ids": named]),
+                    named: !named.isEmpty, connection: connectionSerial, stale: agentsStale, change: layoutChange,
+                    asked: sessionNews.ask())
+    }
+
+    private func finish(_ sync: Sync) async {
+        let connection = sync.connection, stale = sync.stale
+        var asked: Int? = sync.asked
+        /// What the sync says of the sessions is taken, or never will be.
+        func sessionsSettled() {
+            if let mark = asked { sessionNews.answered(mark) }
+            asked = nil
+        }
         defer {
-            syncing = false
-            if syncAgain { syncAgain = false; scheduleResync(after: 0.1) }
+            sessionsSettled()
+            // A later connection has a sync of its own.
+            if connection == connectionSerial {
+                syncing = false
+                panesForSync = nil
+                portsHeld = false
+                if syncAgain { syncAgain = false; scheduleResync(after: 0.1) }
+            }
         }
         do {
-            let r = try await control.call("session.bootstrap", ["event_scope": "all", "attach_session_ids": [String]()])
+            let r = try await control.answer(to: sync.bootstrap)
+            LinkMarks.mark("bootstrap")  // PERF
             if let st = r.obj("server_status"), let ts = st.obj("tailscale") {
                 hostName = ts.str("dns_name")
             }
@@ -1272,10 +1415,15 @@ final class ServerConnection: Identifiable {
             if let old = capabilities.hostID, old != r.obj("server_status")?.str("host_id") { platform = nil }
             capabilities.status(instance: r.obj("server_status")?.str("instance_id"),
                                 hostID: r.obj("server_status")?.str("host_id"))
+            // Asked once: on a slow link nothing the pane on screen doesn't need stands in front of
+            // its ticket and its first screen, and what does goes in the order it is missed.
+            let slow = control.linkIsSlow && !isSample
+            portsHeld = slow
+            panesForSync = []
             // Once per server process and revision, not on every sync: the list is about 70 KB.
             // Not awaited: what the sync shows doesn't wait for a list only entry points read.
             let readsCreators = capabilities.needsCreatorRead
-            if readsCreators { loadCreators() }
+            if readsCreators, !slow, goesOn(sync) { loadCreators { self.goesOn(sync) } }
             #if DEBUG
             // One line per sync, to count syncs and creator reads on a device or simulator.
             NSLog("CONTROL_SYNC creators=%@", readsCreators ? "read" : "kept")
@@ -1284,36 +1432,50 @@ final class ServerConnection: Identifiable {
             let list = (r.obj("attach_all")?.arr("sessions") ?? []).map {
                 SessionEntry(id: $0.str("session_id") ?? "", label: $0.str("label") ?? "")
             }.filter { !hidden.contains($0.id) }
-            // The session on screen first. On cellular four at a time; on Wi-Fi all at once.
-            let shown = shownSession?()
-            let ids = Self.shownFirst(list.map(\.id), shown: shown) { $0 }
             var fresh: [String: SessionView] = [:]
+            for v in r.arr("attached_sessions").compactMap({ $0.obj("view") }).map(SessionView.init) where !hidden.contains(v.sessionID) {
+                fresh[v.sessionID] = v
+                attachedOn[v.sessionID] = connection
+            }
+            // What the answer lacks is attached now: a session this app didn't know, or every one of a
+            // server that knows no names. The session on screen first. On cellular four at a time; on
+            // Wi-Fi all at once.
+            let shown = shownSession?()
+            let ids = Self.shownFirst(list.map(\.id).filter { fresh[$0] == nil }, shown: shown) { $0 }
+            let read = ViewReads()
+            let attachOne: @MainActor (String) async -> Void = { [weak self] id in
+                guard let self, self.goesOn(sync) else { return }
+                read.asked += 1
+                if let v = await self.fetchView(id) { read.views[v.sessionID] = v }
+            }
             if gatesSync {
-                let read = ViewReads()
-                let serial = connectionSerial
-                await syncCalls.each(ids) { [weak self] id in
-                    // Not on a later connection: its own sync reads the sessions again.
-                    guard let self, serial == self.connectionSerial, self.control.state == .connected else { return }
-                    if let v = await self.fetchView(id) { read.views[v.sessionID] = v }
-                }
-                fresh = read.views
+                await syncCalls.each(ids, attachOne)
             } else {
-                await withTaskGroup(of: SessionView?.self) { g in
-                    for id in ids { g.addTask { await self.fetchView(id) } }
-                    for await v in g { if let v { fresh[v.sessionID] = v } }
+                await withTaskGroup(of: Void.self) { g in
+                    for id in ids { g.addTask { await attachOne(id) } }
                 }
             }
-            // The connection was lost under the reads: what they lack says nothing about the
-            // server. The last screen stays, and the next connection's own sync replaces it.
-            guard connection == connectionSerial, control.state == .connected else { return }
+            fresh.merge(read.views) { $1 }
+            // The connection was lost under the reads, or not all of them left: what they lack says nothing
+            // about the server. The last screen stays, and the sync that follows replaces it.
+            guard connection == connectionSerial, control.state == .connected, read.asked == ids.count else { return }
             // Replace, don't merge. Sessions changed by events during the sync get one more read.
             // What reads the same is not set again: every reader of it would draw again.
-            let entries = list.map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
+            // What was heard meanwhile is newer than what the sync read.
+            let hiddenNow = hiddenSessions()
+            fresh = sessionNews.views(fresh, since: sync.asked)
+            let entries = sessionNews.sessions(listIsNewer ? sessions : list, now: sessions, since: sync.asked).filter { !hiddenNow.contains($0.id) }
+                .map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
+            let there = Set(entries.map(\.id))
+            fresh = fresh.filter { there.contains($0.key) }
+            // A view alone, which an event may have asked for, is no attach: its panes could show nothing.
+            if list.contains(where: { there.contains($0.id) && (fresh[$0.id] == nil || attachedOn[$0.id] != connection) }) { readFailed = true }
+            for s in sessions where !there.contains(s.id) { sessionNews.noteWent(s.id) }
             if entries != sessions { sessions = entries } else { sessionsConfirmed() }
             let next = held(fresh, server: Set(fresh.keys))
             if next != views { views = next } else { viewsConfirmed() }
-            layoutChanges = layoutChanges.filter { $0.value > change }
-            if fresh.count < list.count { readFailed = true }
+            sessionsSettled()
+            layoutChanges = layoutChanges.filter { $0.value > sync.change }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
             forgetGonePanes()
@@ -1323,31 +1485,67 @@ final class ServerConnection: Identifiable {
             if !unreadStates.isSubset(of: live) { unreadStates.formIntersection(live) }
             // A sync means events may have been missed, a bar's removal among them: bars with
             // no report since the sync began go. A bar reported during the sync is live and stays.
-            clearProgressBoxes(notSeenSince: progressMark)
-            portsSynced()
+            clearProgressBoxes(notSeenSince: sync.progressMark)
+            listed = true
             // Sessions and tabs are in: the app can show them while metadata loads.
             if !synced, control.state == .connected {
                 synced = true
+                LinkMarks.mark("tabs")  // PERF
                 firstSynced?()
                 recovering = false
             }
-            for sid in touchedSessions { refreshView(sid) }
-            let blocks = fresh.values.flatMap { v in
+            guard goesOn(sync) else { return }
+            portsSynced()
+            for sid in touchedSessions where there.contains(sid) { refreshView(sid) }
+            if slow {
+                guard await firstScreens(sync) else { return }
+            }
+            // As they are now: of the panes that closed or came meanwhile too.
+            let blocks: [(session: String, block: String)] = views.values.flatMap { v in
                 v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (v.sessionID, $0.id) }
             }
-            await loadMeta(Self.shownFirst(blocks, shown: shown) { $0.0 })
-            if stale == agentsStale, !syncAgain, control.state == .connected { agentsWereRead() }
-            await loadHosts()
-            if platform == nil, let v = try? await control.call("server.version") { platform = v.str("platform") }
-            if identity == nil, let who = try? await control.call("server.whoami") {
-                identity = ServerIdentity(status: r.obj("server_status"), version: nil, whoami: who, sessions: nil, clients: nil)
+            let came = panesForSync ?? []
+            panesForSync = nil
+            let failed = await loadMeta(Self.shownFirst(blocks, shown: shownSession?()) { $0.session }, while: { self.goesOn(sync) })
+            guard goesOn(sync) else { return }
+            askNewAgain(blocks.filter { came.contains($0.block) }, failed: failed)
+            if stale == agentsStale { agentsWereRead() }
+            if slow {
+                portsHeld = false
+                // The ports follow the creators' list where it has to be read.
+                if capabilities.needsCreatorRead, creatorsTask == nil { loadCreators { self.goesOn(sync) } } else { fillAllPorts() }
+                async let hostsRead: Void = loadHosts()
+                async let platformRead: Void = loadPlatform()
+                await loadIdentity(r)
+                _ = await (hostsRead, platformRead)
+            } else {
+                await loadHosts()
+                guard goesOn(sync) else { return }
+                await loadPlatform()
+                guard goesOn(sync) else { return }
+                await loadIdentity(r)
             }
-            await keymap.load()
+            guard goesOn(sync) else { return }
+            let status = r.obj("server_status")
+            await keymap.load(ifNot: status?.str("instance_id"), hash: status?.obj("config")?.str("hash"))
+            guard goesOn(sync) else { return }
+            LinkMarks.mark("metadata")  // PERF
             lastError = nil
             // `stale`: the app may have left, or a gap shown, while this was read.
-            if stale == agentsStale, !syncAgain, control.state == .connected { wholeRead = connection }
+            if stale == agentsStale { wholeRead = connection }
             tellSynced()
         } catch {
+            // Part of a refused call may have taken effect: no later sync is made for this client. One that shows
+            // something keeps it until then. Another is made at once, and after a new client's refusal it names
+            // nothing. A new client that is refused that as well can't be used: it waits for Try Again.
+            if connection == connectionSerial, control.state == .connected, let refused = error as? RexError, refused.code != "client" {
+                control.refusal = refused
+                if !listed {
+                    let isNew = !control.continuesClient
+                    if isNew, sync.named { namesNone = true }
+                    return control.startOver(final: isNew && !sync.named)
+                }
+            }
             lastError = error.localizedDescription
             // Connected but the server refused the sync: show the app with what it has rather than
             // holding the "back in range" card forever.
@@ -1355,10 +1553,17 @@ final class ServerConnection: Identifiable {
         }
     }
 
-    private func fetchView(_ sessionID: String) async -> SessionView? {
-        let serial = connectionSerial
-        guard let r = try? await control.call("session.attach", ["session_id": sessionID]), let v = r.obj("view") else { return nil }
-        attachedOn[sessionID] = serial
+    private func fetchView(_ sessionID: String) async -> SessionView? { try? await readView(sessionID, attaching: true) }
+
+    /// One session's view as the server has it, attaching the session if asked to. A session that went after
+    /// this was asked is gone, whatever the answer says.
+    func readView(_ sid: String, attaching: Bool = false) async throws -> SessionView {
+        let serial = connectionSerial, asked = sessionNews.ask()
+        defer { sessionNews.answered(asked) }
+        let r = try await control.call(attaching ? "session.attach" : "session.view", ["session_id": sid])
+        guard !sessionNews.hasGone(sid, since: asked) else { throw RexError(code: "not_found", message: "the session closed", status: 404) }
+        guard let v = r.obj("view") ?? (attaching ? nil : r) else { throw RexError.local("no view in the answer") }
+        if attaching { attachedOn[sid] = serial }
         return SessionView(v)
     }
 
@@ -1377,29 +1582,43 @@ final class ServerConnection: Identifiable {
 
     /// Reads `block_creator.list` into `capabilities`: on the first sync with a server process at
     /// a revision, and when the server says the creators or the hosts changed. Of a burst of
-    /// calls only the newest one's answer is used.
-    func loadCreators() {
+    /// calls only the newest one's answer is used. `goesOn`: whether it may still leave once its turn comes.
+    func loadCreators(while goesOn: @escaping @MainActor () -> Bool = { true }) {
         let serial = connectionSerial
         creatorsRead += 1
         let read = creatorsRead
         creatorsTask = Task { [weak self] in
             guard let self else { return }
-            let r = self.gatesSync ? try? await self.syncCalls.run { try await self.control.call("block_creator.list") }
-                : try? await self.control.call("block_creator.list")
+            // Outer nil: it never left.
+            let ask: @MainActor () async -> JSONObject?? = {
+                guard serial == self.connectionSerial, goesOn() else { return nil }
+                return .some(try? await self.control.call("block_creator.list"))
+            }
+            let answer = self.gatesSync ? await self.syncCalls.run { await ask() } : await ask()
             guard read == self.creatorsRead else { return }
             self.creatorsTask = nil
-            // A read the connection dropped under says nothing about the server: what is known
-            // stays, and the next sync asks again.
-            guard serial == self.connectionSerial, self.control.state == .connected else {
+            // A read that never left, or that the connection dropped under, says nothing about the
+            // server: what is known stays, and the next sync asks again.
+            guard let r = answer, serial == self.connectionSerial, self.control.state == .connected else {
                 self.capabilities.creatorReadLost()
                 return
             }
             self.capabilities.creatorsLoaded(r, serial: serial)
+            LinkMarks.mark("creators")  // PERF
             if let catalog = self.capabilities.catalog { self.keymap.know(catalog) }
             // The panes' ports are read once the server is known to list them.
             self.refreshPortRows()
             self.fillAllPorts()
         }
+    }
+
+    private func loadPlatform() async {
+        if platform == nil, let v = try? await control.call("server.version") { platform = v.str("platform") }
+    }
+
+    private func loadIdentity(_ bootstrap: JSONObject) async {
+        guard identity == nil, let who = try? await control.call("server.whoami") else { return }
+        identity = ServerIdentity(status: bootstrap.obj("server_status"), version: nil, whoami: who, sessions: nil, clients: nil)
     }
 
     func loadHosts() async {
@@ -1423,16 +1642,14 @@ final class ServerConnection: Identifiable {
     /// Attaches one new session (for `session_created`).
     func attach(_ sessionID: String) async {
         guard !hiddenSessions().contains(sessionID) else { return }
-        guard let v = await fetchView(sessionID) else {
-            readFailed = true
-            return
-        }
+        guard let v = await fetchView(sessionID) else { return viewNotRead(sessionID) }
         apply(view: v)
         await loadNewMeta(v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (sessionID, $0.id) })
     }
 
     func apply(view: SessionView) {
         guard !hiddenSessions().contains(view.sessionID) else { return }
+        sessionNews.noteRead(view)
         let old = views[view.sessionID]
         if let old, old.revision > view.revision { return }
         if transfers.isEmpty, leaving.isEmpty, shownTabs?().contains(where: { $0.session == view.sessionID }) != true {
@@ -1447,8 +1664,33 @@ final class ServerConnection: Identifiable {
         if let i = sessions.firstIndex(where: { $0.id == view.sessionID }) {
             if sessions[i].label != view.label { sessions[i].label = view.label }
         } else {
-            sessions.append(SessionEntry(id: view.sessionID, label: view.label))
+            sessionCame(view.sessionID, label: view.label)
         }
+    }
+
+    /// A session was made: it is listed at once.
+    func sessionCame(_ id: String, label: String) {
+        sessionNews.noteCame(id)
+        if !sessions.contains(where: { $0.id == id }) { sessions.append(SessionEntry(id: id, label: label)) }
+    }
+
+    func sessionWent(_ id: String) {
+        sessionNews.noteWent(id)
+        sessions.removeAll { $0.id == id }
+        if views[id] != nil { views[id] = nil }
+    }
+
+    /// A session this app asked for at `mark` was made. False when it closed before the answer came.
+    @discardableResult
+    func sessionMade(_ id: String, label: String, since mark: Int) -> Bool {
+        guard !sessionNews.hasGone(id, since: mark) else { return false }
+        sessionCame(id, label: label)
+        return true
+    }
+
+    /// What shows of a session may be old. Not of one that is gone: there is nothing left to read.
+    private func viewNotRead(_ id: String) {
+        if sessions.contains(where: { $0.id == id }) { readFailed = true } else { layoutChanges[id] = nil }
     }
 
     /// Whether the panes of a session are where its view says, as far as the server has told.
@@ -1468,13 +1710,12 @@ final class ServerConnection: Identifiable {
             try? await Task.sleep(nanoseconds: 80_000_000)
             refreshScheduled.remove(sessionID)
             let change = layoutChanges[sessionID]
-            if let r = try? await control.call("session.view", ["session_id": sessionID]) {
-                let v = r.obj("view") ?? r
-                apply(view: SessionView(v))
+            if let v = try? await readView(sessionID) {
+                apply(view: v)
                 // Unless it changed again while this was read.
                 if layoutChanges[sessionID] == change { layoutChanges[sessionID] = nil }
             } else {
-                readFailed = true
+                viewNotRead(sessionID)
             }
         }
     }
@@ -1551,6 +1792,8 @@ final class ServerConnection: Identifiable {
     /// The views of one sync, as they are read.
     @MainActor private final class ViewReads {
         var views: [String: SessionView] = [:]
+        /// How many sessions were asked for.
+        var asked = 0
     }
 
     /// The creators of the blocks that aren't shells, by block: found once for a whole read, since
@@ -1568,7 +1811,14 @@ final class ServerConnection: Identifiable {
     /// `loadMeta` for new panes. One whose statuses couldn't be read, though its program is known,
     /// is asked for them once more: nothing else would until the next full read.
     func loadNewMeta(_ blocks: [(session: String, block: String)]) async {
-        let failed = await loadMeta(blocks)
+        guard panesForSync == nil else {
+            panesForSync?.formUnion(blocks.map(\.block))
+            return
+        }
+        askNewAgain(blocks, failed: await loadMeta(blocks))
+    }
+
+    private func askNewAgain(_ blocks: [(session: String, block: String)], failed: Set<String>) {
         for b in blocks where failed.contains(b.block) && knownMeta[b.block]?.contains(.foreground) == true && !metaKnown(b.block) {
             rereadStatuses(b.session, b.block, isNew: true)
         }
@@ -1577,12 +1827,14 @@ final class ServerConnection: Identifiable {
     /// Reads status, title and process for the blocks, in their order, and replaces what we had
     /// for them: three calls for each block, each block applied when its three have answered.
     /// On Wi-Fi every call goes out in one turn; on cellular four are under way at a time
-    /// (`syncCalls`). What a live event changed while the read was out is newer than the read's
+    /// (`syncCalls`): all three of the panes on screen, then every other pane's statuses, each
+    /// applied when it is in, then the rest. What a live event changed while the read was out is newer than the read's
     /// answer and is kept. Of the statuses that is the records the events named: with the answer's
     /// others every record is known, however often the status changes, and nothing is read again.
-    /// Returns the blocks whose statuses couldn't be read.
+    /// Returns the blocks whose statuses couldn't be read. `goesOn` is asked as each call's turn at the gate
+    /// comes: a pane whose calls didn't all leave stays as it was.
     @discardableResult
-    func loadMeta(_ blocks: [(session: String, block: String)]) async -> Set<String> {
+    func loadMeta(_ blocks: [(session: String, block: String)], while goesOn: @escaping @MainActor () -> Bool = { true }) async -> Set<String> {
         nextMetaRead += 1
         let read = nextMetaRead
         // Asked now: `applyMeta` tells an answer older than what was missed since.
@@ -1613,21 +1865,21 @@ final class ServerConnection: Identifiable {
             }
             return answers.failed
         }
-        let reads = blocks.flatMap { b in
-            [MetaRead.Part.statuses, .title, .process].map { MetaRead(session: b.session, block: b.block, part: $0) }
+        let front = blocks.filter { portWatch[$0.block] != nil }, others = blocks.filter { portWatch[$0.block] == nil }
+        @MainActor func parts(_ blocks: [(session: String, block: String)], _ parts: [MetaRead.Part]) -> [MetaRead] {
+            blocks.flatMap { b in parts.map { MetaRead(session: b.session, block: b.block, part: $0) } }
         }
+        let reads = parts(front, [.statuses, .title, .process]) + parts(others, [.statuses]) + parts(others, [.title, .process])
         await syncCalls.each(reads) { [weak self] r in
-            guard let self else { return }
+            // A read whose turn comes after its connection is gone is not sent on the next one, and the
+            // reads of that connection's own sync don't wait behind it.
+            guard let self, serial == self.connectionSerial, self.control.state == .connected, goesOn() else { return }
             var a = MetaAnswer()
             let creator = creators[r.block] ?? ""
-            // A read whose turn comes after its connection is gone is not sent on the next one:
-            // it counts as failed, and the reads of that connection's own sync don't wait behind it.
-            if serial == self.connectionSerial, self.control.state == .connected {
-                switch r.part {
-                case .statuses: a.statuses = await self.readStatuses(r.session, r.block, creator: creator)
-                case .title: a.title = await self.readTitle(r.session, r.block, creator: creator)
-                case .process: a.process = await self.readProcess(r.session, r.block, creator: creator)
-                }
+            switch r.part {
+            case .statuses: a.statuses = await self.readStatuses(r.session, r.block, creator: creator)
+            case .title: a.title = await self.readTitle(r.session, r.block, creator: creator)
+            case .process: a.process = await self.readProcess(r.session, r.block, creator: creator)
             }
             // The block's other reads may have answered meanwhile: only this part is taken.
             var now = answers.blocks[r.block] ?? MetaAnswer()
@@ -1638,6 +1890,11 @@ final class ServerConnection: Identifiable {
             }
             now.left -= 1
             answers.blocks[r.block] = now
+            if r.part == .statuses, now.left > 0, let answer = a.statuses, creators[r.block] == nil,
+               serial == self.connectionSerial, self.control.state == .connected, read > self.takenReads[r.block]?.statuses ?? 0,
+               !self.frontDoubts.mayPredate(r.block, askedAt: doubts), !(self.statesLoaded && self.pendingMeta[r.block] != nil) {
+                self.applyStatuses(r.block, answer, heard: self.metaReads[read]?[r.block]?.records ?? [], read: read)
+            }
             guard now.left == 0 else { return }
             answers.blocks[r.block] = nil
             apply(r.session, r.block, now)
@@ -1709,9 +1966,11 @@ final class ServerConnection: Identifiable {
         wanted?()
         var p: JSONObject = ["initial_windows": [["layout": ["block": ["flavor": "com.superlogical.terminal.shell"]]]]]
         if let label, !label.isEmpty { p["label"] = label }
-        guard let r = await act("create the session", session: nil, { try await self.control.call("session.create", p) }),
-              let id = r.str("session_id") else { return nil }
-        if !sessions.contains(where: { $0.id == id }) { sessions.append(SessionEntry(id: id, label: label ?? "")) }
+        let asked = sessionNews.ask()
+        let id = await act("create the session", session: nil, { try await self.control.call("session.create", p) })?.str("session_id")
+        let isThere = id.map { sessionMade($0, label: label ?? "", since: asked) } ?? false
+        sessionNews.answered(asked)
+        guard let id, isThere else { return nil }
         await attach(id)
         return id
     }
@@ -1811,8 +2070,7 @@ final class ServerConnection: Identifiable {
         guard await act("close the session", session: nil, {
             try await self.control.call("session.destroy", self.personsClose(["session_id": sid]))
         }) != nil else { return }
-        sessions.removeAll { $0.id == sid }
-        views[sid] = nil
+        sessionWent(sid)
         offerUndo(undo, "Session closed.")
     }
 

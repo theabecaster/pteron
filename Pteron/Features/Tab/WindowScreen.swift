@@ -1016,7 +1016,7 @@ struct WindowScreen: View {
         case .nextPane: switchPane(w, by: 1)
         case .previousPane: switchPane(w, by: -1)
         case .toggleZoom: toggleZoom()
-        case .clear: if let b = activeBlock(w) { Task { await server.clear(sessionID, b) } }
+        case .clear: if let b = activeBlock(w) { clear(b) }
         case .tabOverview: openOverview()
         case .find(let step): if let b = activeBlock(w) { host(b)?.performFind(step) }
         case .balanceSplits: balance()
@@ -1255,7 +1255,7 @@ struct WindowScreen: View {
                     }
                 }
                 if server.blockInfo(session: sessionID, block: block)?.isShell != false {
-                    Button { Task { await server.clear(sessionID, block) } } label: { Label("Clear Terminal", systemImage: "eraser") }
+                    Button { clear(block) } label: { Label("Clear Terminal", systemImage: "eraser") }
                 }
                 PaneActionsMenuItem(server: server, sessionID: sessionID, block: block) { host(block)?.blockActions?.run($0) }
                 Button { rename() } label: { Label("Rename Tab…", systemImage: "pencil") }
@@ -1295,6 +1295,12 @@ struct WindowScreen: View {
         case .allTabs: openOverview()
         default: break
         }
+    }
+
+    /// Clears a pane's screen and history, unless something else than its live screen shows over it.
+    private func clear(_ block: String) {
+        guard host(block)?.refusesUnseen() != true else { return }
+        Task { await server.clear(sessionID, block) }
     }
 
     /// The live host of a pane of this tab, if it is on screen.

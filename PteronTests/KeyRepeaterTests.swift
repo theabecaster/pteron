@@ -56,6 +56,18 @@ final class KeyRepeaterTests: XCTestCase {
         r.start(usage: usage, timing: timing, while: { [unowned self] in self.allowed }) { [unowned self] in self.fired += 1 }
     }
 
+    /// What the keyboard is asked about as an early picture comes or goes: every key a ⌘ shortcut can be on.
+    func testEveryKeyOfAShortcutCountsAsDown() {
+        let keys: [GCKeyCode] = [
+            .keyA, .keyZ, .one, .zero, .returnOrEnter, .escape, .deleteOrBackspace, .tab, .spacebar, .slash, .nonUSPound,
+            .nonUSBackslash, .F1, .F2, .F3, .F4, .F5, .F6, .F7, .F8, .F9, .F10, .F11, .F12, .home, .end, .pageUp, .pageDown,
+            .deleteForward, .leftArrow, .rightArrow, .upArrow, .downArrow, .keypadEnter,
+        ]
+        for key in keys { XCTAssertEqual(KeyRepeater.keyDown { $0 == key.rawValue }, key.rawValue, "\(key.rawValue)") }
+        let others: [GCKeyCode] = [.capsLock, .leftShift, .rightShift, .leftControl, .rightControl, .leftAlt, .rightAlt, .leftGUI, .rightGUI]
+        for key in others { XCTAssertNil(KeyRepeater.keyDown { $0 == key.rawValue }, "\(key.rawValue)") }
+    }
+
     func testRepeatsAfterTheDelayAtTheRate() {
         let r = makeRepeater()
         start(r)

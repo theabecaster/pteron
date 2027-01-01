@@ -22,7 +22,7 @@ extension ServerConnection {
         switch type {
         case "session_created":
             if let s = p.obj("session"), let id = s.str("session_id"), !hiddenSessions().contains(id) {
-                if !sessions.contains(where: { $0.id == id }) { sessions.append(SessionEntry(id: id, label: s.str("label") ?? "")) }
+                sessionCame(id, label: s.str("label") ?? "")
                 touchedSessions.insert(id)
                 Task { await attach(id) }
             }
@@ -35,8 +35,7 @@ extension ServerConnection {
                     forgetPorts(b.id)
                 }
             }
-            sessions.removeAll { $0.id == id }
-            views[id] = nil
+            sessionWent(id)
         case "session_moved":
             reloadSessionList()
         case "hosts_changed":
@@ -95,6 +94,7 @@ extension ServerConnection {
             if rev > (views[sid]?.revision ?? -1) { touchedSessions.insert(sid); refreshView(sid) }
         case "session_label_changed":
             if let l = p.str("label") {
+                touchedSessions.insert(sid)
                 views[sid]?.label = l
                 if let i = sessions.firstIndex(where: { $0.id == sid }) { sessions[i].label = l }
             }
@@ -364,37 +364,38 @@ extension ServerConnection {
             while self.sessionListAgain {
                 self.sessionListAgain = false
                 let generation = self.sessionListGeneration
+                let asked = self.sessionNews.ask()
                 let r = try? await self.control.call("session.list")
+                let counts = serial == self.connectionSerial && generation == self.sessionListGeneration
+                let fresh = counts ? r.map { self.applySessionList($0, asked: asked) } : nil
+                self.sessionNews.answered(asked)
                 guard serial == self.connectionSerial else { return }
-                guard let r else {
+                guard r != nil else {
                     self.readFailed = true
                     return
                 }
-                guard generation == self.sessionListGeneration else { continue }
-                await self.applySessionList(r)
+                for id in fresh ?? [] { await self.attach(id) }
             }
         }
     }
 
-    private func applySessionList(_ r: JSONObject) async {
+    /// Returns the sessions that are new, which are still to be attached.
+    private func applySessionList(_ r: JSONObject, asked: Int) -> [String] {
         let hidden = hiddenSessions()
         let listed = r.arr("sessions").compactMap { s -> SessionEntry? in
             guard let id = s.str("session_id"), !hidden.contains(id) else { return nil }
             return SessionEntry(id: id, label: s.str("label") ?? "")
         }
-        let order = listed.map(\.id)
-        let known = Set(sessions.map(\.id))
-        let gone = known.subtracting(order)
-        var next = sessions.filter { !gone.contains($0.id) }
-        let fresh = listed.filter { !known.contains($0.id) }
-        next.append(contentsOf: fresh)
-        next.sort { (order.firstIndex(of: $0.id) ?? 0) < (order.firstIndex(of: $1.id) ?? 0) }
+        let known = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let next = sessionNews.sessions(listed, now: sessions, since: asked).map { known[$0.id] ?? $0 }
+        let fresh = next.map(\.id).filter { known[$0] == nil }
+        for id in Set(known.keys).subtracting(next.map(\.id)) { sessionWent(id) }
         if next != sessions { sessions = next }
-        for id in gone where views[id] != nil { views[id] = nil }
-        for s in fresh {
-            touchedSessions.insert(s.id)
-            await attach(s.id)
-        }
+        listIsNewer = true
+        touchedSessions.formUnion(fresh)
+        // All of them before the first wait: a sync may land in it.
+        for id in fresh { sessionNews.noteCame(id) }
+        return fresh
     }
 
     // MARK: Prompts

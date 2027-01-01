@@ -197,6 +197,7 @@ final class WindowModel {
     var saved: SavedView? {
         didSet {
             guard (saved == nil) != (oldValue == nil) else { return }
+            LinkMarks.mark("saved", saved == nil ? "off" : "on")  // PERF
             panes?.setUnderSaved(saved != nil)
             if saved != nil { goTo?.dropTarget() }
         }

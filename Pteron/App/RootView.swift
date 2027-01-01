@@ -63,9 +63,10 @@ struct RootView: View {
     #endif
 
     /// `launchHold`: a cold launch's first window, with a tab to show (`WindowModel.launchHold`). A
-    /// narrow window's drawer starts closed, decided here so the first frame already has it.
-    init(launchHold: Bool = false) {
-        _sidebar = State(initialValue: SidebarState(launchHold: launchHold))
+    /// narrow window's drawer starts closed, decided here so the first frame already has it. `mode`: what the
+    /// sidebar listed last (`Prefs.sidebarMode`), from the first frame too: a change to it is the person's.
+    init(launchHold: Bool = false, mode: SidebarMode = .sessions) {
+        _sidebar = State(initialValue: SidebarState(mode: mode, launchHold: launchHold))
     }
 
     var body: some View {
@@ -178,7 +179,6 @@ struct RootView: View {
                 appWindow.launchHoldTaken()
                 // Nothing to list yet: the tab area, which says how to add a server, shows.
                 if model.servers.isEmpty { sidebar.open = false }
-                sidebar.mode = prefs.sidebarMode
                 #if DEBUG
                 // What a launch argument opens, the first window shows.
                 guard !appWindow.later else { return }
@@ -659,6 +659,7 @@ struct RootView: View {
 
     /// Next Agent, and Jump to Waiting (`waitingOnScreen`).
     private func goToAgent(waitingOnScreen: Bool = false) {
+        model.readEverythingNow()
         guard let agent = NextAgent.pick(appWindow, waitingOnScreen: waitingOnScreen) else {
             Haptic.bump()
             // Said only when it is so: an agent on screen or one whose pane isn't known to be there

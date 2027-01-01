@@ -67,6 +67,11 @@ public final class RexControl {
     /// says the client that was to be continued is gone (`ClientContinuity.ended`). What was
     /// opened under an earlier count (a pane's stream) left the server with that client.
     public private(set) var clientGeneration = 0
+    /// The latest welcome went on with the client of the connection before.
+    public private(set) var continuesClient = false
+    /// The server refused a call that sets this client up (`session.bootstrap`), and may have carried out part of
+    /// it: what the client has goes on, but no later connection goes on with it. The next hello names none.
+    public var refusal: RexError?
     /// The sessions this client is attached to, and the streams that wait for one (`AttachWaits`).
     let attachWaits = AttachWaits()
     /// Something for the connection log that is not a change of state: the welcome's word on the
@@ -117,8 +122,6 @@ public final class RexControl {
 
     public var onEvent: ((_ seq: Int, _ event: JSONObject) -> Void)?
     public var onStateChange: ((State) -> Void)?
-    /// Called after a dropped connection is re-established (state must be re-read).
-    public var onReconnected: ((_ resumed: Bool) -> Void)?
 
     private var task: (any ControlSocket)?
     /// Makes this connection's sockets, control and data; nil when the address is invalid.
@@ -210,6 +213,18 @@ public final class RexControl {
     /// The path the phone is on is cellular or a hotspot, as last told (`pathChanged`): the
     /// longer deadlines apply.
     public var onExpensivePath: Bool { pathExpensive }
+    /// Every round trip shows on this link: the path is cellular or a hotspot, or the server took
+    /// `slowAnswer` or longer to answer this socket's hello, or the ping after a change of route. The first
+    /// call that is answered faster clears the second, so one late packet at the start doesn't slow a
+    /// fast link down. The one place that says so.
+    public var linkIsSlow: Bool { pathExpensive || answeredSlowly }
+    static let slowAnswer: TimeInterval = 0.1
+    nonisolated static let protocolName = "rex.control.v1"
+    private var answeredSlowly = false
+    /// When the route changed, until a ping sent since then has said whether the new one is slow.
+    private var routeChangedAt: Date?
+    /// When the socket had taken the hello: it does once it is open, so its setup doesn't count.
+    private var helloTaken: Date?
     /// One fresh snapshot at a time for this host while the path is expensive (`SnapshotTurns`).
     let snapshotTurns = SnapshotTurns()
     /// When anything last came in on the socket.
@@ -297,9 +312,17 @@ public final class RexControl {
 
     /// Connects, and keeps the connection while it's wanted: after any failure, the first one
     /// included, it tries again as `ReconnectPolicy` and the `ReconnectGovernor` allow, until
-    /// `disconnect()`. Throws if this first attempt fails; `state` and `onReconnected` report the
-    /// later ones.
+    /// `disconnect()`. Throws if this first attempt fails; `state` reports the later ones.
     public func connect() async throws {
+        try dial()
+        try await welcome()
+    }
+
+    /// `connect()` for whoever goes by `state` alone: its socket is open and the hello sent when this returns,
+    /// unless nothing may be dialled now.
+    public func startConnecting() { try? dial() }
+
+    private func dial() throws {
         guard transport != nil else {
             let f = ConnectionFailure.invalidAddress(address)
             state = .failed(f)
@@ -317,7 +340,7 @@ public final class RexControl {
             state = .failed(f)
             throw f
         }
-        try await openSocket(.first)
+        try openSocket(.first)
     }
 
     public func disconnect() {
@@ -342,6 +365,17 @@ public final class RexControl {
         state = .idle
     }
 
+    /// Ends a client whose set-up was refused (`refusal`), with a normal close. The next one is made as after any
+    /// drop, with the policy's waits; `final`: only when the person asks.
+    public func startOver(final: Bool = false) {
+        guard state == .connected, let refusal else { return }
+        let normal = URLSessionWebSocketTask.CloseCode.normalClosure
+        let closing = task
+        task = nil
+        closing?.cancel(with: normal, reason: nil)
+        handleDrop(gen: generation, failure: ConnectionFailure(refusal, closeCode: normal.rawValue), final: final)
+    }
+
     /// Disconnects for good and releases what the sockets ran on (`RexTransport.finish`). For a
     /// connection made for one short job; the control must not be used again.
     public func invalidate() {
@@ -350,9 +384,9 @@ public final class RexControl {
         transport?.finish(closing: closing)
     }
 
-    /// Opens a socket and waits for the welcome. Every failure goes through `handleDrop`, which
+    /// Opens a socket and sends the hello, in this turn. Every failure goes through `handleDrop`, which
     /// records it and plans the next attempt; the throw only tells the caller.
-    private func openSocket(_ trigger: AttemptTrigger) async throws {
+    private func openSocket(_ trigger: AttemptTrigger) throws {
         guard let transport else { throw ConnectionFailure.invalidAddress(address) }
         // The state is checked here, where the socket is opened, whatever its caller checked.
         // Not after `disconnect()`: an attempt that was let through a moment before it (a tap,
@@ -399,10 +433,14 @@ public final class RexControl {
             throw f
         }
         #endif
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            welcomeWaiter = c
-            startSocket(transport, gen: gen)
-        }
+        // Whoever heard of the attempt may have ended it.
+        guard gen == generation else { throw RexError.local("superseded") }
+        startSocket(transport, gen: gen)
+    }
+
+    /// Waits for the welcome of the attempt this turn began.
+    private func welcome() async throws {
+        try await withCheckedThrowingContinuation { welcomeWaiter = $0 }
     }
 
     /// Makes the socket of generation `gen`, sends the hello on it and sets the deadline for its
@@ -413,20 +451,31 @@ public final class RexControl {
         task = t
         t.resume()
         receiveLoop(t, gen: gen)
+        if refusal != nil {
+            refusal = nil
+            reconnectToken = nil
+            clientGeneration += 1
+        }
         let helloText = JSONCodec.encode(Self.hello(client: client, reconnectToken: reconnectToken))
+        helloTaken = nil
+        answeredSlowly = false
+        routeChangedAt = nil
         t.send(.string(helloText)) { err in
-            guard let err else { return }
-            Task { @MainActor in self.handleDrop(gen: gen, failure: self.failure(err, t)) }
+            Task { @MainActor in
+                if let err { return self.handleDrop(gen: gen, failure: self.failure(err, t)) }
+                if gen == self.generation { self.helloTaken = self.clock.now }
+            }
         }
         // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it. A
-        // computer that sends no byte gets the plain deadline.
-        let deadline = ProgressWait(seconds: policy.connectDeadline(expensive: pathExpensive),
+        // computer that sends no byte gets the plain deadline. A launch dials before the phone's path is
+        // reported: cellular gets its longer one all the same.
+        let deadline = ProgressWait(seconds: { self.policy.connectDeadline(expensive: self.pathExpensive) },
                                     cap: policy.connectDeadlineHeard) { [weak transport] in transport?.heard ?? 0 }
         welcomeDeadline?.cancel()
         welcomeDeadline = Task { @MainActor in
             await deadline.run { await self.clock.sleep(seconds: $0) }
             guard !Task.isCancelled else { return }
-            if self.welcomeWaiter != nil, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
+            if self.state == .connecting, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
         }
     }
 
@@ -438,15 +487,18 @@ public final class RexControl {
     /// runs from its start, and it is reported as an attempt. `ReconnectPolicy.kick` allows one
     /// per attempt.
     private func moveAttempt(_ trigger: AttemptTrigger) {
-        guard let transport, wantConnected, state == .connecting, welcomeWaiter != nil, let old = task else { return }
+        guard let transport, wantConnected, state == .connecting, let old = task else { return }
         moved = true
         lastAttempt = clock.now
         onAttempt?(trigger)
         old.cancel()
         generation += 1
+        let gen = generation
         // Said again, so the connection log gets this socket as its own line.
         state = .connecting
-        startSocket(transport, gen: generation)
+        // Whoever heard of it may have ended the attempt.
+        guard gen == generation else { return }
+        startSocket(transport, gen: gen)
     }
 
     /// The hello: the newest revision this client speaks and no minimum, so the server picks the
@@ -508,7 +560,7 @@ public final class RexControl {
         let shared = transport?.heard ?? 0 > 0
         let heard = arrived(shared: shared)
         pingSerial += 1
-        let id = pingSerial
+        let id = pingSerial, asked = clock.now
         pingOut = id
         t.sendPing { [weak self] err in
             Task { @MainActor in
@@ -520,6 +572,7 @@ public final class RexControl {
                     self.lastInbound = self.clock.now
                     onPong?()
                     self.endPongWaits()
+                    self.measureRoute(asked: asked)
                 }
             }
         }
@@ -544,6 +597,14 @@ public final class RexControl {
             self.pingOut = nil
             self.handleDrop(gen: gen, failure: .timedOut())
         }
+    }
+
+    /// The pong of a ping sent at `asked` came. One from before the route changed says nothing about the new route.
+    private func measureRoute(asked: Date) {
+        guard let changed = routeChangedAt else { return }
+        guard asked >= changed else { return checkLiveness() }
+        routeChangedAt = nil
+        answeredSlowly = clock.now.timeIntervalSince(asked) >= Self.slowAnswer
     }
 
     /// A ping has no pong by its deadline and waits on. One busy socket may be all that keeps it
@@ -657,7 +718,7 @@ public final class RexControl {
     /// The one place a failed or dropped socket is handled: once per generation, so a socket that
     /// fails several ways at once counts once and backs off once. `dialled` false: the attempt was
     /// not made (`RexTransport.standstill`), so it says nothing about the host or the tunnel.
-    private func handleDrop(gen: Int, failure: ConnectionFailure, dialled: Bool = true) {
+    private func handleDrop(gen: Int, failure: ConnectionFailure, dialled: Bool = true, final: Bool = false) {
         guard gen == generation else { return }
         generation += 1
         pingTimer?.cancel()
@@ -711,7 +772,7 @@ public final class RexControl {
             : dialled && pathSatisfied && (failure.peerAnswered || policy.isTLS(failure)) ? .answered : .unknown
         // Trying again would be turned away the same way. Only that stops; an ordinary close,
         // 1008 `event backlog exceeded` included, is tried again.
-        if wantConnected, kind == .final || !dialled || triesOnce { retryStopped = true }
+        if wantConnected, kind == .final || final || !dialled || triesOnce { retryStopped = true }
         governor.failed(governorID, outcome, now: clock.now.timeIntervalSinceReferenceDate)
         // The breaker holds only what waits to be tried: a host whose retries stopped has no turn
         // to wait for, and must not be given one.
@@ -777,7 +838,7 @@ public final class RexControl {
             if delay > 0 { await clock.sleep(seconds: delay) }
             guard let self, !Task.isCancelled else { return }
             self.retryTask = nil
-            await self.scheduled(trigger)
+            self.scheduled(trigger)
         }
     }
 
@@ -800,11 +861,11 @@ public final class RexControl {
 
     /// A wait ended, or a trigger asked within the budget: the governor says whether the attempt
     /// goes now, later, or not while the breaker is open.
-    private func scheduled(_ trigger: AttemptTrigger) async {
+    private func scheduled(_ trigger: AttemptTrigger) {
         guard task == nil, !starting else { return }
         if trigger == .user {
             starting = true
-            await tapped()
+            tapped()
             return
         }
         guard mayRetry else { return }
@@ -821,7 +882,7 @@ public final class RexControl {
         switch governor.request(governorID, exempt: exempt, now: clock.now.timeIntervalSinceReferenceDate) {
         case .go:
             starting = true
-            await attempt(trigger)
+            attempt(trigger)
         case .wait(let seconds):
             plan(after: seconds, trigger)
         case .held:
@@ -836,12 +897,12 @@ public final class RexControl {
     func slotFreed() {
         guard let trigger = queuedTrigger else { return }
         queuedTrigger = nil
-        Task { @MainActor in await self.scheduled(trigger) }
+        Task { @MainActor in self.scheduled(trigger) }
     }
 
     /// The user's attempt: past the breaker, the budget, the floor and the path monitor, but not
     /// past the count of attempts under way. With that full it waits for room.
-    private func tapped() async {
+    private func tapped() {
         guard wantConnected, state != .connected, task == nil, !suspended || policy.worksInBackground else {
             starting = false
             return
@@ -849,7 +910,7 @@ public final class RexControl {
         switch governor.requestTap(governorID) {
         case .go:
             isHeld = false
-            await attempt(.user)
+            attempt(.user)
         case .queued:
             starting = false
             queuedTrigger = .user
@@ -859,7 +920,7 @@ public final class RexControl {
     }
 
     /// One attempt that is not `connect()`'s. Not private: a test runs it at the moment it wants.
-    func attempt(_ trigger: AttemptTrigger) async {
+    func attempt(_ trigger: AttemptTrigger) {
         // Nothing opens in the background, an attempt that was let through a moment ago included.
         guard !suspended || policy.worksInBackground else {
             starting = false
@@ -867,13 +928,8 @@ public final class RexControl {
             return
         }
         starting = true
-        let hadToken = reconnectToken != nil
-        do {
-            try await openSocket(trigger)
-            onReconnected?(hadToken)
-        } catch {
-            // Already handled: `handleDrop` recorded it and planned the next try, if any.
-        }
+        // A failure is handled already: `handleDrop` recorded it and planned the next try, if any.
+        try? openSocket(trigger)
     }
 
     /// The episode is over: the welcome arrived, or the connection is not wanted.
@@ -921,10 +977,10 @@ public final class RexControl {
             cancelRetry()
             isHeld = false
             starting = true
-            Task { @MainActor in await self.tapped() }
+            Task { @MainActor in self.tapped() }
         case .budgeted:
             cancelRetry()
-            Task { @MainActor in await self.scheduled(trigger) }
+            Task { @MainActor in self.scheduled(trigger) }
         case .after(let left):
             // A wait that ends sooner is left to make the attempt.
             if retryTask != nil, let at = nextAttemptAt, at <= clock.now.addingTimeInterval(left) { return }
@@ -987,7 +1043,7 @@ public final class RexControl {
     /// when the control socket dies. Nil when the address is invalid, and on the sample computer.
     public func makeTunnelSession() -> TunnelSession? {
         let made = transport?.tunnelSession(handshakeDeadline: { [weak self] in
-            self?.dataHandshakeWait.seconds ?? ReconnectPolicy.standard.connectDeadline
+            self?.dataHandshakeWait.seconds() ?? ReconnectPolicy.standard.connectDeadline
         }, gate: { [weak self] in
             guard let self else { return false }
             return self.state == .connected && !self.holdsData
@@ -1052,7 +1108,10 @@ public final class RexControl {
         guard wantConnected else { return }
         guard satisfied else { cancelRetry(); return }
         if state == .connected {
-            if interfaceChanged { ping(deadline: policy.pongDeadline(expensive: expensive)) }
+            if interfaceChanged {
+                routeChangedAt = clock.now
+                checkLiveness()
+            }
         } else if interfaceChanged {
             kick(.network)
         } else if !was {
@@ -1238,7 +1297,7 @@ public final class RexControl {
     /// Calls `body` each time the connection becomes connected, the first time and after every
     /// reconnect, until it returns false. This connection is the only thing that retries; what
     /// depends on it (a `TerminalStream`) waits here instead of polling or retrying on its own.
-    /// `body` runs as soon as `state` is `.connected`, before `onReconnected`.
+    /// `body` runs as soon as `state` is `.connected`, after `onStateChange`.
     public func observeConnected(_ body: @escaping @MainActor () -> Bool) {
         connectedObservers.append(body)
     }
@@ -1278,25 +1337,34 @@ public final class RexControl {
 
     private func handle(_ m: JSONObject) {
         guard let type = m.str("type") else { return }
+        // Nothing counts before the welcome, and there is one.
+        guard (state == .connected) != (type == "welcome") else { return }
         switch type {
         case "welcome":
+            // Another protocol under this address, or none named: nothing of what it says is taken over.
+            guard m.str("protocol") == Self.protocolName else {
+                let code = URLSessionWebSocketTask.CloseCode.protocolError.rawValue
+                return handleDrop(gen: generation, failure: ConnectionFailure(
+                    domain: ConnectionFailure.rexDomain, code: code, message: "The server speaks \(m.str("protocol") ?? "no named protocol"), not \(Self.protocolName).", closeCode: code))
+            }
             // Before the new token and ID are taken: was a client to be continued, and is it gone?
             let sentToken = reconnectToken != nil
             let resumed = m["resumed"] as? Bool
-            if ClientContinuity.ended(sentToken: sentToken, resumed: resumed, previousID: clientID, id: m.obj("client")?.str("id")) {
+            let client = m.obj("client")
+            let id = client?.str("id").flatMap { $0.isEmpty ? nil : $0 }
+            continuesClient = sentToken && resumed == true
+            if ClientContinuity.ended(sentToken: sentToken, resumed: resumed, previousID: clientID, id: id) {
                 clientGeneration += 1
                 attachWaits.newClient()
                 onNote?(.client(continued: false))
-            } else if sentToken, resumed == true {
+            } else if continuesClient {
                 onNote?(.client(continued: true))
             } else {
                 // A first welcome, or a server that doesn't say: what was attached is not known.
                 attachWaits.newClient()
             }
-            if let c = m.obj("client") {
-                clientID = c.str("id")
-                reconnectToken = c.str("reconnect_token")
-            }
+            clientID = id
+            reconnectToken = client?.str("reconnect_token")
             if let lim = m.obj("limits"), let mx = lim.int("max_message_bytes") { maxMessageBytes = mx }
             // Every welcome, a resumed one included: the server may have been updated or
             // downgraded since the last. Set before `state`, whose observers read them.
@@ -1312,6 +1380,7 @@ public final class RexControl {
             awaitsVerdict = false
             lastGood = clock.now
             lastInbound = clock.now
+            answeredSlowly = helloTaken.map { clock.now.timeIntervalSince($0) >= Self.slowAnswer } ?? false
             governor.welcomed(governorID)
             startPings(gen: generation)
             state = .connected
@@ -1319,7 +1388,7 @@ public final class RexControl {
             welcomeWaiter = nil
         case "response":
             guard let id = m.str("id"), let c = pending.removeValue(forKey: id) else { return }
-            sentAt[id] = nil
+            if let sent = sentAt.removeValue(forKey: id), clock.now.timeIntervalSince(sent.at) < Self.slowAnswer { answeredSlowly = false }
             if let e = m.obj("error") {
                 c(.failure(RexError(code: e.str("code") ?? "internal", message: e.str("message") ?? "error", status: e.int("status") ?? 500)))
             } else {
@@ -1348,7 +1417,70 @@ public final class RexControl {
         streams[block]?.stream
     }
 
+    /// Whether a pane on screen has yet to be given its first screen (`TerminalStream.owesFirstScreen`).
+    /// Nil while no stream of one runs.
+    public var firstScreenOwed: Bool? {
+        let shown = streams.values.compactMap(\.stream).filter(\.isOnScreen)
+        return shown.isEmpty ? nil : shown.contains(where: \.owesFirstScreen)
+    }
+
     // MARK: Calls
+
+    /// A request that has left, and its answer once that is in.
+    @MainActor public final class SentCall {
+        fileprivate let method: String
+        fileprivate let payload: JSONObject?
+        fileprivate let generation: Int
+        private var reply: Result<DecodedJSON, Error>?
+        private var waiter: CheckedContinuation<DecodedJSON, Error>?
+
+        fileprivate init(_ method: String, _ payload: JSONObject?, generation: Int) {
+            self.method = method
+            self.payload = payload
+            self.generation = generation
+        }
+
+        fileprivate func answered(_ r: Result<DecodedJSON, Error>) {
+            reply = r
+            waiter?.resume(with: r)
+            waiter = nil
+        }
+
+        fileprivate func answer() async throws -> DecodedJSON {
+            if let reply { return try reply.get() }
+            return try await withCheckedThrowingContinuation { waiter = $0 }
+        }
+    }
+
+    /// Hands a request to the socket before this returns, so that nothing of a later turn leaves before it.
+    /// Its answer, or why it never left, comes from `answer(to:)`, which is asked once.
+    public func callNow(_ method: String, _ payload: JSONObject? = nil) -> SentCall {
+        let call = SentCall(method, payload, generation: generation)
+        // `neverSent`: a caller that must not repeat a request (typed input) may send this one again.
+        if let t = task, state == .connected {
+            // A method newer than this connection's revision: the answer is known, so don't ask.
+            if let e = Self.tooNew(method, for: negotiatedRevision) { call.answered(.failure(e)) } else {
+                send(method, payload, on: t) { call.answered($0) }
+            }
+        } else {
+            call.answered(.failure(RexError.unsent("not connected")))
+        }
+        return call
+    }
+
+    public func answer(to call: SentCall) async throws -> JSONObject {
+        try await reply(to: call) as? JSONObject ?? [:]
+    }
+
+    private func reply(to call: SentCall) async throws -> Any {
+        let reply = try await call.answer()
+        // The server attached a session on this connection: a stream that waited for it goes on.
+        let attached = AttachWaits.attaches(method: call.method, payload: call.payload, answer: reply.value as? JSONObject)
+        if !attached.isEmpty, call.generation == generation { attachWaits.attach(attached) }
+        let delay = linkDelay
+        if !delay.isZero { try? await Task.sleep(for: delay.oneWay) }
+        return reply.value
+    }
 
     @discardableResult
     public func call(_ method: String, _ payload: JSONObject? = nil) async throws -> JSONObject {
@@ -1359,19 +1491,7 @@ public final class RexControl {
     public func callAny(_ method: String, _ payload: JSONObject? = nil) async throws -> Any {
         let delay = linkDelay
         if !delay.isZero { try? await Task.sleep(for: delay.oneWay) }
-        // `neverSent`: a caller that must not repeat a request (typed input) may send this one again.
-        guard let t = task, state == .connected else { throw RexError.unsent("not connected") }
-        // A method newer than this connection's revision: the answer is known, so don't ask.
-        if let e = Self.tooNew(method, for: negotiatedRevision) { throw e }
-        let generation = self.generation
-        let reply = try await withCheckedThrowingContinuation { (c: CheckedContinuation<DecodedJSON, Error>) in
-            send(method, payload, on: t) { c.resume(with: $0) }
-        }
-        // The server attached a session on this connection: a stream that waited for it goes on.
-        let attached = AttachWaits.attaches(method: method, payload: payload)
-        if !attached.isEmpty, generation == self.generation { attachWaits.attach(attached) }
-        if !delay.isZero { try? await Task.sleep(for: delay.oneWay) }
-        return reply.value
+        return try await reply(to: callNow(method, payload))
     }
 
     /// Whether a call that the server refuses until `session` is attached on this connection

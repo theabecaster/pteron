@@ -144,7 +144,7 @@ final class GoToCenter {
     func open(_ scope: GoToScope, target: GoToTarget?, prompt: PalettePrompt? = nil) {
         guard let appWindow, !appWindow.boardShown else { return }
         // The palette lists every computer: none waits its turn once it is asked for.
-        model.startAllWaiting()
+        model.readEverythingNow()
         if let s = appWindow.goTo {
             if let prompt { s.showPrompt(prompt, draft: draft(of: prompt)) } else if s.prompt == nil { s.switchScope(scope) }
             return
@@ -227,6 +227,12 @@ final class GoToCenter {
         return PanePlace(b, in: appWindow).takes() ? host : nil
     }
 
+    /// What is picked for a pane runs a turn later: refused now, by the screen the person picked it at.
+    private func refuses(_ action: AppAction, on target: GoToTarget?) -> Bool {
+        guard let t = target, let b = t.blockID else { return false }
+        return pool.host(for: .init(server: t.serverID, session: t.sessionID, block: b))?.refuses(action) == true
+    }
+
     /// Whether a pane given the keyboard from `record` takes it quietly; nil when none was up.
     static func owedQuiet(_ record: KeyboardRecord) -> Bool? {
         switch record {
@@ -305,6 +311,7 @@ final class GoToCenter {
             remember(id)
             let target = s.target
             close()
+            if case .files(let c) = run, refuses(.files(c), on: target) { return }
             // Once the field has let go of the keyboard and the pane has it back: the browser
             // then records who holds it, as it does from the attach menu.
             DispatchQueue.main.async { [weak self] in
@@ -315,6 +322,7 @@ final class GoToCenter {
             remember(id)
             let target = s.target
             close()
+            guard !refuses(action.action, on: target) else { return }
             // Once the pane has the keyboard back, as a key in it would run.
             DispatchQueue.main.async { [weak self] in
                 guard let host = self?.host(of: target) else { return }

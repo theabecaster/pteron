@@ -343,6 +343,7 @@ final class GhosttyTerminalView: UIView {
         core.restore(snapshot: bytes, trailing: trailing) { [weak self, core] used in
             if used != nil {
                 PerfProbe.active?.ghosttyRestored(core)  // PERF: the restored terminal is in place
+                LinkMarks.mark("restored")  // PERF
                 DispatchQueue.main.async { [weak self] in
                     self?.terminalRestored()
                     done(true)

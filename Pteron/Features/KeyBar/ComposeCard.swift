@@ -60,6 +60,14 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             showCapsule()
         }
     }
+    /// Why nothing can be sent yet, for VoiceOver; ↑ is off until it is nil.
+    var waiting: String? {
+        didSet {
+            guard waiting != oldValue else { return }
+            sendButton.accessibilityValue = waiting
+            refreshSend()
+        }
+    }
     /// Under a short window the card is one row: + , the field, ↑.
     private var compact = false
 
@@ -262,7 +270,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         refreshSend()
     }
 
-    private var canSend: Bool { capsule?.ready ?? !field.text.isEmpty }
+    private var canSend: Bool { waiting == nil && (capsule?.ready ?? !field.text.isEmpty) }
 
     private func refreshSend() {
         placeholderLabel.isHidden = !field.text.isEmpty

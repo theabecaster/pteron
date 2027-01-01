@@ -562,6 +562,14 @@ import Testing
 
         var server: ServerConnection { model.servers[0] }
 
+        /// The server's own connection is up, and its sync has begun and gets no further.
+        func connect() async throws {
+            fake.reply("session.bootstrap", .none)
+            try await server.control.connect()
+            #expect(await eventually { self.fake.count("session.bootstrap") == 1 })
+            fake.forget()
+        }
+
         func action(_ kind: WatchAction.Kind = .enter) -> WatchAction {
             var target = GlanceActionsTests.target
             target.server = server.id.uuidString
@@ -676,10 +684,34 @@ import Testing
         #expect(w.methods == ["session.list", "session.attach", Self.status, Self.write])
     }
 
+    /// The app is in front and its connection is so new that the server hasn't attached the pane's session to it: it
+    /// tells nothing of it yet. Once it is attached the status is read again, and one Enter leaves.
+    @Test func anEnterBeforeTheSessionIsAttachedReadsTheStatusOnceMoreAndTypesOnce() async throws {
+        for attaches in [true, false] {
+            let w = try await World()
+            defer { w.fake.stop() }
+            try await w.connect()
+            defer { w.server.control.disconnect() }
+            w.model.startServer = { _ in }
+            w.model.sceneVisible()
+            // `@unchecked`: read and written on the fake's queue alone.
+            final class Access: @unchecked Sendable { var attached = false }
+            let access = Access()
+            w.fake.onRequest { r in
+                if r.method == "session.attach", attaches { access.attached = true }
+                return r.method == "session.attach" || access.attached ? nil : .error(code: "conflict", status: 409)
+            }
+            #expect(w.model.actionChannel(to: w.action().target) is LiveActionChannel)
+            w.fake.forget()
+            #expect(await w.actions().handle(w.action()) == (attaches ? .sent : .changed))
+            #expect(w.methods == [Self.status, "session.attach", Self.status] + (attaches ? [Self.write] : []))
+        }
+    }
+
     @Test func inFrontTheServersOwnConnectionIsUsedAndAPaneOnScreenTypesThroughItsQueue() async throws {
         let w = try await World()
         defer { w.fake.stop() }
-        try await w.server.control.connect()
+        try await w.connect()
         defer { w.server.control.disconnect() }
         // In front: a scene has shown and the app is not in the background.
         w.model.startServer = { _ in }

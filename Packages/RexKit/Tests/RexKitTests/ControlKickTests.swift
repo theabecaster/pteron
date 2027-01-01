@@ -14,7 +14,7 @@ final class ControlKickTests: XCTestCase {
     private var control: RexControl!
     private var retries: [Double] = []
     private var states: [RexControl.State] = []
-    private var reconnects = 0
+    private var connects: Int { states.filter { $0 == .connected }.count }
     private var triggers: [AttemptTrigger] = []
 
     override func setUp() async throws {
@@ -26,11 +26,9 @@ final class ControlKickTests: XCTestCase {
                              governor: ReconnectGovernor(policy: policy), random: { 0.5 })
         retries = []
         states = []
-        reconnects = 0
         triggers = []
         control.onRetryScheduled = { [unowned self] in retries.append($0) }
         control.onStateChange = { [unowned self] in states.append($0) }
-        control.onReconnected = { [unowned self] _ in reconnects += 1 }
         control.onAttempt = { [unowned self] in triggers.append($0) }
     }
 
@@ -102,7 +100,7 @@ final class ControlKickTests: XCTestCase {
         XCTAssertEqual(triggers, [.first, .network])
         XCTAssertEqual(states, [.connecting, .connecting], "the log gets the new socket as its own line")
         // The old socket is gone for good.
-        old.deliverLate(#"{"type":"welcome","client":{"id":"old","reconnect_token":"old"}}"#)
+        old.deliverLate(#"{"type":"welcome","protocol":"rex.control.v1","client":{"id":"old","reconnect_token":"old"}}"#)
         old.callEverythingAgain()
         await pump()
         XCTAssertEqual(control.state, .connecting)
@@ -114,7 +112,7 @@ final class ControlKickTests: XCTestCase {
         XCTAssertTrue(ok, "what waited for the welcome went on waiting")
         XCTAssertEqual(control.state, .connected)
         XCTAssertEqual(control.clientID, "client:test")
-        XCTAssertEqual(reconnects, 0)
+        XCTAssertEqual(connects, 1)
         // The keepalive runs on the socket that connected.
         await clock.advance(by: policy.idlePing)
         XCTAssertEqual(sockets.last.pings, 1)
@@ -158,7 +156,7 @@ final class ControlKickTests: XCTestCase {
         sockets.last.welcome()
         await pump()
         XCTAssertEqual(control.state, .connected)
-        XCTAssertEqual(reconnects, 1, "the retry that was moved reports the reconnect, once")
+        XCTAssertEqual(connects, 1, "the retry that was moved reports the connection, once")
     }
 
     func testNothingMovesForAReportThatChangesNoRouteOrWhileThereIsNoPath() async {
@@ -215,19 +213,19 @@ final class ControlKickTests: XCTestCase {
         sockets.last.welcome()
         _ = await first.value
         // A request that was let through before the welcome, and runs after it.
-        await control.attempt(.user)
-        await control.attempt(.foreground)
+        control.attempt(.user)
+        control.attempt(.foreground)
         await pump()
         XCTAssertEqual(sockets.count, 1)
         XCTAssertFalse(sockets.last.cancelled)
         XCTAssertEqual(control.state, .connected)
-        XCTAssertEqual(reconnects, 0)
+        XCTAssertEqual(connects, 1)
         XCTAssertEqual(triggers, [.first])
     }
 
     func testAnAttemptThatBeginsWhileAnotherIsUnderWayOpensNothing() async {
         let first = await beginConnect()
-        await control.attempt(.user)
+        control.attempt(.user)
         XCTAssertEqual(sockets.count, 1)
         XCTAssertFalse(sockets.last.cancelled)
         sockets.last.welcome()

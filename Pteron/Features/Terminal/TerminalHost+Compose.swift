@@ -62,6 +62,19 @@ extension TerminalHost {
         files?.drafts.poke()
     }
 
+    /// ↑ is off while a message can't go: the pane closed, an early picture shows, the stream isn't live or
+    /// catches up, or the computer isn't connected. It comes on again by itself, and sends nothing by
+    /// itself. Send asks the same (`sendCompose`).
+    func composeWaits() {
+        keyBar.compose.waiting = paneClosed ? Messages.thisPaneClosed
+            : showsPicture || !isCurrent() || !inputStamp().connected ? Self.reconnectingText : nil
+        if stream.isCurrent { composeLooksAgain = false }
+        // Nothing tells the host of that one's end.
+        guard stream.isLive, !stream.isFenced, !stream.isCurrent, !composeLooksAgain else { return }
+        composeLooksAgain = true
+        stream.whenCurrent { [weak self] in self?.composeWaits() }
+    }
+
     /// A tap on the capsule of the draft's files.
     private func tapFiles(_ tap: DraftCapsule.Tap) {
         guard let files else { return }
@@ -214,6 +227,11 @@ extension TerminalHost {
     /// before it goes (`ComposeSlot.secure`), and the pane takes no key meanwhile. Once it went,
     /// compose closes as ✎ closes it: the terminal takes the keyboard, which stays up.
     func sendCompose() {
+        // Before the message is touched: a composition goes on in a draft that stays.
+        composeWaits()
+        guard keyBar.compose.waiting == nil else {
+            return Self.refused(composeSlot.draft, paneClosed ? Messages.thisPaneClosed : Messages.stillReconnecting)
+        }
         let field = keyBar.compose.field
         // An input method's composition is part of the message as it stands.
         if field.markedTextRange != nil { field.unmarkText() }
@@ -223,9 +241,7 @@ extension TerminalHost {
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees as they tap.
-        stream.holdScreen()
         let stamp = stampNow(), seen = stamp.program
-        guard stamp.input.connected, early.view == nil else { return Self.refused(draft, Messages.stillReconnecting) }
         let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision

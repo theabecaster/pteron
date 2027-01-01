@@ -19,6 +19,8 @@ final class ConnectionDiagnosticsTests: XCTestCase {
 
     func testAServersConnectionIsLoggedWithoutItsNameOrAddress() async throws {
         let fake = try FakeRexServer()
+        // A first sync that is refused ends the connection.
+        fake.reply("session.bootstrap", .none)
         let address = try await fake.start()
         defer { fake.stop() }
         let name = "ConnectionDiagnosticsTests-\(UUID().uuidString)"

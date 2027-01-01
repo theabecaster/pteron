@@ -39,8 +39,8 @@ and `PteronShare/Views` to draw them), and
    one `RexControl`, a `KeymapStore` and its `ServerCapabilities` (what that server can do;
    [rex-protocol.md](rex-protocol.md), API revisions). None connects until a scene shows
    (Launch, below).
-3. On connect, `ServerConnection.bootstrap` calls `session.bootstrap`, attaches every session,
-   loads block metadata (program status, title, process), hosts and the keymap. The first sync
+3. On connect, `ServerConnection.bootstrap` calls `session.bootstrap`, which attaches the sessions it
+   names, attaches the rest, loads block metadata (program status, title, process), hosts and the keymap. The first sync
    with a server process also reads the creator list.
 4. Server events update `ServerConnection` (`ServerConnection+Events.swift`). For an event the
    server had to drop, only what it would have changed is read again. An event that comes while its
@@ -645,8 +645,9 @@ writer.
       before the suspension. A pong within 5 s of its ping counts from the start. An attempt
       after that verdict goes at once, as after 2.5 s.
 
-    The connect deadline is 10 s (15 s). Over SSH it and a data socket's handshake start again
-    while bytes come (`ProgressWait`), up to 30 s and 60 s in all. A computer that is off sends
+    The connect deadline is 10 s (15 s), also when the path is reported only after the dial:
+    the wait asks for it each time it looks. Over SSH it and a data socket's handshake start again
+    while bytes come (`ProgressWait`), up to 30 s and 60 s in all, whenever the path was reported. A computer that is off sends
     none, so an attempt to it ends as early as ever. The hold on a drop after a return
     (`ForegroundWake.grace`) is 5 s (8 s). One watchdog per connection, not a deadline per call
     (Slow calls and the watchdog, below). It neither waits nor fires in the background, and a
@@ -866,8 +867,8 @@ badge, no prompt, nothing made or sent until the tap.
 
 ### What a launch and a sync ask of the tunnel
 
-Everything here but the first-read rule applies only on an expensive path (cellular or a
-hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
+Everything here but the order of the first reads, the names, the news and the keymap, and what is said of a slow
+link, applies only on an expensive path (cellular or a hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
 Under a VPN such as Tailscale `NWPath.isExpensive` says no on cellular, so the phone's interfaces
 are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired interface leads out.
 
@@ -879,17 +880,78 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   the path has not been reported by then, every computer starts at once. Nobody waits when there
   is no tab to open, after a return from the background or when the list changes; nothing starts
   in the background. It is one scheduled wait.
+- **A start opens its socket and sends the hello in the caller's turn** (`RexControl.startConnecting`), on every
+  path. At a launch that is the turn of the scene, ahead of the window's first layout (about 0.3 s). What becomes
+  of the attempt `RexControl.state` says; only `connect()` waits for the welcome.
 - **Whatever the user asks of a computer, it does not wait its turn** (`AppModel.startNow`,
-  `startAllWaiting`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
+  `readEverythingNow`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
   action from the watch, opening one of its panes, Try Again, Reconnect and
   a new session start that computer in the same turn; an action on a notification starts nothing, and uses the app's
   connection when there is one and its own short one otherwise; the link to whoever waits, the palette and
   a pull to refresh start every computer.
+- **A sync's `session.bootstrap` is the first request of every connection.** It leaves in the turn of the
+  welcome (`ServerConnection.beginSync`, `RexControl.callNow`), ahead of a pane's stream or anything else
+  that waited for the connection (`observeConnected`).
 - **The session on screen is read first**, on every path (`ServerConnection.shownFirst`).
+- **A sync names the sessions the computer had when last seen** (`ServerConnection.sessionsToName`):
+  `session.bootstrap` attaches them and answers with their views, so the tabs show one round trip
+  earlier. On a reconnect they are the live ones; at a launch those `LastTabFile` kept with the tabs'
+  titles. Those on screen go first, in every window; a session the app hides is not named, nor
+  anything that is no session id, which would fail the whole call; 32 at most.
+  - Only what the answer lists counts as attached. Every other session of the computer is attached
+    at once with a call of its own: new ones, those past the bound, and all of them with a server that
+    answers with none.
+  - A server that refuses such a call may have carried out part of it, so that client gets no other sync
+    (`RexControl.refusal`): the next hello names none. Until a connection has its tabs, it is closed and made
+    again after the usual wait (`RexControl.startOver`). When a new client is refused the names, that
+    computer's syncs name nothing for as long as the app runs, and when one is refused with nothing named, the
+    connection is given up until Try Again. A refusal after the tabs came in closes nothing: what shows goes on,
+    and the next full read (a pull to refresh, a return, a gap in the events) is made over a new client.
+- **What is heard while a question is out is newer than its answer** (`SessionNews`, for a sync, a list
+  and one session's view): a session that went stays gone, one that came stays, and of two views of a
+  session the one with the higher revision shows. The question ends as the sessions are settled, and not with the
+  other reads of the same work. A session list asked for after the sync began has the newer order.
+- **One full read at a time.** `ServerConnection.finish` alone ends it. One asked for meanwhile takes its place; a
+  return to the front that wasn't in the background (Face ID, Control Center) is answered by the one under way; and
+  one that is due as another begins is dropped.
+- **A sync asks for nothing more once the connection or the foreground is lost, or another sync is asked for**, on
+  every link (`ServerConnection.goesOn`, asked before every step, and again when a call's turn comes at the gate; the
+  ports' reads, which outlast their sync, ask `mayRead`). What it has read whole still shows; the next connection's
+  sync, the return's or the other one reads everything. No sync begins in the background. What the person, the
+  watch or a notification asks for is no sync's read and goes at any moment.
+- **An open page of the computer is told only once the creators are known** whether the computer still makes
+  tunnels (`tellForward`).
+- **On a slow link a sync's other reads wait for the first screens of the panes on screen**
+  (`ServerConnection.firstScreens`). Slow is one word, `RexControl.linkIsSlow`: an expensive path, or a
+  server that took 100 ms or longer to answer the hello, or the first ping sent after a change of route, until a call
+  is answered faster. The sync first makes the calls the tabs need (`session.attach` for the sessions its answer
+  lacks) and shows them (`synced`). The creators' list, the panes' metadata and ports, the hosts, the version,
+  whoami and the keymap wait, so none of them stands in front of a pane's ticket and its snapshot.
+  - A pane's stream says whether its first screen is owed (`TerminalStream.owesFirstScreen`): from a fresh
+    start until READY or the screen as text, also over a RESUME that goes on with that snapshot or still reads
+    the text, and not after a RESUME over a screen that is there. A pane that is closed or off screen counts for
+    nothing. While no pane is up, as right after the tabs came in, the sync waits half a second for one. A
+    connection's syncs wait 3 s in all, together with those of the attempts before it that brought no tabs. The
+    sample computer's don't wait.
+  - The wait ends early when the person goes for what shows the reads (`ServerConnection.readNow`): the
+    palette, the sidebar, the agents, the ports, the tent's board, the session popover, Jump to Waiting, Next Agent and a pull to
+    refresh. Asked for before the wait, there is none. Another tab or pane is no reason: it is then the one on
+    screen. It also ends when the link turns out to be fast.
+  - Then the reads go in the order they are missed: the panes' metadata, the creators' list, the ports, then
+    hosts, version and whoami together, then the keymap. What closed during the wait isn't read, and
+    what came is read with the others, and a new pane whose statuses can't be read then is asked once more, as at
+    any other time.
+  - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
+    after the other.
+- **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when
+  the sync's answer names the process and the file (`server_status.config.hash`) of the last whole
+  read, asked by the same client at the same revision. The client counts because the server keeps
+  the actions the app declares with this call by client. A server without a file, or one that named no client, is always asked.
 - **On cellular a sync's reads go four at a time** (`CallGate`, `ServerConnection.syncCalls`,
-  `ReconnectPolicy.syncCalls`): one `session.attach` for each session, then `program_status`,
-  `title` and `process` for each pane, the creators' list, and each pane's `ports`. A pane's three
-  answers are applied when the third is in. Whether a batch of reads is gated is asked once where
+  `ReconnectPolicy.syncCalls`): one `session.attach` for each session the sync's answer lacks, then `program_status`,
+  `title` and `process` for each pane on screen, `program_status` for every other pane, their
+  `title` and `process`, the creators' list, and each pane's `ports`. A pane's statuses are applied
+  when they are in, its title and process when all three are. Whether a batch of reads is gated is asked once where
   it starts (`gatesSync`), so a change of path in the middle leaves it as it began, and no read is
   left waiting. A read whose turn comes after its connection is gone is not sent on the next one.
   What the user does never waits at the gate.
@@ -904,9 +966,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   drops, when the host dies and in the background; leaving cellular ends every turn; and a turn
   ends by itself after the cellular connect deadline (15 s), with the stream left to go on beside
   the next (`StreamSnapshotTurnTests`).
-- **What cellular pays for the gate:** a sync of S sessions and P panes takes about
-  (S + 3 P) / 4 round trips for its reads instead of two, and the tabs show when every session
-  is read (`synced`), so about S / 4 round trips later. Showing the tab on screen once its own
+- **What cellular pays for the gate:** a sync of P panes, and S sessions its answer lacks,
+  takes about (S + 3 P) / 4 round trips for its reads instead of two, and the tabs show when every
+  session is read (`synced`), so about S / 4 round trips later, and at once when S is 0. Showing the tab on screen once its own
   session is read is not built: it needs a second state beside `synced` checked by every reader,
   and a sync replaces the views whole, so a tab shown early could be taken away by the same sync.
 
@@ -1152,6 +1214,20 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **A socket is a channel** of the kind OpenSSH calls `direct-streamlocal` to Rex's socket, on
   which `SSHWebSocket` asks for `ws://localhost/api/…` as a program on the computer would. It
   behaves as a `URLSessionWebSocketTask`, so nothing above it knows the difference.
+- **Compression.** The upgrade offers permessage-deflate with each message on its own. A server that
+  doesn't answer the offer sends plain messages, and any answer but that compression ends the socket.
+  Ours are never compressed: the hello holds the reconnect token, and a key is too small to gain.
+  `Inflate` (the system's zlib) makes at most `maximumMessageSize` of a message and takes only a whole
+  one: a message that is cut ends the socket, so the count for a RESUME, which is of inflated
+  bytes, never holds a part of one. It runs on the link's event loop, off the main actor: 1 MB of
+  text or JSON takes under half a millisecond on a Mac, less than a tenth of the JSON's parsing there.
+- **How a socket ended** is decided in one place (`SSHWebSocket.why`), whatever came first: the failure of
+  the whole link, a changed host key above all; then a message that can't be read or that a close cut
+  off; then our own cancel or close, if it threw away messages nobody had read; then what the computer said.
+  With a message broken, cut off or thrown away the `closeCode` is hidden, or a file that lacks a part would
+  look whole (1000) and a request that was answered would be sent again (4006). Only 4000 (the block is
+  closed) and 1013 (no RESUME) are told even then: no reader takes them for either, and without them a
+  closed pane would connect again and a browser would keep a closed tunnel. Otherwise a code that came stays.
 - **Finding the socket.** `SSHMemory` keeps where it was. Without that, or when no channel to it
   opens, the link runs `RexFinder` once: a fixed script that asks `rex server status` with
   autostart off. It only looks. What it finds also says why there is no way to Rex: it isn't open
@@ -1209,12 +1285,16 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   (`HeardLimit`). A computer that is off sends none, so there it stays 8 s.
 - **A pong and the messages before it.** A pong passes messages that lie unread in the socket's inbox, so a
   ping measures the connection and not its reader. `StreamSocket.pingBehindMessages()` is for a reader that
-  must have used them: its pong waits until they were taken and the next one was asked for.
+  must have used them: its pong waits until they were taken and the next one was asked for. A message
+  counts from its first fragment on, since a pong may come between two.
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
-  another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
-  computer waits.
+  another pane. A socket nobody reads stops reading once 256 KiB of messages wait, as they came, and
+  the computer waits. That is a threshold, looked at after each read: what one read brings, and one message
+  that is still arriving (up to `maximumMessageSize`, compressed a sixteenth more), come on top. A
+  compressed message is inflated when it is taken, not before: a full inbox and window could grow a thousandfold.
 - **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
-  `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
+  `maximumMessageSize` for a message (a plain one ends the socket at the fragment that
+  passes it; a compressed one is held to it inflated, and may be a sixteenth larger as it comes), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
   window doesn't count them (patches 0005 and 0007). "Nothing more comes" on a channel ends its
   socket, whether or not the computer closes the channel, and a channel the computer doesn't close
   in answer is given up after 10 s (patch 0006).

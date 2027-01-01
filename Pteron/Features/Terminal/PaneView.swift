@@ -76,6 +76,11 @@ struct PaneHostView: UIViewRepresentable {
         let host = TerminalHost(stream: stream, sizing: p.sizing, face: model?.fonts.face, waitsForFont: model?.fonts.waiting ?? false,
                                 fontSize: p.fontSize, theme: prefs.theme(for: scheme))
         host.keymap = server.keymap
+        // Nobody knows while the connection is down, except that cellular is slow.
+        host.early.linkIsSlow = { [weak server] in
+            guard let control = server?.control, control.linkIsSlow || control.state == .connected else { return nil }
+            return control.linkIsSlow
+        }
         // Read when the pane checks its fit (`TerminalHost.checkFit`), never per frame.
         // Through the session the stream goes through now: a tab can move to another session.
         host.blockOwner = { [weak server, weak stream, blockID] in
@@ -221,6 +226,7 @@ struct PaneHostView: UIViewRepresentable {
         host.handleStrips = handleStrips
         // After a reconnect the server is asked again whether it takes files.
         if server.phase == .online { host.refreshFiles() }
+        host.composeWaits()
         let crease = division.flatMap { $0.isVertical ? $0.frame.offsetBy(dx: rootOrigin.x, dy: rootOrigin.y) : nil }
         host.setKeyBarSurroundings(barColumn: barColumn, crease: crease)
     }
@@ -341,6 +347,8 @@ final class TerminalHostPool {
     /// Each pane's compose, open or not, and its draft, whether or not the pane has a host
     /// (`ComposeIntake`'s).
     @ObservationIgnored let composeSlots: ComposeSlots
+    /// Whose turn it is to show an early picture.
+    @ObservationIgnored private let pictureTurn = EarlyPictureTurn()
     @ObservationIgnored private var containers: [Key: [Weak]] = [:]
     /// The parked panes, oldest first.
     @ObservationIgnored private(set) var parked: [Key] = []
@@ -543,6 +551,7 @@ final class TerminalHostPool {
         hosts[key] = host
         hostsChanged &+= 1
         host.setLocked(locked)
+        host.early.turn = pictureTurn
         host.keyBar.alpha = keyBarsHidden ? 0 : 1
         host.takeOwedKeyboard = { [weak host] asked in host?.windowPanes?.takeOwed(key, asked: asked) }
         // A pane on its way out (its tab was left) loses the focus as the next one of its window gains it.

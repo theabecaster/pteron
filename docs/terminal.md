@@ -44,31 +44,66 @@ main-thread work per frame. A pane that has a screen never shows it.
 ### The early picture
 
 A snapshot begins with the screen, up to its READY record; the history behind it can take many
-seconds on a slow connection. When the end has not come 1 s after READY, the pane shows that screen
-as one still image (`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn:
-[ghostty-engine.md](ghostty-engine.md), Restoring the snapshot). On a good link this costs one
-timer.
+seconds on a slow connection. On such a link the pane that is in use shows that screen as one still image
+(`EarlyPicture`, TerminalHost+EarlyPicture.swift; how it is drawn: [ghostty-engine.md](ghostty-engine.md),
+Restoring the snapshot).
 
-- **None is made** when more than 256 KB came in that second (the rest will be here soon), for a
-  READY part over 1 MB, off screen, under the agent board or the app's lock, with VoiceOver on (it can't
-  read a picture), or while the user reads an old screen: scrolled up, selecting, finding, a finger
-  down on it. The same is asked again before it shows. There is one try per snapshot.
+- **When.** Where the computer's link is known to be slow (`EarlyPicture.linkIsSlow`, which `PaneView` takes from
+  `RexControl.linkIsSlow`), at READY. Where it is known to be good, never. Where nobody knows (the control
+  connection is down, and not on cellular), the pane reads it off its own bytes (`HistoryPace`): first
+  0.5 s after READY, then every 0.25 s, it is slow if less than 512 KB a second came since READY, counted
+  as unpacked (a colored transcript on 3G unpacks to 384 KB a second). A look that is over 0.1 s late
+  says nothing: the main thread was busy, and what came may still wait for it. So a link known to be good
+  costs no timer, and one that nobody knows a timer that runs from READY to the snapshot's end.
+- **One in the app** (`EarlyPictureTurn`; an image can take 48 MB): the active pane's, in the window in
+  use, while it is seen (`TerminalHost.pictureFollowsUse`). It goes as the pane stops being that one.
+  There is one try per snapshot, and a pane that isn't in use, or is off screen, under the agent board or
+  the app's lock, keeps its own: once the person comes to the pane, if the history still arrives, it is
+  made at once on a slow link, and where nobody knows the link the pane looks as its next look is due, or
+  at once if that was meanwhile. No timer runs while it isn't seen.
+- **None is made** for a READY part over 1 MB, with VoiceOver on (it can't read a picture), or while the
+  user reads an old screen: scrolled up, selecting, finding. The same is asked again before it shows. A
+  finger down on the pane, or a pane with no size yet, only puts it off, 0.25 s at a time.
 - **Under the tab's saved text** one is made too, and the text goes for it (docs/architecture.md, Last
   tab), unless a finger is on the text: then as it lifts. Nothing can be typed at either.
-- **Place.** An opaque view over the whole pane, above the loader and below the status chip. The
+- **Place.** An opaque view over the whole pane, below the status chip; the loader is hidden meanwhile. The
   screen lies in it at its own grid, made narrower to fit the pane and never larger: at the top, or
   with its last row above the keyboard or a sheet, as far as the cursor's row stays in view. The
   keyboard only moves it.
-- **It is only a picture.** Nothing typed or pasted while it shows is held or sent (The catch-up
-  fence, Under a picture), and a paste or Compose's Send is refused before it asks anything. A
-  key held down, on a keyboard or the key bar, counts no more once it comes or goes, and no gesture reaches the pane under it. A touch makes the pane the active one. Over an old screen a
-  touch also uncovers that screen, and so do find, Copy, Select All and the scroll keys, which then
-  do their work there; on a pane that had no screen those do nothing.
-- **It goes** in the turn the fence comes down, before anything the fence kept is let go. The live
-  screen is drawn under it by then: the engine's hold ends after 1 s, and the frame kept for an app
-  that was away ends as the picture comes. It also goes with whatever makes it wrong or unseen: a
-  new snapshot, one that fails or is refused, a lost connection, parking, warming, stopping, the
-  agent board, the background, another theme, font, text size or width.
+- **It is only a picture.** Nothing typed while it shows is held or sent (The catch-up fence, Under a
+  picture). A paste, a file or photo, a key's action, an action from the palette, Clear Terminal and Compose's
+  Send are refused with a notice before anything is asked, at one place (`TerminalHost.refusesUnseen`), as
+  they are picked: the palette runs its row a turn later, when the live screen may be there. Insert Path's
+  browser doesn't open. The file browser does, to read.
+  What only moves panes and tabs works. No gesture reaches the pane under it. A touch makes the pane the
+  active one. If the pane had a screen as the picture came, a touch also uncovers that screen, and so do
+  find, Copy, Select All and the scroll keys, which then do their work there; on a pane that had none
+  those do nothing.
+- **Nothing goes on across it.** As it comes and as it goes, whatever was begun at the screen before ends
+  (`letGoOfKeys`): a key held down, on a keyboard or the key bar, a composition, dictation, a drag of the
+  space bar or the trackpad key, and a modifier meant for the next key. A locked modifier stays. Typing with
+  no picture there or before it asks none of this.
+  - A keyboard's key that was down then goes nowhere while UIKit repeats it, as text or as a ⌘ shortcut that
+    types (`repeatsHeldKey`): until it comes up, another text key goes down, or the terminal loses the
+    keyboard or its window; 10 s at most where the keyboard doesn't say what is down (`KeyRepeater`).
+  - Dictation ends because the keyboard is told that the text changed. No call ends it for certain: words that
+    still come after that are typed at the live screen, as text without a Return.
+  - The screens have numbers (`GhosttyInputState.screens`). A finger that lifts from a key of the bar at another
+    screen than it came down at does nothing, unless it came down on a key of Compose's message and still edits
+    it (`KeyCap.counts`). Photos, files, a paste, a drop and a path from the browser go only to the screen they
+    were picked at, which is the one their picker opened at: asked as they are sent, after they were read and the
+    pane was waited for, with Try Again for files. So does what a Rex action's late answer types; what only moves
+    panes and tabs in it runs.
+- **Compose is there.** On the active pane that had no screen a tap brings the keyboard and the key bar
+  up, as on a live pane, and the picture stays. A message can be written meanwhile, and stays open over
+  the change to the live screen (Compose, Open until closed), with its composition, its dictation and the
+  bar's keys that edit it. Keys typed at the picture go nowhere, also not into Compose.
+- **It goes** in the turn the fence comes down, before anything the fence kept is let go: input is the live
+  pane's from then on. The image alone stays until a frame of the live screen has been shown (1 s at most),
+  and takes no touch. The renderer tells when a frame is handed to the GPU, so the image waits for the
+  second. It also goes, image and all, with whatever makes it wrong or unseen: a new snapshot, one
+  that fails or is refused, a lost connection, a closed pane, parking, warming, stopping, the agent board,
+  the background, VoiceOver, another theme, font, text size or width.
 - **"Loading history…"** shows at the top 2.5 s after the picture, unless another chip is up.
 
 ### The early socket
@@ -189,7 +224,8 @@ socket to a host whose control connection has no welcome; it waits on
 - **A ticket refused with `conflict`** right after a reconnect (the app hasn't attached the session
   again yet) waits for that attach and asks again the moment it is answered
   (`TerminalStream.awaitAttach`, `AttachWaits`), not every 250 ms. `RexControl` learns of an
-  attach from the answer to its own `session.attach` or `session.bootstrap`; a new client is
+  attach from the answer to its own `session.attach` or `session.bootstrap`, which lists the
+  sessions it attached; a new client is
   attached to nothing.
   - The wait only waits: nothing is opened or asked until the ticket, which goes through the
     usual gate. The refused start's early socket stays open while young enough and takes the
@@ -256,8 +292,8 @@ an action and a forwarded key are refused with what was typed behind them.
   stream has to arrive anew.
 - **Up, and nobody sees it** (`raise(quietly:)`): a control connection that was lost is back (below), an
   action was refused without one, or the app left and its frame is kept (Back from the background). The first
-  key shows it: that moment's screen is the one typed at. So does a message of Compose as it is sent and a
-  paste as it is asked about (`TerminalStream.holdScreen`), which go later.
+  key shows it: that moment's screen is the one typed at. So does a paste as it is asked about
+  (`TerminalStream.holdScreen`), which goes later. Compose's ↑ is off meanwhile.
 - **Down**, only when all hold:
   1. the stream has arrived: the data socket's pong is there, to a ping that left at a RESUME's
      WELCOME with no snapshot and no screen read outstanding, at the end of a fresh snapshot (or of
@@ -559,8 +595,8 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
   late answer would type. A send of
   files is asked as its upload starts, after every wait and question, and once more before the computer
   is told that the last file is whole (`FileSender.isBehind`): only that makes it type. The same is
-  asked of an early picture, but not of the catch-up fence: a large upload can raise that itself on a slow
-  link. Try Again is a new send, which waits for the pane as the first did, for a folder too: up to 10 s,
+  asked of an early picture, where moreover nothing new is picked, pasted or dropped, but not of the
+  catch-up fence: a large upload can raise that itself on a slow link. Try Again is a new send, which waits for the pane as the first did, for a folder too: up to 10 s,
   then, or when the pane parks, it is said not to be sent, with Try Again. A new send into a parked
   pane is refused the same way. A folder
   that lands meanwhile, or behind the fence, is said to be sent, with Copy Path: nothing is typed or asked.
@@ -1172,12 +1208,19 @@ and paths stay as typed. Only a tap on ✎ opens it.
   about first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
   first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
+- **Not yet.** While an early picture shows, the stream isn't live, the catch-up fence is up or the computer
+  isn't connected, ↑ is off as it is while files upload, ⌘Return does nothing, and VoiceOver says
+  "Reconnecting…" (`TerminalHost.composeWaits`). ↑ comes on by itself with the live screen; nothing is ever sent because
+  it did. In a pane that closed it is off too ("This pane closed."). Send asks the same as it runs, before
+  it touches the message: ↑ can still be on for a moment after the connection to the computer went, and a tap
+  then says that nothing was sent, and the draft stays.
 - **On disk first.** The message is written with the drafts before it goes (docs/architecture.md,
   Drafts), which takes some milliseconds. The pane takes no key meanwhile (`GhosttyTerminalView.saving`),
   as it would overtake the message; what is typed in the field is the next draft, and Compose stays
   open for it. The sample computer's messages are never written and go at once.
-- **The catch-up fence** applies as to any key: the message waits with what was typed around it, and goes
-  only over the screen it was sent at. The text is one write and the Return the next.
+- **The catch-up fence** applies as to any key when it goes up between the tap and the write: the message
+  waits with what was typed around it, and goes only over the screen it was sent at. The text is one write
+  and the Return the next.
 - **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
   stream says once what became of it (`TerminalStream.Delivery`):
   - nothing of it arrived (dropped by the fence or with the queue before it left, or its first
@@ -1272,8 +1315,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so
   does an app that was closed (docs/architecture.md, Drafts). After a launch compose is closed. A
-  draft goes with its pane's session or computer; a pane closing or a connection dropping does
-  nothing to it.
+  draft goes with its pane's session or computer; a pane closing, a connection dropping, a new screen or
+  a resize does nothing to it, nor to the cursor in the field.
 - **A draft waiting in a closed compose** shows as ✎ in the accent color (VoiceOver: "Draft").
   Nothing is drawn on the pane.
 - **Files in a draft** show as one capsule between + and ↑: `shot.png` or `3 files`, how far their

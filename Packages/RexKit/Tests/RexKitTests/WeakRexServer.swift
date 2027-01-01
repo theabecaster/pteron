@@ -115,7 +115,10 @@ final class WeakRexServer {
         if let text = payload?.obj("args")?.str("data") {
             typed.append((text, payload?.str("block_id") ?? "", clock.now.timeIntervalSinceReferenceDate))
         }
-        clients[c].sessions.formUnion(AttachWaits.attaches(method: method, payload: payload))
+        if method == "session.bootstrap", let named = payload?["attach_session_ids"] as? [String] {
+            reply["payload"] = ["attached_sessions": named.map { ["session": ["session_id": $0] as JSONObject] as JSONObject }] as JSONObject
+        }
+        clients[c].sessions.formUnion(AttachWaits.attaches(method: method, payload: payload, answer: reply.obj("payload")))
         if method == "data.connect" {
             if clients[c].sessions.contains(payload?.str("session_id") ?? "") {
                 let ticket = number()

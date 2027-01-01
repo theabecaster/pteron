@@ -129,15 +129,16 @@ extension ServerConnection {
 
     /// Reads one pane's ports, unless this connection read them or an event gave them already.
     func fillPorts(session sid: String, block bid: String) {
-        guard portsRead[bid] != connectionSerial, control.state == .connected, showsPorts(session: sid, block: bid) else { return }
+        guard !portsHeld, portsRead[bid] != connectionSerial, control.state == .connected, showsPorts(session: sid, block: bid) else { return }
         portsRead[bid] = connectionSerial
         Task { await readPorts(session: sid, block: bid) }
     }
 
     /// Reads every local terminal's ports that this connection hasn't read: panes on screen
     /// first, then the rest, `portReadWidth` calls at a time. Once per connection for each pane.
+    /// Not while a sync keeps them for its end (`portsHeld`), which then calls this.
     func fillAllPorts() {
-        guard portsAvailable, tunnelsAvailable, control.state == .connected else { return }
+        guard !portsHeld, portsAvailable, tunnelsAvailable, control.state == .connected else { return }
         for (bid, w) in portWatch { fillPorts(session: w.session, block: bid) }
         let serial = connectionSerial
         let hidden = hiddenSessions()
@@ -165,15 +166,24 @@ extension ServerConnection {
     }
 
     /// One `terminal.ports` call. A truncated reply keeps the entries that came. A read that
-    /// fails leaves no list from before, and the next sync asks again.
+    /// fails leaves no list from before, and the next sync asks again. So it does after one that no longer may
+    /// leave once its turn comes (`mayRead`), which leaves the list as it is.
     func readPorts(session sid: String, block bid: String) async {
         let serial = connectionSerial
         do {
             // On cellular the ports' reads share the sync's four (`syncCalls`); on Wi-Fi they
             // keep their own width.
-            let r = gatesSync
-                ? try await syncCalls.run { try await self.control.blockCall(Self.portsMethod, session: sid, block: bid) }
-                : try await control.blockCall(Self.portsMethod, session: sid, block: bid)
+            let ask: @MainActor () async throws -> JSONObject? = {
+                guard self.mayRead(on: serial) else { return nil }
+                return try await self.control.blockCall(Self.portsMethod, session: sid, block: bid)
+            }
+            guard let r = gatesSync ? try await syncCalls.run({ try await ask() }) : try await ask() else {
+                if serial == connectionSerial {
+                    portsRead[bid] = nil
+                    readFailed = true
+                }
+                return
+            }
             guard serial == connectionSerial, blockInfo(session: sid, block: bid) != nil else { return }
             capabilities.record(method: Self.portsMethod, host: nil, .present, serial: serial)
             pendingPorts[bid] = nil
