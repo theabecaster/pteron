@@ -186,6 +186,8 @@ final class SilentSocketTests: XCTestCase {
                 XCTAssertEqual(rig.pane.notices, [], what)
                 XCTAssertEqual(rig.sockets(of: rig.pane).count, 1, what)
                 XCTAssertEqual(rig.drops, [], what)
+                let last = rig.server.typed.last?.at ?? 0
+                XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.contains { $0.sent > last }, !echoes, "the last answer is watched, \(what)")
                 await rig.stop()
             }
         }
@@ -206,6 +208,7 @@ final class SilentSocketTests: XCTestCase {
             XCTAssertEqual(rig.sockets(of: rig.pane).count, 1, "\(kind)")
             XCTAssertEqual(rig.pane.stream.fenceCount, count, "\(kind)")
             XCTAssertLessThanOrEqual(rig.sockets(of: rig.pane)[0].pings.count - pings, 4, "\(kind)")
+            XCTAssertGreaterThan(rig.sockets(of: rig.pane)[0].pings.count, pings, "\(kind)")
             XCTAssertEqual(typed(rig).count, 20, "\(kind)")
             await rig.stop()
         }
@@ -225,6 +228,9 @@ final class SilentSocketTests: XCTestCase {
         await rig.clock.advance(by: 30)
         XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings)
         XCTAssertEqual(rig.pane.watchWaits, 0)
+        rig.pane.stream.send(text: "x")
+        await rig.clock.advance(by: 5)
+        XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.count, pings + 1, "the one key it didn't answer")
         await rig.stop()
     }
 
@@ -281,7 +287,8 @@ final class SilentSocketTests: XCTestCase {
         await rig.stop()
     }
 
-    func testASocketThatIsNotReadIsNotSilent() async {
+    /// A guard: it fails only where a check runs while nobody reads.
+    func testGuardThatASocketThatIsNotReadIsNotSilent() async {
         let rig = WeakRig(.sockets, .threeG)
         await rig.measured()
         for before in [0.0, 1, 4, 7, 12] {
@@ -308,6 +315,8 @@ final class SilentSocketTests: XCTestCase {
             let rig = await dead(.sockets, .good)
             rig.pane.stream.send(text: "x")
             await rig.clock.advance(by: before)
+            XCTAssertEqual(rig.sockets(of: rig.pane)[0].pings.last.map { $0.pong == nil }, true, "a ping is out, \(before)")
+            XCTAssertEqual(rig.pane.stream.isCurrent, before < 6, "\(before)")
             rig.pane.stream.pauseReading()
             let asked = rig.transport.controls[0].pings.count
             rig.server.write(9000, in: "block:1")
