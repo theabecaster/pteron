@@ -475,6 +475,9 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   the fence was up, as when a fresh snapshot already has the new size), the fence waits for that
   redraw: up to 700 ms for its first byte, then 60 ms quiet, 2.5 s after the resize at most. The
   screen holds still and draws the redraw as one frame. A pane that opens does not wait.
+  - The 700 ms run once, from the later of the resize's answer and its size in the stream
+    (`CatchUpFence.waitForRedraw`). Neither the arrival nor another message starts them over, so a program that
+    redraws nothing is waited for no longer than that.
   - A resize to the size the pane had redraws nothing, and the stream shows it: after a RESUME, or on a stream
     that never left, every change of size comes as a `resize` message, in order and before the resize's answer. So
     the data socket is pinged after that answer (`TerminalStream.askAfterResize`), and with the pong, if no size

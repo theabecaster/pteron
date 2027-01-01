@@ -96,6 +96,10 @@ final class CatchUpFence {
     private var resized = false
     /// Output came since that resize: the redraw has begun.
     private var redrawing = false
+    /// `Timing.redrawStart` is over, and it has not.
+    private var redrawOverdue = false
+    /// Counts those waits: only the newest ends one.
+    private var redrawSerial = 0
 
     /// Counts fences: a wait begun under an older one does nothing.
     private(set) var epoch = 0
@@ -206,7 +210,10 @@ final class CatchUpFence {
     /// stream can't show it: a fresh stream's snapshot already has the new size, and the
     /// program's redraw comes after it. Waits for that redraw as for one the echo showed.
     func expectRedraw() {
-        guard !resized else { return }
+        guard !resized else {
+            if !redrawing { waitForRedraw() }
+            return
+        }
         awaitRedraw()
     }
 
@@ -227,10 +234,25 @@ final class CatchUpFence {
         guard isShown, overScreen else { return }
         resized = true
         redrawing = false
+        waitForRedraw()
         noteActivity()
         // The cap counts from here, at its own length: a pane that never goes quiet still
         // comes down.
         if ready { armCap() }
+    }
+
+    /// The redraw has `redrawStart` to begin, once, from the later of the resize's answer and its size in the stream.
+    /// Neither the arrival nor another message starts that over.
+    private func waitForRedraw() {
+        redrawOverdue = false
+        redrawSerial += 1
+        let mine = epoch, serial = redrawSerial, sleep = self.sleep, start = timing.redrawStart
+        Task { [weak self] in
+            await sleep(start)
+            guard let self, self.epoch == mine, self.redrawSerial == serial, self.resized, !self.redrawing else { return }
+            self.redrawOverdue = true
+            if self.ready { self.lowerWhenDrained(epoch: mine, activity: self.activity) }
+        }
     }
 
     /// The fence waits for the program's redraw for our resize (`expectRedraw`).
@@ -304,16 +326,16 @@ final class CatchUpFence {
     /// One wait at a time: it starts over while bytes keep coming. `restart`: a new wait takes
     /// the place of the one asleep (the redraw began during the long wait for it).
     private func armQuiet(restart: Bool = false) {
-        guard restart || quietEpoch != epoch else { return }
+        guard !redrawMayBegin, restart || quietEpoch != epoch else { return }
         quietEpoch = epoch
         quietSerial += 1
         let mine = epoch, serial = quietSerial, sleep = self.sleep
         Task { [weak self] in
             while true {
-                guard let self, self.epoch == mine, self.ready, self.quietSerial == serial else { break }
+                guard let self, self.epoch == mine, self.ready, self.quietSerial == serial, !self.redrawMayBegin else { break }
                 let seen = self.activity
                 await sleep(self.quietWait)
-                guard self.epoch == mine, self.ready, self.quietSerial == serial else { break }
+                guard self.epoch == mine, self.ready, self.quietSerial == serial, !self.redrawMayBegin else { break }
                 guard self.activity == seen else { continue }
                 self.quietEpoch = -1
                 self.lowerWhenDrained(epoch: mine, activity: seen)
@@ -324,12 +346,11 @@ final class CatchUpFence {
         }
     }
 
-    /// The quiet that lowers the fence: longer once our resize came back, while the program
-    /// redraws, and longest until that redraw has begun.
-    private var quietWait: Duration {
-        if resized, !redrawing { return timing.redrawStart }
-        return echoed ? timing.resizeQuiet : timing.quiet
-    }
+    /// The quiet that lowers the fence: longer once our resize came back, while the program redraws.
+    private var quietWait: Duration { echoed ? timing.resizeQuiet : timing.quiet }
+
+    /// No quiet counts until the redraw has begun, or is overdue.
+    private var redrawMayBegin: Bool { resized && !redrawing && !redrawOverdue }
 
     private func armCap() {
         capSerial += 1

@@ -752,6 +752,37 @@ final class StreamFenceTests: XCTestCase {
         }
     }
 
+    /// The program has 700 ms from the size in the stream, also when the arrival or another message comes later.
+    func testASilentProgramIsWaitedForOnce() async {
+        for arrivesLater in [true, false] {
+            let link = FakeLink()
+            let (s, _, log, socket) = await resizedInPlace(link, answerFirst: true)
+            func arrive() async {
+                while socket.waitingPings > 0 { socket.pong() }
+                await settle()
+            }
+            let size = Wire.resize(cols: 60, rows: 40, owner: "client:test")
+            socket.push(size)
+            await settle()
+            if !arrivesLater {
+                await arrive()
+                // The same size once more: nothing is redrawn for it.
+                socket.push(size)
+                await settle()
+            }
+            XCTAssertTrue(s.isFenced)
+            log.release(s.fence.timing.redrawStart)
+            await settle()
+            if arrivesLater {
+                XCTAssertTrue(s.isFenced, "what the program wrote may still be on its way")
+                await arrive()
+            }
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down, "arrives later: \(arrivesLater)")
+            s.stop()
+        }
+    }
+
     /// The pong overtook the size after all: the long wait is back.
     func testASizeThatComesAfterThePongBringsTheWaitBack() async {
         let link = FakeLink()
