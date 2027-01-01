@@ -247,23 +247,37 @@ final class StreamHandshakeTests: XCTestCase {
         XCTAssertTrue(link.sockets[0].closed)
     }
 
-    /// Whatever moves the stream on ends the deadline with the handshake, and the socket as it means to.
-    func testParkStopAndRestartEndTheDeadlineAtOnce() async {
-        let ways: [(String, aborts: Bool, (TerminalStream) -> Void)] = [
-            ("park", true, { $0.park() }), ("stop", false, { $0.stop() }), ("restart", false, { $0.restart() }),
+    /// Whatever moves the stream on ends the handshake, its deadline and its socket: a RESUME's is dropped, so the
+    /// server keeps the stream, and a HELLO's closed, so it keeps none.
+    func testParkStopAndRestartEndAHandshakeAsItsDeadlineDoes() async {
+        let ways: [(String, (TerminalStream) -> Void)] = [
+            ("park", { $0.park() }), ("stop", { $0.stop() }), ("restart", { $0.restart() }),
         ]
-        for (name, aborts, end) in ways {
-            let link = FakeLink()
-            let r = await silentResume(link, .stuck)
-            link.held = ["data.connect"]
-            link.defaultPlan = .silent
-            let asked = r.gate.asked.count
-            end(r.stream)
-            let ended = await eventually { r.gate.waiting == r.gate.asked.count - asked }
-            XCTAssertTrue(ended, "\(name): \(r.gate.waiting) deadlines wait")
-            XCTAssertEqual(link.sockets[1].aborted, aborts, name)
-            XCTAssertEqual(link.sockets[1].closed, !aborts, name)
-            r.stream.stop()
+        for (name, end) in ways {
+            for fresh in [true, false] {
+                let link = FakeLink(), what = "\(name), fresh: \(fresh)"
+                let r: Rig
+                if fresh {
+                    link.plans = [.stuck]
+                    r = rig(link)
+                    r.stream.start()
+                    let sent = await eventually { link.sockets.first?.isHello == true }
+                    XCTAssertTrue(sent)
+                } else {
+                    r = await silentResume(link, .stuck)
+                }
+                let socket = link.sockets[link.sockets.count - 1]
+                await settle()
+                link.held = ["data.connect"]
+                link.defaultPlan = .silent
+                let asked = r.gate.asked.count
+                end(r.stream)
+                let ended = await eventually { r.gate.waiting == r.gate.asked.count - asked }
+                XCTAssertTrue(ended, "\(what): \(r.gate.waiting) deadlines wait")
+                XCTAssertEqual(socket.aborted, !fresh, what)
+                XCTAssertEqual(socket.closed, fresh, what)
+                r.stream.stop()
+            }
         }
     }
 
@@ -364,7 +378,7 @@ final class StreamHandshakeTests: XCTestCase {
         r.stream.restart()
         let fresh = await eventually { link.sockets.count == 3 && link.sockets[2].isHello }
         XCTAssertTrue(fresh)
-        XCTAssertTrue(link.sockets[1].closed, "restart ends the old socket itself")
+        XCTAssertTrue(link.sockets[1].aborted, "restart ends the old socket itself")
         let one = await eventually { r.gate.waiting == 1 }
         XCTAssertTrue(one, "the old deadline is gone, the new handshake has its own")
         XCTAssertFalse(link.sockets[2].closed)
@@ -387,7 +401,7 @@ final class StreamHandshakeTests: XCTestCase {
         r.gate.pass()
         await settle()
         XCTAssertEqual(link.sockets.count, 2)
-        XCTAssertFalse(link.sockets[1].aborted)
+        XCTAssertTrue(link.sockets[1].aborted, "the stop ended it")
         XCTAssertEqual(r.gate.waiting, 0)
     }
 
