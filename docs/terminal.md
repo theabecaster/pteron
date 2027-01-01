@@ -606,6 +606,15 @@ is not a cold start.
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
+- **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
+  doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
+  show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same
+  computer that was left and whose snapshot isn't whole (`TerminalStream.loadsHistory`) stops first, and so does one
+  that is left while another still waits for its first screen (`TerminalHostPool.endLoad`). One with a screen of its
+  own parks, and keeps that screen, its claim's grace and the notice about keys that waited; one without is let go
+  once its 0.5 s are over, so a fold, a move between windows or a quick way back loses nothing.
+  - A stream parked inside a snapshot on such a link starts fresh when it comes back: what the cut left on its way
+    makes its byte count no basis for a RESUME. A socket that drops by itself inside one still tries it.
 - **All of them go** on a memory warning, on return after 10 minutes in the background, when
   their server is left or removed, and when their session closes (`ParkWatcher`). A pane on screen
   as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
