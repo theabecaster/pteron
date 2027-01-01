@@ -2443,7 +2443,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         visitBegins(.warm)
         returnedWarm = true
         // Nobody has seen it yet, or it was left before it could be seen.
-        guard stream.wasShown, !stream.isFirstShowing else { return stream.firstShown() }
+        guard stream.wasShown, !stream.isFirstShowing else {
+            stream.firstShown()
+            // It ended unseen in this very moment, and nobody has said so yet (`endedAhead`).
+            return stream.unpark()
+        }
         stream.returnedWarm()
         // Only a claim about to be made changes the screen of a pane that streamed all along
         // (`WarmReturn`). A claim that lapsed is known now, and the fence goes up at once.
