@@ -561,7 +561,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// `resizedElsewhere`). Nil where there is no log.
     var note: ((ConnectionEvent) -> Void)?
     /// How the pane came on screen and when, until the connection log has its line (`visitEnds`).
-    private var visit: (how: ConnectionEvent.Visit, at: CFTimeInterval)?
+    private var visit: (how: ConnectionEvent.Visit, at: ContinuousClock.Instant)?
     /// Hears the computer's owner and typing-aid news for this pane again, as at the start: a
     /// tab that another client moved closed the pane's news here first (`moved(to:)`).
     var reobserve: (() -> Void)?
@@ -2260,7 +2260,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             cancelStopWork()
             cancelGraceWork()
             if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)") }  // PERF
-            if !started, visit == nil { visit = (.cold, CACurrentMediaTime()) }
+            if !started, visit == nil { visitBegins(.cold) }
             cameBackOnScreen()
             // Claim again what was paused, if the size still isn't the one that fits, and take
             // the pane first: another client may have it now.
@@ -2430,7 +2430,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         onUnparked?()
         term.restoreDrawables()
         PerfProbe.active?.mounted(self, kind: .warm); LinkMarks.mark("mount", "warm \(stream.blockID)")  // PERF
-        visit = (.warm, CACurrentMediaTime())
+        visitBegins(.warm)
         stream.returnedWarm()
         // Only a claim about to be made changes the screen of a pane that streamed all along
         // (`WarmReturn`). A claim that lapsed is known now, and the fence goes up at once.
@@ -2463,7 +2463,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         showLoader()
         term.restoreDrawables()
         PerfProbe.active?.mounted(self, kind: .parked); LinkMarks.mark("mount", "parked \(stream.blockID)")  // PERF
-        visit = (.parked, CACurrentMediaTime())
+        visitBegins(.parked)
         stream.unpark()
     }
 
@@ -2684,12 +2684,22 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// has come since, so it is whole and has a date.
     var hasScreenToKeep: Bool { hasLiveScreen || hasScreen && !paneClosed && lastCurrent != nil && !changedSinceCurrent }
 
+    private func visitBegins(_ how: ConnectionEvent.Visit) {
+        visit = (how, .now)
+        stream.forgetSockets()
+    }
+
     /// Keys go to the pane now, or it was left before they could: the connection log gets its line for this visit.
     private func visitEnds(left: Bool = false) {
         guard let v = visit else { return }
         visit = nil
-        note?(.visit(v.how, slow: stream.control.linkIsMeasuredSlow,
-                     milliseconds: left ? nil : Int64((CACurrentMediaTime() - v.at) * 1000)))
+        func since(_ then: ContinuousClock.Instant?) -> Int64? { then.map { Int64(($0 - v.at) / .milliseconds(1)) } }
+        let socket = stream.socketTimes
+        var times = ConnectionEvent.VisitTimes(key: left ? nil : since(.now))
+        (times.dialled, times.open, times.hello) = (since(socket.dialled), since(socket.opened), since(socket.hello))
+        (times.welcome, times.end) = (since(socket.welcome), since(socket.end))
+        (times.sockets, times.early) = (socket.sockets, socket.early)
+        note?(.visit(v.how, slow: stream.control.linkIsMeasuredSlow, times))
     }
 
     private func noteNotCurrent() {

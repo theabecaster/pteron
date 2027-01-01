@@ -1223,6 +1223,24 @@ public final class TerminalStream {
         handshakeClock = nil
     }
 
+    /// What this stream's last data socket did when, and what it took to get it, since `forgetSockets()`.
+    public struct SocketTimes {
+        public fileprivate(set) var dialled, opened, hello, welcome, end: ContinuousClock.Instant?
+        public fileprivate(set) var sockets = 0, early = false
+    }
+    private var times = SocketTimes()
+    /// The socket they are of.
+    private weak var timed: (any StreamSocket)?
+
+    public var socketTimes: SocketTimes {
+        var t = times
+        t.opened = timed?.opened ?? t.opened
+        t.hello = timed?.firstLeft ?? t.hello
+        return t
+    }
+    /// The pane comes on screen: its times begin here.
+    public func forgetSockets() { (times, timed) = (SocketTimes(), nil) }
+
     /// A data socket that is open and has sent no HELLO or RESUME yet, with its deadline.
     @MainActor
     private final class OpenedSocket {
@@ -1302,7 +1320,10 @@ public final class TerminalStream {
     /// A socket as it opens. The one deadline of its handshake starts here, so an early one's covers the wait for
     /// the ticket too: the connect deadline of the path the phone is on (`RexControl.dataHandshakeWait`).
     private func opens(_ socket: any StreamSocket, fresh: Bool) -> OpenedSocket {
-        OpenedSocket(socket, at: now(), clock: HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep))
+        let sockets = times.sockets + 1
+        (times, timed) = (SocketTimes(), socket)
+        (times.sockets, times.dialled) = (sockets, now())
+        return OpenedSocket(socket, at: now(), clock: HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep))
     }
 
     /// Keeps the early socket through the wait for the session's attach, for `limit` at most.
@@ -1929,6 +1950,7 @@ public final class TerminalStream {
                 snapshotState = .none
                 let serial = snapshotSerial
                 screenGiven { $0.snapshotSerial == serial && !$0.ghosttySnapshotFailed }
+                times.end = now()
                 arriveIfCurrent()
                 return true
             }
@@ -2141,6 +2163,7 @@ public final class TerminalStream {
                        EarlySocket.step(ticket: .arrived, ended: opened.ended, age: now() - opened.openedAt) == .hello {
                         early = nil
                         earlySerial += 1
+                        times.early = true
                         try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot)
                     } else {
                         // No early socket, or one that ended or grew too old before the ticket
@@ -2368,6 +2391,7 @@ public final class TerminalStream {
         }
         handshakeClock = clock
         ws = socket
+        times.hello = now()
         defer { if handshakeClock === clock { handshakeClock = nil } }
         do {
             // `stop()` or `restart()` may run during either wait. A handshake that finishes
@@ -2404,6 +2428,8 @@ public final class TerminalStream {
             throw Refused(reason: reason)
         }
         let welcome = try DataFrame.welcome(b)
+        times = socketTimes
+        times.welcome = now()
         token = welcome.token
         welcomedGeneration = link.clientGeneration
         resumeWindow = .milliseconds(Int64(welcome.resumeWindowMs))

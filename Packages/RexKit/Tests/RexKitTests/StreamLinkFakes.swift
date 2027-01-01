@@ -209,6 +209,9 @@ final class FakeLink: StreamLink {
 final class FakeSocket: StreamSocket {
     private let plan: FakeLink.SocketPlan
     private(set) var sent: [[UInt8]] = []
+    /// What the socket says of when it was open and its HELLO left. Nil: that it can't say.
+    var opened: ContinuousClock.Instant?
+    var firstLeft: ContinuousClock.Instant?
     private(set) var closed = false
     private(set) var closeCode = 0
     /// How often the stream asked for a message (the handshake's answer included).

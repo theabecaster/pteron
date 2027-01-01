@@ -88,16 +88,23 @@ final class BlockOwnerChangeTests: XCTestCase {
     }
 
     func testHowAPaneCameOnScreenIsALine() {
-        XCTAssertEqual(ConnectionEvent.visit(.cold, slow: true, milliseconds: 2100).summary, "pane shown cold slow=yes key after=2100ms")
-        XCTAssertEqual(ConnectionEvent.visit(.parked, slow: true, milliseconds: nil).summary, "pane shown parked slow=yes left before a key could go")
-        XCTAssertEqual(ConnectionEvent.visit(.warm, slow: false, milliseconds: 0).summary, "pane shown warm slow=no key after=0ms")
+        var times = ConnectionEvent.VisitTimes(key: 2100)
+        XCTAssertEqual(ConnectionEvent.visit(.warm, slow: false, times).summary, "pane shown warm slow=no key after=2100ms")
+        (times.dialled, times.open, times.hello, times.welcome, times.end) = (-1, 640, 641, 860, 70_000)
+        (times.sockets, times.early) = (1, true)
+        XCTAssertEqual(ConnectionEvent.visit(.cold, slow: true, times).summary,
+                       "pane shown cold slow=yes key after=2100ms dialled=0ms open=640ms hello=641ms welcome=860ms end=65534ms sockets=1 early=yes")
+        times = .init()
+        (times.dialled, times.sockets) = (7020, 9)
+        XCTAssertEqual(ConnectionEvent.visit(.parked, slow: true, times).summary,
+                       "pane shown parked slow=yes left before a key could go dialled=7020ms open=never hello=never welcome=never end=never sockets=7 early=no")
     }
 
     func testTheLinesReadBackTheSameFromTheirBytes() throws {
         var events = BlockOwnerChange.Reason.allCases.map {
             ConnectionEvent.owner(BlockOwnerChange(blockID: "b", owner: "me", previous: "you", reason: $0), me: "me")
         }
-        events += [.fit(.takenBack), .fit(.givenBack), .fit(.lost, loss: .owner), .visit(.parked, slow: true, milliseconds: nil)]
+        events += [.fit(.takenBack), .fit(.givenBack), .fit(.lost, loss: .owner), .visit(.parked, slow: true, .init(key: 5))]
         for var e in events {
             e.time = 1_700_000_000_000
             e.server = 42

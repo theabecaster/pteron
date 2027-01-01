@@ -96,7 +96,6 @@ final class URLSessionTransport: RexTransport {
     func dataSocket(_ subprotocol: String) -> any StreamSocket {
         let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [subprotocol])
         task.maximumMessageSize = 1 << 20
-        task.resume()
         return URLSessionStreamSocket(task, arrivals: arrivals)
     }
 

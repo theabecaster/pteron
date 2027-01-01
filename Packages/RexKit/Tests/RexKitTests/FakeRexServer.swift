@@ -134,8 +134,8 @@ final class FakeRexServer: @unchecked Sendable {
         listener.newConnectionHandler = { [weak self] c in
             guard let self else { return }
             self.connections.append(c)
-            c.start(queue: self.queue)
-            self.receive(c)
+            guard self.opensAfter > 0 else { return self.open(c) }
+            self.queue.asyncAfter(deadline: .now() + self.opensAfter) { self.open(c) }
         }
     }
 
@@ -152,6 +152,8 @@ final class FakeRexServer: @unchecked Sendable {
 
     // MARK: Script
 
+    /// A connection's opening handshake is answered that many seconds late. Set before `start()`.
+    var opensAfter = 0.0
     /// False: a data connection is taken and never answered. Set before `start()`.
     var answersData = true
     /// False: the welcome names no client. Set before `start()`.
@@ -236,6 +238,11 @@ final class FakeRexServer: @unchecked Sendable {
     var messagesTooLarge: Int { queue.sync { tooLarge } }
 
     // MARK: Socket
+
+    private func open(_ c: NWConnection) {
+        c.start(queue: queue)
+        receive(c)
+    }
 
     private func receive(_ c: NWConnection) {
         reading += 1

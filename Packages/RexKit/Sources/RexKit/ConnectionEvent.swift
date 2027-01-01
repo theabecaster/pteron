@@ -56,8 +56,11 @@ public struct ConnectionEvent: Equatable, Sendable {
         /// What fit mode did with a pane on screen. `flags`: a `Fit`. `code`: for `lost`, a
         /// `FitLoss`.
         case fit
-        /// A pane came on screen, recorded once a key could go to it or as it was left before. `flags`: a `Visit`.
-        /// `code`: 1 on a link measured slow. `value`: milliseconds until that key could go, -1 when it was left first.
+        /// A pane came on screen, recorded once a key could go to it or as it was left before. `flags`: from the low
+        /// bits up a `Visit` (2), 1 on a link measured slow, 1 if the early socket was used, and the sockets dialled
+        /// (3, seven at most). `code` and `value` hold six times of 16 bits each, from the low ones up: until a key
+        /// could go and until the last socket was dialled, then until it was open, had the HELLO, its answer, and the
+        /// snapshot's end. In milliseconds (`VisitTimes.most` at most), `VisitTimes.never` for what didn't happen.
         case visit
     }
 
@@ -69,6 +72,30 @@ public struct ConnectionEvent: Equatable, Sendable {
         case parked
         /// Everything: its stream had gone on.
         case warm
+    }
+
+    /// When things happened after a pane came on screen, in milliseconds. Nil: they didn't.
+    public struct VisitTimes: Sendable, Equatable {
+        /// A key could go. Nil: the pane was left first.
+        public var key: Int64?
+        /// Of the last data socket: it was dialled, was open, was handed the HELLO or RESUME, its answer was read, and
+        /// a fresh stream's snapshot had ended.
+        public var dialled: Int64?, open: Int64?, hello: Int64?, welcome: Int64?, end: Int64?
+        /// How many data sockets were dialled, and whether the HELLO went on the one opened beside the ticket's request.
+        public var sockets = 0, early = false
+
+        public init(key: Int64? = nil) { self.key = key }
+
+        static let most: Int64 = 0xfffe, never: UInt64 = 0xffff
+
+        static func packed(_ times: [Int64?]) -> UInt64 {
+            times.reversed().reduce(0) { $0 << 16 | ($1.map { UInt64(min(max(0, $0), most)) } ?? never) }
+        }
+
+        static func at(_ place: Int, in packed: UInt64) -> Int64? {
+            let time = packed >> (16 * UInt64(place)) & 0xffff
+            return time == never ? nil : Int64(time)
+        }
     }
 
     /// Why a connection ended, as far as the error's codes say.
@@ -233,12 +260,11 @@ public struct ConnectionEvent: Equatable, Sendable {
         return e
     }
 
-    /// `milliseconds`: until a key could go to the pane, nil when it was left first.
-    public static func visit(_ how: Visit, slow: Bool, milliseconds: Int64?) -> ConnectionEvent {
+    public static func visit(_ how: Visit, slow: Bool, _ t: VisitTimes) -> ConnectionEvent {
         var e = ConnectionEvent(kind: .visit)
-        e.flags = how.rawValue
-        e.code = slow ? 1 : 0
-        e.value = milliseconds.map { max(0, $0) } ?? -1
+        e.flags = how.rawValue | (slow ? 4 : 0) | (t.early ? 8 : 0) | UInt8(min(max(0, t.sockets), 7)) << 4
+        e.code = Int32(truncatingIfNeeded: VisitTimes.packed([t.key, t.dialled]))
+        e.value = Int64(bitPattern: VisitTimes.packed([t.open, t.hello, t.welcome, t.end]))
         return e
     }
 
@@ -403,8 +429,15 @@ public struct ConnectionEvent: Equatable, Sendable {
             case nil: return "pane fit \(flags)"
             }
         case .visit:
-            let how = Visit(rawValue: flags).map { "\($0)" } ?? "\(flags)"
-            return "pane shown \(how) slow=\(code == 1 ? "yes" : "no") \(value < 0 ? "left before a key could go" : "key after=\(value)ms")"
+            let how = Visit(rawValue: flags & 3).map { "\($0)" } ?? "\(flags & 3)"
+            let first = UInt64(UInt32(bitPattern: code)), rest = UInt64(bitPattern: value), sockets = flags >> 4 & 7
+            func at(_ name: String, _ time: Int64?) -> String { " \(name)=\(time.map { "\($0)ms" } ?? "never")" }
+            let key = VisitTimes.at(0, in: first).map { "key after=\($0)ms" } ?? "left before a key could go"
+            let shown = "pane shown \(how) slow=\(flags & 4 != 0 ? "yes" : "no") \(key)"
+            guard sockets > 0 else { return shown }
+            return shown + at("dialled", VisitTimes.at(1, in: first)) + at("open", VisitTimes.at(0, in: rest))
+                + at("hello", VisitTimes.at(1, in: rest)) + at("welcome", VisitTimes.at(2, in: rest)) + at("end", VisitTimes.at(3, in: rest))
+                + " sockets=\(sockets) early=\(flags & 8 != 0 ? "yes" : "no")"
         }
     }
 }
