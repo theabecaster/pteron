@@ -232,15 +232,18 @@ final class StreamUnseenTests: XCTestCase {
         XCTAssertFalse(s.canGoOn)
     }
 
-    /// The person comes before the end is told: then it is a parked pane like any other.
+    /// The person comes in the turn the stream ended, before that is told: then it is a parked pane like any other.
     func testAnEndThatThePersonComesBeforeIsNotTold() async {
         let s = await loaded()
-        s.park()
+        s.moved(to: "session:other")
+        XCTAssertTrue(s.isParked)
         s.firstShown()
+        await settle()
+        XCTAssertEqual(ended, 0)
         s.unpark()
-        link.sockets.last?.drop()
-        let again = await eventually { self.link.sockets.count >= 2 && s.isLive }
+        let again = await eventually { self.link.sockets.count == 2 && s.isLive }
         XCTAssertTrue(again)
+        await settle()
         XCTAssertEqual(ended, 0)
     }
 
