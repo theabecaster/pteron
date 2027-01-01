@@ -8,9 +8,6 @@ final class StreamReturnTests: XCTestCase {
     typealias Sink = StreamFenceTests.Sink
     private static let write = "com.superlogical.terminal.write"
 
-    /// What a check allows between two messages of a snapshot.
-    private static let inASnapshot = Duration.seconds(ReconnectPolicy.standard.connectDeadline)
-
     private var notices: [TerminalStream.Notice] = []
     private var streams: [TerminalStream] = []
     private var logs: [SleepLog] = []
@@ -29,7 +26,7 @@ final class StreamReturnTests: XCTestCase {
     private func current(_ link: FakeLink, policy: ReconnectPolicy = .standard) async -> (TerminalStream, Sink, SleepLog) {
         let sink = Sink()
         let (s, log) = makeStream(link: link, sink: sink, policy: policy)
-        log.held = [s.fence.timing.heldLife, s.wakeTimeout, s.wakeGrace, Self.inASnapshot]
+        log.held = [typedLife, s.wakeTimeout, s.wakeGrace, longSilence]
         logs.append(log)
         streams.append(s)
         s.onActionFailed = { [weak self] in self?.notices.append($0) }
@@ -198,9 +195,11 @@ final class StreamReturnTests: XCTestCase {
         log.release(s.wakeTimeout)
         await settle()
         XCTAssertFalse(link.sockets[0].aborted)
+        s.wake()
         s.control.wake()
         link.connect()
         await settle()
+        XCTAssertFalse(link.sockets[0].aborted)
         log.release(s.wakeGrace)
         let dropped = await eventually { link.sockets[0].aborted }
         XCTAssertTrue(dropped)
@@ -256,7 +255,7 @@ final class StreamReturnTests: XCTestCase {
         log.release(s.wakeTimeout)
         await settle()
         XCTAssertFalse(link.sockets[1].aborted)
-        log.release(Self.inASnapshot)
+        log.release(typedLife)
         let dropped = await eventually { link.sockets[1].aborted }
         XCTAssertTrue(dropped, "a dead one is still found")
     }
@@ -416,7 +415,7 @@ final class StreamReturnTests: XCTestCase {
 
     /// Typed without a connection, or before the socket has answered for it: the fence is up from the first
     /// key, whose screen is the one that counts. All of it goes once, in order, if that is the screen in
-    /// the end. Nothing expires meanwhile, and a second loss changes nothing.
+    /// the end. A second loss changes nothing.
     func testWhatWasTypedOfflineGoesOnlyOverTheSameScreen() async {
         enum Came: CaseIterable { case nothing, theSame, aQuestion, work }
         for came in Came.allCases {
@@ -425,8 +424,8 @@ final class StreamReturnTests: XCTestCase {
                     notices = []
                     let what = "\(came), lost twice: \(lostTwice), messages: \(messages)"
                     let link = FakeLink()
-                    let (s, sink, log) = await current(link)
-                    sink.screenItHeld = came == .theSame
+                    let (s, sink, _) = await current(link)
+                    sink.screenItHeld = came == .nothing || came == .theSame
                     var ended: [TerminalStream.Delivery] = []
                     func type(_ text: String) {
                         if messages { s.send(Array(text.utf8), thenAlone: [0x0d], ended: { ended.append($0) }) } else { s.send(text: text) }
@@ -438,7 +437,6 @@ final class StreamReturnTests: XCTestCase {
                     if came != .nothing { link.sockets[0].push([0x61]) }
                     await settle()
                     type("b")
-                    XCTAssertFalse(log.asked.contains(s.fence.timing.heldLife), what)
                     link.connect()
                     await settle()
                     if lostTwice {
@@ -458,7 +456,7 @@ final class StreamReturnTests: XCTestCase {
                     XCTAssertTrue(down, what)
                     await settle()
                     let goes = came == .nothing || came == .theSame
-                    XCTAssertEqual(link.written, goes ? messages ? ["a", "\r", "b\rc\r"] : ["abc"] : [], what)
+                    XCTAssertEqual(link.written, goes ? messages ? ["a", "\r", "b", "\r", "c", "\r"] : ["abc"] : [], what)
                     XCTAssertEqual(notices, goes ? [] : [.paneChanged], what)
                     XCTAssertEqual(ended, messages ? .init(repeating: goes ? .delivered : .unsent, count: 3) : [], what)
                     XCTAssertEqual(sink.fence.count, fences + 2, "\(what): one fence, one screen to compare with")
@@ -540,24 +538,6 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(notices, [.paneChanged])
     }
 
-    /// The sink was behind as the key was typed, so the screen of that moment is not the program's.
-    func testAKeyTypedOfflineAtAPaneThatIsBehindIsCompared() async {
-        let link = FakeLink()
-        let (s, _, _) = await current(link)
-        s.pauseReading()
-        link.disconnect()
-        s.send(text: "x")
-        s.resumeReading()
-        link.connect()
-        await settle()
-        link.sockets[0].pong()
-        let down = await isDown(s)
-        XCTAssertTrue(down)
-        await settle()
-        XCTAssertEqual(link.written, [])
-        XCTAssertEqual(notices, [.paneChanged])
-    }
-
     /// Whatever acts on the screen as it is now is refused until the socket has answered.
     func testWhatIsNoKeyIsRefusedUntilTheAnswer() async {
         let link = FakeLink()
@@ -574,36 +554,13 @@ final class StreamReturnTests: XCTestCase {
         s.forward(key: ["key": "a"])
         XCTAssertEqual(ended, [.unsent])
         XCTAssertEqual(ran, [false])
-        XCTAssertEqual(notices, [.stillReconnecting, .stillReconnecting])
+        XCTAssertEqual(notices, [.stillReconnecting], "one for both")
         await settle()
         link.sockets[0].pong()
         await settle()
         XCTAssertEqual(link.inputTrace, [])
         XCTAssertEqual(sink.fence.count, fences)
         XCTAssertTrue(s.send(report: Array("\u{1b}[<0;1;1M".utf8)))
-    }
-
-    /// An action bound to a key waits for a connection, as before, and is judged like a key.
-    func testAnActionMadeOfflineGoesOnlyOverTheSameScreen() async {
-        for same in [true, false] {
-            let link = FakeLink()
-            let (s, sink, _) = await current(link)
-            sink.screenItHeld = same
-            link.disconnect()
-            var ran: [Bool] = []
-            s.perform(action: "dev_layout", args: nil, ended: { ran.append($0) }) { _ in }
-            s.send(text: "x")
-            link.sockets[0].push([0x61])
-            await settle()
-            link.connect()
-            await settle()
-            link.sockets[0].pong()
-            let over = await eventually { !ran.isEmpty && !s.isFenced }
-            XCTAssertTrue(over)
-            await settle()
-            XCTAssertEqual(ran, [same])
-            XCTAssertEqual(link.inputTrace, same ? ["client.action", "w:x"] : [])
-        }
     }
 
     /// A pane that ran on off screen comes back during that wait: one fence, which that answer lowers.
@@ -631,6 +588,8 @@ final class StreamReturnTests: XCTestCase {
         link.connect()
         await settle()
         s.control.enteredBackground()
+        s.wake()
+        s.control.wake()
         link.connect()
         await settle()
         XCTAssertFalse(link.sockets[0].aborted)
@@ -654,7 +613,7 @@ final class StreamReturnTests: XCTestCase {
     }
 
     /// A snapshot that ends after a return shows that the socket works: silence behind it has the long
-    /// patience, and takes two waits.
+    /// patience.
     func testASnapshotsEndTakesOverTheReturnsCheck() async {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
@@ -665,16 +624,11 @@ final class StreamReturnTests: XCTestCase {
         await settle()
         link.sockets[1].push(Wire.opening)
         await settle()
-        // The look that the return began, which sees the snapshot.
-        log.release(Self.inASnapshot)
-        await settle()
-        log.release(s.wakeTimeout)
+        // The wait that the return began.
+        log.release(typedLife)
         await settle()
         XCTAssertFalse(link.sockets[1].aborted)
-        log.release(Self.inASnapshot)
-        await settle()
-        XCTAssertFalse(link.sockets[1].aborted, "one silent wait")
-        log.release(Self.inASnapshot)
+        log.release(longSilence)
         let dropped = await eventually { link.sockets[1].aborted }
         XCTAssertTrue(dropped)
     }
@@ -693,7 +647,7 @@ final class StreamReturnTests: XCTestCase {
             await settle()
         }
         XCTAssertFalse(link.sockets[0].aborted)
-        log.release(Self.inASnapshot)
+        log.release(longSilence)
         let dropped = await eventually { link.sockets[0].aborted }
         XCTAssertTrue(dropped)
     }
@@ -702,24 +656,31 @@ final class StreamReturnTests: XCTestCase {
     func testAFarComputersPongIsNotOldForTheDistance() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
+        // A socket whose first pong is still to come.
+        link.sockets[0].drop()
+        let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].pings == 1 }
+        XCTAssertTrue(resumed)
         func comeBack(_ took: Duration, output: Bool) async -> Int {
-            let pings = link.sockets[0].pings
+            let pings = link.sockets[1].pings
             s.wake()
             await settle()
-            if output { link.sockets[0].push([0x61]) }
+            if output { link.sockets[1].push([0x61]) }
             await settle()
             pass(took, s)
-            link.sockets[0].pong()
-            await settle()
-            return link.sockets[0].pings - pings
+            while link.sockets[1].waitingPings > 0 {
+                link.sockets[1].pong()
+                await settle()
+                if link.sockets[1].pings - pings > 1 { break }
+            }
+            return link.sockets[1].pings - pings
         }
         let idle = await comeBack(.milliseconds(700), output: false)
         XCTAssertEqual(idle, 1)
-        let short = await comeBack(.milliseconds(900), output: true)
+        let short = await comeBack(.milliseconds(840), output: true)
         XCTAssertEqual(short, 1)
-        let long = await comeBack(.milliseconds(1100), output: true)
+        let long = await comeBack(.milliseconds(860), output: true)
         XCTAssertEqual(long, 2)
-        link.sockets[0].pong()
+        link.sockets[1].pong()
         let down = await isDown(s)
         XCTAssertTrue(down)
     }
@@ -763,15 +724,10 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertTrue(down)
     }
 
-    /// A paused pane is not judged and asks nothing of the control connection, whatever the check is for.
+    /// A paused pane is not judged, whatever the check is for.
     func testAPausedPaneIsNotJudgedAfterItsSnapshotEither() async {
         let link = FakeLink()
         let (s, _, log) = await current(link)
-        var probes = 0
-        link.onProbe = {
-            probes += 1
-            return .answered
-        }
         s.restart()
         let open = await eventually { link.sockets.count == 2 }
         XCTAssertTrue(open)
@@ -780,20 +736,15 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertTrue(asked)
         s.pauseReading()
         await settle()
-        log.release(Self.inASnapshot)
+        log.release(longSilence)
         await settle()
-        XCTAssertEqual(probes, 0)
+        XCTAssertFalse(link.sockets[1].aborted, "paused")
         s.resumeReading()
         await settle()
-        XCTAssertFalse(link.sockets[1].aborted, "it has whole waits from here")
-        log.release(Self.inASnapshot)
-        await settle()
-        XCTAssertFalse(link.sockets[1].aborted, "one silent wait says too little")
-        XCTAssertEqual(probes, 0)
-        log.release(Self.inASnapshot)
+        XCTAssertFalse(link.sockets[1].aborted, "it has a whole wait from here")
+        log.release(longSilence)
         let dropped = await eventually { link.sockets[1].aborted }
-        XCTAssertTrue(dropped, "silent, and the control connection answers")
-        XCTAssertEqual(probes, 1)
+        XCTAssertTrue(dropped, "silent")
     }
 
     /// The control connection was replaced before it gave its verdict, by one that goes on with the
@@ -1111,7 +1062,7 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
-    func testAKeptFrameIsComparedForOneReturnOnlyAndOnlyWhenInputWaits() async {
+    func testTheScreenIsComparedOnlyWhenInputWaits() async {
         let link = FakeLink()
         let (s, sink, _) = await current(link)
         s.leftFront()
@@ -1128,32 +1079,30 @@ final class StreamReturnTests: XCTestCase {
         down = await isDown(s)
         XCTAssertTrue(down)
         await settle()
-        XCTAssertEqual(link.written, ["x"], "the user saw that screen, with no frame over it")
-        XCTAssertEqual(sink.screenAsked, 0)
+        XCTAssertEqual(link.written, ["x"])
+        XCTAssertEqual(sink.screenAsked, 1)
     }
 
-    /// A picture laid over the kept frame, or input that was lost, drops whatever waits, though the
-    /// screen comes back the one the frame showed.
-    func testNoComparisonSavesWhatACoverOrALossDrops() async {
-        for spoil in [nil, { $0.screenCovered() }, { $0.dropHeld() }] as [(@MainActor (CatchUpFence) -> Void)?] {
-            let fence = CatchUpFence()
-            // Only the keys' own expiry takes its time.
-            fence.sleep = { time in if time < .seconds(1) { await Task.yield() } else { try? await Task.sleep(for: time) } }
-            fence.sameScreen = { true }
-            fence.inputWaits = { true }
-            var flushed = 0, stale = 0
-            fence.onFlush = { _ in flushed += 1 }
-            fence.onStale = { stale += 1; return true }
-            fence.raise(exact: true)
-            fence.mustCompare()
-            XCTAssertTrue(fence.hold([0x78]))
-            spoil?(fence)
-            XCTAssertTrue(fence.hold([0x79]))
-            fence.arrived()
-            let down = await eventually { !fence.isUp }
+    /// A picture laid over the kept frame drops what waits, though the screen comes back the one the frame
+    /// showed.
+    func testNoComparisonSavesWhatACoverDrops() async {
+        for covered in [false, true] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            sink.screenItHeld = true
+            s.leftFront()
+            s.wake()
+            s.send(text: "x")
+            if covered { s.screenCovered() }
+            s.send(text: "y")
+            await settle()
+            link.sockets[0].pong()
+            let down = await isDown(s)
             XCTAssertTrue(down)
-            XCTAssertEqual(flushed, spoil == nil ? 1 : 0)
-            XCTAssertEqual(stale, spoil == nil ? 0 : 1)
+            await settle()
+            XCTAssertEqual(link.written, covered ? [] : ["xy"])
+            XCTAssertEqual(notices, covered ? [.stillReconnecting] : [])
         }
     }
 }

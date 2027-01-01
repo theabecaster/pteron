@@ -388,7 +388,7 @@ final class StreamReconnectTests: XCTestCase {
         XCTAssertTrue(live)
         XCTAssertTrue(link.sockets[1].isResume)
         // One pause before the one RESUME; the rest are the fence's short waits.
-        XCTAssertEqual(log.asked.filter { $0 > .milliseconds(300) }, [.milliseconds(400)])
+        XCTAssertEqual(log.asked.filter { $0 > .milliseconds(300) && $0 != .seconds(1) && $0 != longSilence }, [.milliseconds(400)])
         XCTAssertEqual(sink.statuses, [.connecting, .live, .reconnecting, .live])
     }
 
@@ -405,7 +405,7 @@ final class StreamReconnectTests: XCTestCase {
             await settle()
             XCTAssertEqual(link.calls.count, 0)
             XCTAssertEqual(link.sockets.count, 0)
-            XCTAssertEqual(log.asked, [])
+            XCTAssertEqual(log.asked, [.seconds(1)], "the fence's own")
             link.connect()
             let live = await eventually { sink.statuses.last == .live }
             XCTAssertTrue(live)

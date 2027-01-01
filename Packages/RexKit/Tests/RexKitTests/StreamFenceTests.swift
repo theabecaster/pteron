@@ -15,27 +15,38 @@ final class StreamFenceTests: XCTestCase {
         var fed = 0
         /// When true, `streamWhenParsed` waits for `finishParsing()`.
         var parsesLate = false
-        /// What `streamShowsScreenItHeld` answers: the screen came back the one on show.
-        var screenItHeld = false
+        /// What `streamShowsScreenItHeld` answers. Nil: the screen is the one on show if nothing came.
+        var screenItHeld: Bool?
+        /// Something came since the fence went up, or was still to be parsed then.
+        private var moved = false
         private(set) var screenAsked = 0
         var fenceDown: (() -> Void)?
         func streamShowsScreenItHeld() -> Bool {
             screenAsked += 1
-            return screenItHeld
+            return screenItHeld ?? !moved
         }
         private var parsed: [@MainActor () -> Void] = []
+        private var unparsed = false
 
-        func streamReset(cols: Int, rows: Int) {}
-        func streamSnapshot(_ text: String) {}
-        func streamGhosttySnapshot(_ part: GhosttySnapshotPart) -> Bool { true }
-        func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) { fed += bytes.count }
-        func streamResized(cols: Int, rows: Int, owner: String?) {}
+        func streamReset(cols: Int, rows: Int) { moved = true }
+        func streamSnapshot(_ text: String) { moved = true }
+        func streamGhosttySnapshot(_ part: GhosttySnapshotPart) -> Bool {
+            moved = true
+            return true
+        }
+        func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) {
+            fed += bytes.count
+            moved = true
+            if parsesLate { unparsed = true }
+        }
+        func streamResized(cols: Int, rows: Int, owner: String?) { moved = true }
         func streamTheme(_ theme: JSONObject) {}
         func streamExited(code: Int?) {}
         func streamStatus(_ status: TerminalStream.Status) { statuses.append(status) }
         func streamFence(_ up: Bool, screen: Bool) {
             fence.append(up)
             screens.append(screen)
+            if up { moved = unparsed }
             if !up { fenceDown?() }
         }
         func streamWhenParsed(_ done: @escaping @MainActor () -> Void) {
@@ -50,6 +61,7 @@ final class StreamFenceTests: XCTestCase {
         func finishParsing() {
             let p = parsed
             parsed = []
+            unparsed = false
             for done in p { done() }
         }
     }
@@ -70,10 +82,9 @@ final class StreamFenceTests: XCTestCase {
     private func stream(_ link: FakeLink) -> (TerminalStream, Sink, SleepLog) {
         let sink = Sink()
         let (s, log) = makeStream(link: link, sink: sink)
-        // Held keys live a second in the app. Here that second does not pass by itself, so no
-        // test's outcome depends on how fast the machine runs it; a test about the keys' life
-        // sets a life of its own.
-        log.held = [s.fence.timing.heldLife]
+        // What is typed waits so long at most. Here that does not pass by itself, so no test's outcome
+        // depends on how fast the machine runs it.
+        log.held = [typedLife]
         logs.append(log)
         s.onActionFailed = { [weak self] in self?.notices.append($0) }
         streams.append(s)
@@ -148,8 +159,8 @@ final class StreamFenceTests: XCTestCase {
         let link = FakeLink()
         let (s, _, log) = await current(link)
         // The held keys' life does not run out here, however slow the machine.
-        log.held = [s.fence.timing.heldLife]
-        defer { log.release(s.fence.timing.heldLife) }
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
         link.sockets[0].pingPlan = .fail
         link.plans = [.silent]
         s.wake()
@@ -205,8 +216,8 @@ final class StreamFenceTests: XCTestCase {
         let link = FakeLink()
         let (s, _, log) = await current(link)
         // The held keys' life does not run out here, however slow the machine.
-        log.held = [s.fence.timing.heldLife]
-        defer { log.release(s.fence.timing.heldLife) }
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
         let socket = await dropAndWaitForResume(link, s)
         XCTAssertTrue(s.send(text: "g"))
         XCTAssertTrue(s.send(text: "it st"))
@@ -271,10 +282,10 @@ final class StreamFenceTests: XCTestCase {
     func testHeldKeysExpireAfterTheirLife() async {
         let link = FakeLink()
         let (s, _, log) = await current(link)
-        s.fence.timing.heldLife = .milliseconds(30)
-        log.real.insert(.milliseconds(30))
         let socket = await dropAndWaitForResume(link, s)
         s.send(text: "x")
+        await settle()
+        log.release(typedLife)
         let told = await eventually { self.notices == [self.waiting] }
         XCTAssertTrue(told)
         XCTAssertTrue(s.isFenced, "the fence itself stays up")
@@ -353,7 +364,7 @@ final class StreamFenceTests: XCTestCase {
             let link = FakeLink()
             let (s, _, log, socket) = await queuedAndHeld(link)
             if !changes {
-                log.release(s.fence.timing.heldLife)
+                log.release(typedLife)
                 let told = await eventually { self.notices == [self.waiting] }
                 XCTAssertTrue(told)
             }
@@ -480,7 +491,6 @@ final class StreamFenceTests: XCTestCase {
         _ = await eventually { link.written.count == 1 }
         let socket = await dropAndWaitForResume(link, s)
         XCTAssertFalse(s.send(report: click))
-        XCTAssertEqual(s.fence.heldCount, 0)
         socket.push(FakeLink.welcome())
         let down = await eventually { !s.isFenced }
         XCTAssertTrue(down)
@@ -743,8 +753,8 @@ final class StreamFenceTests: XCTestCase {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
         // The held keys' life does not run out here, however slow the machine.
-        log.held = [s.fence.timing.heldLife]
-        defer { log.release(s.fence.timing.heldLife) }
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
         link.plans = [.reject(0x01)]
         link.sockets[0].drop()
         _ = await eventually { s.isFenced }
@@ -764,8 +774,8 @@ final class StreamFenceTests: XCTestCase {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
         // The held keys' life does not run out here, however slow the machine.
-        log.held = [s.fence.timing.heldLife]
-        defer { log.release(s.fence.timing.heldLife) }
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
         link.disconnect()
         link.sockets[0].drop()
         _ = await eventually { s.waitingForControl }
@@ -785,7 +795,7 @@ final class StreamFenceTests: XCTestCase {
         await catchUp(s, link)
         await settle()
         XCTAssertEqual(link.written, [], "keys typed at the old screen never reach the new one")
-        XCTAssertEqual(notices, [message])
+        XCTAssertEqual(notices, [waiting])
         XCTAssertTrue(s.send(text: "after"))
         let sent = await eventually { link.written == ["after"] }
         XCTAssertTrue(sent)
@@ -797,9 +807,9 @@ final class StreamFenceTests: XCTestCase {
     func testAFreshStartOnItsEarlySocketKeepsTheFenceUpAndSendsNothingAgain() async {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
-        log.held = [s.fence.timing.heldLife, TerminalStream.attachWaitCap]
+        log.held = [typedLife, TerminalStream.attachWaitCap]
         defer {
-            log.release(s.fence.timing.heldLife)
+            log.release(typedLife)
             log.release(TerminalStream.attachWaitCap)
             log.releaseEarly()
         }
@@ -1022,8 +1032,8 @@ final class StreamFenceTests: XCTestCase {
         let (s, sink, log) = await current(link)
         // The held key's life does not run out in this test, however slow the machine: what
         // drops the key here is the snapshot.
-        log.held = [s.fence.timing.heldLife]
-        defer { log.release(s.fence.timing.heldLife) }
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
         s.restart()
         let live = await eventually { link.sockets.count == 2 && sink.statuses.last == .live }
         XCTAssertTrue(live, "the fresh stream is open and its snapshot has not come")
@@ -1083,7 +1093,8 @@ final class StreamFenceTests: XCTestCase {
         // Output during a catch-up: the other text.
         let socket = await dropAndWaitForResume(link, s)
         s.send(text: "y")
-        socket.push(FakeLink.welcome() + Array("out".utf8))
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
         let down = await eventually { !s.isFenced }
         XCTAssertTrue(down)
         XCTAssertEqual(calm, [.stillReconnecting, .paneChanged])
@@ -1105,7 +1116,8 @@ final class StreamFenceTests: XCTestCase {
         var socket = await dropAndWaitForResume(link, s)
         s.send(Array("stale".utf8), thenAlone: [0x0d], ended: say)
         XCTAssertEqual(ends, [.unsent])
-        socket.push(FakeLink.welcome() + Array("out".utf8))
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
         _ = await eventually { !s.isFenced }
         XCTAssertEqual(ends, [.unsent, .unsent])
         // The same screen: it goes, and says so once it was written.
@@ -1115,7 +1127,7 @@ final class StreamFenceTests: XCTestCase {
         let written = await eventually { ends.count == 3 }
         XCTAssertTrue(written)
         XCTAssertEqual(ends.last, .delivered)
-        XCTAssertEqual(link.written, ["held\r"])
+        XCTAssertEqual(link.written, ["held", "\r"])
         // The same screen, but its sender no longer wants it sent as the fence opens.
         socket = await dropAndWaitForResume(link, s)
         s.send(Array("other".utf8), thenAlone: [0x0d], still: { false }, ended: say)
@@ -1124,7 +1136,7 @@ final class StreamFenceTests: XCTestCase {
         let refused = await eventually { ends.count == 4 }
         XCTAssertTrue(refused)
         XCTAssertEqual(ends.last, .unsent)
-        XCTAssertEqual(link.written, ["held\r"])
+        XCTAssertEqual(link.written, ["held", "\r"])
     }
 
     /// The fence let it through and it left, then the connection broke before the answer: Rex
@@ -1144,7 +1156,7 @@ final class StreamFenceTests: XCTestCase {
         link.disconnect()
         let told = await eventually { ends == [.unknown] }
         XCTAssertTrue(told, "\(ends)")
-        XCTAssertEqual(link.written, ["held\r"])
+        XCTAssertEqual(link.written, ["held"])
     }
 
     /// "ls" is out as the fence goes up and holds its Return. Nobody knows whether "ls" arrived,
@@ -1288,7 +1300,7 @@ final class StreamFenceTests: XCTestCase {
         s.send(Array("held".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
         let stamp = s.inputStamp
         await settle()
-        log.release(s.fence.timing.heldLife)
+        log.release(typedLife)
         let ended = await eventually { ends == [.unsent] }
         XCTAssertTrue(ended, "\(ends)")
         XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
@@ -1309,7 +1321,8 @@ final class StreamFenceTests: XCTestCase {
         _ = await eventually { link.waitingCount == 1 }
         let socket = await dropAndWaitForResume(link, s)
         link.release()
-        socket.push(FakeLink.welcome() + Array("out".utf8))
+        socket.push(FakeLink.welcome())
+        socket.push(Array("out".utf8))
         let ended = await eventually { ends == [.partial] }
         XCTAssertTrue(ended, "\(ends)")
         _ = await eventually { !s.isFenced }
@@ -1408,9 +1421,8 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
-    /// Keys typed behind a report whose answer is lost go with it, and that is said; a message behind
-    /// it says so itself.
-    func testKeysLostBehindAFocusReportAreSaid() async {
+    /// A lost report leaves nothing half typed, so what was typed behind it still goes.
+    func testWhatWasTypedBehindALostFocusReportGoes() async {
         for keys in [true, false] {
             let link = FakeLink()
             let (s, _, _) = await current(link)
@@ -1424,9 +1436,9 @@ final class StreamFenceTests: XCTestCase {
             link.fail(RexError.local("connection lost"))
             _ = await eventually { !s.hasPendingInput }
             await settle()
-            XCTAssertEqual(link.written, ["\u{1b}[O"])
-            XCTAssertEqual(notices, keys ? [.inputLost] : [])
-            XCTAssertEqual(ends, keys ? [] : [.unsent])
+            XCTAssertEqual(link.written, ["\u{1b}[O"] + (keys ? ["ls"] : ["message", "\r"]))
+            XCTAssertEqual(notices, [])
+            XCTAssertEqual(ends, keys ? [] : [.delivered])
         }
     }
 
@@ -1446,31 +1458,34 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written.joined(), "ab\u{1b}[Oc")
     }
 
-    /// With a paste queued behind that report the paste is lost, and the Return the fence holds would
-    /// run the line without it: it goes too, and the loss counts.
-    func testALostFocusReportWithAPasteBehindItTakesTheHeldReturnAlong() async {
-        let link = FakeLink()
-        let (s, _, _) = await current(link)
-        var ends: [TerminalStream.Delivery] = []
-        link.held = [Self.write]
-        s.send(report: Array("\u{1b}[I".utf8), left: {})
-        _ = await eventually { link.waitingCount == 1 }
-        s.send(Array("paste".utf8), thenAlone: [], ended: { ends.append($0) })
-        let socket = await dropAndWaitForResume(link, s)
-        s.send(text: "\r")
-        let stamp = s.inputStamp, typed = s.control.inputActivity.typed(in: s.blockID)
-        link.held = []
-        link.fail(RexError.local("connection lost"))
-        let ended = await eventually { ends == [.unsent] }
-        XCTAssertTrue(ended, "\(ends)")
-        XCTAssertTrue(s.inputStamp.lostInput(since: stamp))
-        XCTAssertGreaterThan(s.control.inputActivity.typed(in: s.blockID), typed)
-        socket.push(FakeLink.welcome())
-        _ = await eventually { !s.isFenced }
-        await settle()
-        XCTAssertEqual(link.written, ["\u{1b}[I"])
-        s.send(text: "y")
-        XCTAssertEqual(link.written, ["\u{1b}[I", "y"])
+    /// A paste waits behind that report, and a Return is typed behind the fence. They are one batch: both go
+    /// over the same screen, and neither over another.
+    func testAPasteBehindALostFocusReportAndItsReturnShareOneFate() async {
+        for same in [true, false] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            sink.screenItHeld = same
+            var ends: [TerminalStream.Delivery] = []
+            link.held = [Self.write]
+            s.send(report: Array("\u{1b}[I".utf8), left: {})
+            _ = await eventually { link.waitingCount == 1 }
+            s.send(Array("paste".utf8), thenAlone: [], ended: { ends.append($0) })
+            let socket = await dropAndWaitForResume(link, s)
+            s.send(text: "\r")
+            let stamp = s.inputStamp
+            link.held = []
+            link.fail(RexError.local("connection lost"))
+            await settle()
+            XCTAssertEqual(ends, [])
+            socket.push(FakeLink.welcome())
+            _ = await eventually { !s.isFenced && !s.hasPendingInput }
+            await settle()
+            XCTAssertEqual(link.written, ["\u{1b}[I"] + (same ? ["paste", "\r"] : []))
+            XCTAssertEqual(ends, [same ? .delivered : .unsent])
+            XCTAssertEqual(notices, same ? [] : [message])
+            XCTAssertEqual(s.inputStamp.lostInput(since: stamp), !same)
+        }
     }
 
     /// The fence drops the Return of a message whose text arrived, and a paste queued behind it: the
@@ -1608,8 +1623,8 @@ final class StreamFenceTests: XCTestCase {
     func testNoRequestStartsBehindTheFenceAndHeldKeysGoOutOnce() async {
         let link = FakeLink()
         let (s, _, log) = await current(link)
-        log.held = [s.fence.timing.heldLife]
-        defer { log.release(s.fence.timing.heldLife) }
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
         s.send(text: "a")
         XCTAssertEqual(link.written, ["a"], "current: the key is with the socket in its own turn")
         _ = await eventually { !s.hasPendingInput }

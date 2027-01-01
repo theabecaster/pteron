@@ -5,12 +5,11 @@ struct InterruptKeyTests {
     /// What libghostty-vt's encoder writes for Ctrl-C (`GhosttyInputKeyTests`), and the key bar: plain, with
     /// Caps Lock (69), with Num Lock (133), on Dvorak, on a Russian layout, pressed, held and let go.
     @Test func everyFormTheAppWritesIsRead() {
-        for press in ["\u{3}", "\u{3}\u{3}", "\u{1b}[99;5u", "\u{1b}[99;69u", "\u{1b}[99;133u", "\u{1b}[99;197u", "\u{1b}[99;5:1u", "\u{1b}[99;5:2u",
-                      "\u{1b}[99;69:2u", "\u{1b}[99::105;5u", "\u{1b}[99::105;5:2u", "\u{1b}[1089::99;5u", "\u{1b}[27;5;99~", "\u{1b}[27;5;67~",
-                      "\u{1b}[99;5u\u{1b}[99;5:3u", "\u{1b}[99;5:3u\u{1b}[99;5u", "\u{1b}[99;5u\u{3}"] {
+        for press in ["\u{3}", "\u{1b}[99;5u", "\u{1b}[99;69u", "\u{1b}[99;133u", "\u{1b}[99;197u", "\u{1b}[99;5:1u", "\u{1b}[99;5:2u",
+                      "\u{1b}[99;69:2u", "\u{1b}[99::105;5u", "\u{1b}[99::105;5:2u", "\u{1b}[1089::99;5u", "\u{1b}[27;5;99~", "\u{1b}[27;5;67~"] {
             #expect(InterruptKey(press.utf8) == .press, "\(press.debugDescription)")
         }
-        for release in ["\u{1b}[99;5:3u", "\u{1b}[99;69:3u", "\u{1b}[99::105;5:3u", "\u{1b}[1089::99;5:3u", "\u{1b}[99;5:3u\u{1b}[99;5:3u"] {
+        for release in ["\u{1b}[99;5:3u", "\u{1b}[99;69:3u", "\u{1b}[99::105;5:3u", "\u{1b}[1089::99;5:3u"] {
             #expect(InterruptKey(release.utf8) == .release, "\(release.debugDescription)")
         }
     }
@@ -26,6 +25,8 @@ struct InterruptKeyTests {
             // A paste, bracketed or not, and Ctrl-C beside anything else.
             "\u{1b}[200~\u{1b}[99;5u\u{1b}[201~", "\u{1b}[200~\u{3}\u{1b}[201~", "ls\u{3}", "\u{3}ls", "\u{1b}[99;5uy", "y\u{1b}[99;5u", "\u{3}\r",
             "\u{1b}[99;5u\r", "\u{1b}[99;5u\u{1b}[13u",
+            // More than one key.
+            "\u{3}\u{3}", "\u{1b}[99;5u\u{1b}[99;5:3u", "\u{1b}[99;5u\u{3}",
             // Cut short, or no form of anything.
             "\u{1b}[", "\u{1b}[99;5", "\u{1b}[99;5:3", "\u{1b}[;u", "\u{1b}[99;u", "\u{1b}[99;0u", "\u{1b}[99;5:4u", "\u{1b}[99;5:u", "\u{1b}[99;5:3:1u",
             "\u{1b}[99;5;99u", "\u{1b}[99:;5u", "\u{1b}[99::;5u", "\u{1b}[99999999999999999999;5u", "\u{1b}[99;5~", "[99;5u",

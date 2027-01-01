@@ -266,6 +266,8 @@ final class FakeSocket: StreamSocket {
     private var pongTasks: [TwicePongTask] = []
     private var heldPings: [CheckedContinuation<Void, Error>] = []
 
+    var waitingPings: Int { heldPings.count }
+
     /// Answers the oldest held ping.
     func pong() {
         guard !heldPings.isEmpty else { return XCTFail("no ping is waiting") }
@@ -393,12 +395,15 @@ func settle() async {
 @MainActor
 final class SleepLog {
     private(set) var asked: [Duration] = []
+    /// The stream holds its sink weakly, and this log strongly.
+    var sink: TerminalSink?
     /// Runs after a wait is recorded.
     var onSleep: ((Duration) -> Void)?
     /// Waits that really pass: by default the hold after a key-bound action (`actionHold`), which
-    /// would otherwise let typing overtake every action at once, and the fence's two limits (how
-    /// long held keys live, and its cap), which would otherwise end every fence at once.
-    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300)]
+    /// would otherwise let typing overtake every action at once, the fence's cap and the second in
+    /// which the screen keeps still, how long typed keys may wait and the silence of a checked socket,
+    /// which would otherwise end every fence, what waits for it, or its socket at once.
+    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300), typedLife, longSilence]
     /// Waits that do not pass until the test says so (`release`): a test whose outcome must not
     /// depend on how fast the machine is holds the wait that would race it.
     var held: Set<Duration> = []
@@ -442,10 +447,16 @@ final class SleepLog {
         }
     }
 
-    /// The pauses between fresh starts (seconds); the short ones are other waits, and the connect
-    /// deadline is what an arrival's pong is given.
-    var backoffs: [Duration] { asked.filter { $0 >= .seconds(3) && $0 != .seconds(ReconnectPolicy.standard.connectDeadline) } }
+    /// The pauses between fresh starts (seconds); the short ones are other waits, and so are how long typed
+    /// keys wait and the silence a checked socket may keep.
+    var backoffs: [Duration] { asked.filter { $0 >= .seconds(3) && $0 != typedLife && $0 != longSilence } }
 }
+
+/// How long what is typed waits for the fence, from its first key.
+let typedLife = Duration.seconds(ReconnectPolicy.standard.connectDeadline)
+
+/// The silence a checked socket may keep that has just worked.
+let longSilence = typedLife * 2
 
 @MainActor
 func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "", policy: ReconnectPolicy = .standard) -> (TerminalStream, SleepLog) {
@@ -458,6 +469,7 @@ func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "", policy
     s.now = { start }
     let log = SleepLog()
     log.attach(to: s)
+    log.sink = sink
     return (s, log)
 }
 

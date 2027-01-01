@@ -44,7 +44,7 @@ final class StreamScreenReadTests: XCTestCase {
         let sink = Sink()
         let (s, log) = makeStream(link: link, sink: sink)
         // Held keys do not expire by themselves here (`StreamFenceTests`).
-        log.held = [s.fence.timing.heldLife]
+        log.held = [typedLife]
         logs.append(log)
         streams.append(s)
         s.start()

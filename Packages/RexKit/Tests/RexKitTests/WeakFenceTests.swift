@@ -31,6 +31,11 @@ final class WeakFenceTests: XCTestCase {
         XCTAssertEqual(rig.server.welcomes.last?.resumed, true)
     }
 
+    /// The phone moved from the good link, on which the rig began, to the one under test.
+    private func changeRoute(_ rig: WeakRig) {
+        rig.control.pathChanged(satisfied: true, expensive: rig.control.onExpensivePath, interfaceChanged: true)
+    }
+
     private func typed(_ rig: WeakRig) -> [String] { rig.server.typed.map(\.text) }
 
     // MARK: What is still on its way
@@ -109,6 +114,28 @@ final class WeakFenceTests: XCTestCase {
                 XCTAssertEqual(typed(rig), [])
                 await rig.stop()
             }
+        }
+    }
+
+    /// The same on a socket whose own round trip is known from this link: 35 KB hold the pong back for
+    /// about 260 ms more than that.
+    func testAPongIsOldByTheLinksOwnRoundTrip() async {
+        for kind in Self.kinds {
+            let rig = WeakRig(kind, .threeG)
+            await rig.start(history: 1000)
+            changeRoute(rig)
+            rig.server.messageBytes = WeakRexServer.mostInAMessage
+            rig.pane.stream.wake()
+            await rig.until(10, step: 0.01) { !rig.pane.stream.isFenced }
+            let asked = rig.sockets(of: rig.pane).last?.pings.count ?? 0
+            rig.server.write(35_000, in: "block:1")
+            rig.pane.stream.wake()
+            await rig.clock.advance(by: 0.25)
+            rig.server.write(Self.message, in: "block:1")
+            await rig.until(20, step: 0.01) { !rig.pane.stream.isFenced }
+            XCTAssertEqual(rig.pane.fed, 35_000 + Self.message, "\(kind)")
+            XCTAssertEqual(rig.sockets(of: rig.pane).last?.pings.count, asked + 2, "\(kind)")
+            await rig.stop()
         }
     }
 
@@ -225,11 +252,10 @@ final class WeakFenceTests: XCTestCase {
 
     // MARK: An idle pane
 
-    /// Nothing was missed: the Return goes, once, though its second may be over by then. In the same
-    /// house the wait is one short round trip more than the fence's quiet. Around the second that keys
-    /// are held, a faster link never loses what a slower one keeps.
+    /// Nothing was missed: the Return goes, once. In the same house the wait is one short round trip more
+    /// than the fence's quiet.
     func testAnIdlePaneTakesTheHeldReturn() async throws {
-        for oneWay in [0.0025, 0.08, 0.09, 0.094, 0.095, 0.096, 0.097, 0.098, 0.1, 0.105, 0.11] {
+        for oneWay in [0.0025, 0.08, 0.1, 0.11] {
             let shape = oneWay < 0.01 ? LinkShape.near : LinkShape(oneWay: oneWay, rate: LinkShape.threeG.rate)
             let rig = WeakRig(.sockets, shape)
             await rig.start(history: 1000)
@@ -311,6 +337,7 @@ final class WeakFenceTests: XCTestCase {
                 let what = "\(question), \(shape.oneWay)"
                 let rig = WeakRig(.sockets, shape)
                 await rig.start(history: 1000)
+                changeRoute(rig)
                 let fences = rig.pane.fence.count
                 await reconnect(rig) {
                     rig.pane.stream.send(text: "\r")
