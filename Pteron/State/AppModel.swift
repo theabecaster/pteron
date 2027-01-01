@@ -929,6 +929,9 @@ final class AppModel {
         waitingToStart = Set(plan.later.map(\.id))
         laterTurns = plan.later
         lead = plan.later.isEmpty ? nil : plan.now.first
+        if let id = Self.launchComputer(last: front.selection ?? prefs.lastSelection, servers: servers.map(\.id), autoOpen: Self.isTestLaunch) {
+            server(id)?.control.opensTab = true
+        }
         // In this same turn, with nothing before it.
         for id in plan.now { if let s = server(id) { startServer(s) } }
         guard lead != nil else { return }
@@ -1805,5 +1808,12 @@ final class AppModel {
         if servers == [SampleComputer.id] { return true }
         guard let last else { return false }
         return servers.contains(last.serverID)
+    }
+
+    /// The computer a launch is sure to open a tab of: the one of the tab viewed last. A test launch opens
+    /// none of a real tab, and only knows which computer has its session when there is one.
+    static func launchComputer(last: Selection?, servers: [UUID], autoOpen: Bool) -> UUID? {
+        if autoOpen { return servers.count == 1 ? servers[0] : nil }
+        return last.flatMap { servers.contains($0.serverID) ? $0.serverID : nil }
     }
 }

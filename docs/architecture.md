@@ -646,7 +646,7 @@ writer.
     earlier can't replace a socket that has since got its welcome or open one after a stop. A
     change of route (`RouteWatch`) alone gives the attempt a new socket, once (`moveAttempt`):
     the same attempt, with the old socket dropped, a full deadline for the new one and the floor
-    counted from it. A launch opens one socket per server (`ControlKickTests`).
+    counted from it. A launch opens one control socket per server (`ControlKickTests`).
   - *Liveness:* a ping when nothing came in for 30 s, and at once when a request got nothing
     back for 5 s (10 s on cellular); no pong and 10 s (20 s) of silence is a dead connection.
     What the computer sends meanwhile renews the pong's wait (`PongWait`):
@@ -936,6 +936,8 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
 - **A start opens its socket and sends the hello in the caller's turn** (`RexControl.startConnecting`), on every
   path. At a launch that is the turn of the scene, ahead of the window's first layout (about 0.3 s). What becomes
   of the attempt `RexControl.state` says; only `connect()` waits for the welcome.
+- **The data socket of the tab a launch opens is dialled beside the welcome** (`SpareSocket`; docs/terminal.md, The early
+  socket), so its round trips don't come after the sync's.
 - **Whatever the user asks of a computer, it does not wait its turn** (`AppModel.startNow`,
   `readEverythingNow`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
   action from the watch, opening one of its panes, Try Again, Reconnect and

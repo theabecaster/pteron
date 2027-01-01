@@ -126,11 +126,26 @@ has sent no HELLO 5 s after its upgrade (REJECT `0x05`, close 1002), pinged or n
 - Any other ticket failure closes the socket at once, and the start fails.
 - `stop()`, `park()`, `restart()`, a newer start and the background close it. No socket outlives
   its start.
-- It goes through the same gate as every data socket (`mayOpen`, `RexControl.openDataSocket`):
+- It goes through the same gate as every data socket (`mayOpen`, `RexControl.openDataSocket`; a launch's
+  spare one, below, has a gate of its own):
   none without a control welcome, none in the background. A dropped computer takes it along.
 - The handshake's one deadline starts when the socket opens and covers the wait for the ticket.
 - A RESUME needs no ticket and opens its socket directly. A busy terminal's retries (REJECT
   `0x02`) ask for the ticket first and open the socket after it.
+
+**At a launch the connection opens one ahead** (`SpareSocket`, owned by `RexControl`): the first pane starts after the
+welcome and the sync's answer, and would only then begin to dial.
+
+- It is dialled when the control socket has taken the hello, which is after the computer answered that socket's upgrade:
+  a computer that is away or never answers gets none. Only until the first welcome, for the computer of the
+  tab viewed last (`RexControl.opensTab`, `AppModel.launchComputer`), with the app in front, and only over HTTPS: a
+  channel of an SSH connection opens in one round trip (`RexTransport.supportsSpareDataSocket`).
+- One for each attempt. Whatever ends the attempt closes it, and so do a lost connection, the background and a new route.
+  Its dial has the connect deadline. Nobody took it 4 s after it opened: closed.
+- The first fresh start takes it as its early socket, for a HELLO and never for a RESUME. In that turn the
+  handshake's deadline begins and nothing of the connection's can close it any more. Its 4 s count from its opening.
+- One that ended, or whose dial fails with the HELLO still waiting for it, is no failed start: the same ticket goes on a new
+  socket at once. A REJECT that answers its HELLO goes the way of any other.
 
 REJECT `0x02` means this client still has a connection to the terminal. Right after a `restart()`
 that is the old socket, whose close the server hasn't handled yet, so the first start asks again
