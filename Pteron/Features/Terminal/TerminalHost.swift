@@ -3178,7 +3178,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isWarm, self.window == nil else { return }
                 self.writesTooMuch = true
-                self.park()
+                if self.isAhead { self.parkAhead() } else { self.park() }
             }
         }
     }

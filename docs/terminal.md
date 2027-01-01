@@ -678,7 +678,7 @@ is not a cold start.
     is cut is lost whole: a RESUME inside it is refused. So a key, a paste, the keyboard, Compose and another tab end all loads in their own
     turn. A tab that was loading as it is opened goes on alone. After typing cut a load nothing begins until 10 s without a
     key, then 30, then 60; going to another tab makes that no shorter.
-  - **One that writes too much** (`WarmPolicy.rateLimit`) parks as a warm pane does, and isn't gone on with until it is opened.
+  - **One that writes too much** (`WarmPolicy.rateLimit`) parks as a warm pane does, and isn't gone on with until it is opened. Without a screen it is let go.
   - **A load that fails or is cut twice in an hour** isn't tried again. All loads together bringing less than 15 KB/s over 10 s
     end them on this connection.
   - **On a paid network** (`NetworkSnapshot.expensive`) everything that comes for panes off screen counts, lost loads too:
