@@ -2033,7 +2033,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if backgroundedAt != nil, started, window != nil {
             quietUntil = CACurrentMediaTime() + ForegroundWake.grace(expensive: stream.control.onExpensivePath)
             stream.wake()
-            PerfProbe.active?.mounted(self, kind: .resumed)  // PERF
+            PerfProbe.active?.mounted(self, kind: .resumed); LinkMarks.mark("mount", "resumed \(stream.blockID)")  // PERF
         } else {
             quietUntil = 0
             // Out of its window meanwhile: its stream still waits for the return (`leftFront`).
@@ -2245,7 +2245,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         } else {
             cancelStopWork()
             cancelGraceWork()
-            if !started { PerfProbe.active?.mounted(self, kind: .cold) }  // PERF
+            if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)") }  // PERF
             cameBackOnScreen()
             // Claim again what was paused, if the size still isn't the one that fits, and take
             // the pane first: another client may have it now.
@@ -2412,7 +2412,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         isWarm = false
         onUnparked?()
         term.restoreDrawables()
-        PerfProbe.active?.mounted(self, kind: .warm)  // PERF
+        PerfProbe.active?.mounted(self, kind: .warm); LinkMarks.mark("mount", "warm \(stream.blockID)")  // PERF
         // Only a claim about to be made changes the screen of a pane that streamed all along
         // (`WarmReturn`). A claim that lapsed is known now, and the fence goes up at once.
         // Whether the pane fits another grid is known at the layout that comes in this turn,
@@ -2443,7 +2443,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Parked before its first screen came: still nothing to draw.
         showLoader()
         term.restoreDrawables()
-        PerfProbe.active?.mounted(self, kind: .parked)  // PERF
+        PerfProbe.active?.mounted(self, kind: .parked); LinkMarks.mark("mount", "parked \(stream.blockID)")  // PERF
         stream.unpark()
     }
 
@@ -3155,6 +3155,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 // the pane says again where it is: a report made before may never have arrived.
                 term.sayFocus(.current)
                 PerfProbe.active?.caughtUp(self)  // PERF
+                LinkMarks.mark("current", stream.blockID)  // PERF
             }
         }
     }

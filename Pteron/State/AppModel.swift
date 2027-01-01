@@ -979,6 +979,8 @@ final class AppModel {
     func sceneVisible() {
         guard !mayConnect else { return }
         mayConnect = true
+        LinkMarks.process()  // PERF
+        LinkMarks.mark("scene"); LinkMarks.turnEnds()  // PERF
         #if DEBUG
         // To check on a simulator when the servers were started: `eventMessage CONTAINS "SCENE_VISIBLE"`.
         NSLog("SCENE_VISIBLE servers=%d", servers.count)

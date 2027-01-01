@@ -741,7 +741,7 @@ final class ServerConnection: Identifiable {
             self?.controlChanged(st)
         }
         control.onRetryScheduled = { reporter?.retryScheduled(after: $0) }
-        control.onAttempt = { reporter?.attempt($0) }
+        control.onAttempt = { LinkMarks.mark("dial"); reporter?.attempt($0) }  // PERF: the mark
         control.onDormant = { reporter?.wentDormant() }
         control.onNote = { reporter?.note($0) }
         // No method reads a progress bar back: a dropped report clears it until the next one.
@@ -773,6 +773,7 @@ final class ServerConnection: Identifiable {
         if st != .connected { prompts.onDropped?() }
         switch st {
         case .connected:
+            LinkMarks.mark("welcome")  // PERF
             connectionSerial += 1
             agentsWentStale()
             // Nothing reads the bars back, and reports from before may be stale.
@@ -959,6 +960,7 @@ final class ServerConnection: Identifiable {
         started = true
         // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt.
         tellPath(interfaceChanged: false)
+        LinkMarks.mark("connect")  // PERF
         // In this turn: at a launch the first layout of the window comes behind it, and takes long. Every welcome
         // starts a sync, and RexControl keeps retrying with backoff (`controlChanged`).
         control.startConnecting()
@@ -1405,6 +1407,7 @@ final class ServerConnection: Identifiable {
         }
         do {
             let r = try await control.answer(to: sync.bootstrap)
+            LinkMarks.mark("bootstrap")  // PERF
             if let st = r.obj("server_status"), let ts = st.obj("tailscale") {
                 hostName = ts.str("dns_name")
             }
@@ -1487,6 +1490,7 @@ final class ServerConnection: Identifiable {
             // Sessions and tabs are in: the app can show them while metadata loads.
             if !synced, control.state == .connected {
                 synced = true
+                LinkMarks.mark("tabs")  // PERF
                 firstSynced?()
                 recovering = false
             }
@@ -1525,6 +1529,7 @@ final class ServerConnection: Identifiable {
             let status = r.obj("server_status")
             await keymap.load(ifNot: status?.str("instance_id"), hash: status?.obj("config")?.str("hash"))
             guard goesOn(sync) else { return }
+            LinkMarks.mark("metadata")  // PERF
             lastError = nil
             // `stale`: the app may have left, or a gap shown, while this was read.
             if stale == agentsStale { wholeRead = connection }
@@ -1599,6 +1604,7 @@ final class ServerConnection: Identifiable {
                 return
             }
             self.capabilities.creatorsLoaded(r, serial: serial)
+            LinkMarks.mark("creators")  // PERF
             if let catalog = self.capabilities.catalog { self.keymap.know(catalog) }
             // The panes' ports are read once the server is known to list them.
             self.refreshPortRows()

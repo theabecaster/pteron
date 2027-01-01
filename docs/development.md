@@ -110,6 +110,27 @@ cargo test --manifest-path Relay/Cargo.toml       # the helper
 look at, and types into real shells. Test only in throwaway sessions you create, named `zz-…`
 (`rex new zz-test`), and close them afterwards. AGENTS.md, "Safety", has the rest.
 
+### The slow link benchmark
+
+`scripts/bench/link` measures launches, pane switches and key echo over one slow link shared by all
+connections (780 kbit/s down, 330 up, 100 ms each way), against a Rex server of its own with
+content from this repository. It touches no other server: `server.mjs` starts it on a Unix socket in
+a folder you name and deletes it afterwards.
+
+- `node scripts/bench/link/proxy-check.mjs`: the link itself against its profile, about 40 s.
+- `run.mjs` with the `Harness` package: RexKit alone, on the Mac, with the app's calls in the app's
+  order. `report.mjs <results> [table|bytes|waterfall]` prints it.
+- `against.sh <worktree> <baseline results>`: another checkout's RexKit against a baseline, one
+  command, about 7 minutes. A change to what the app itself asks for (`ServerConnection`) doesn't
+  show there: the harness has its own copy of that order.
+- `app-job.sh <content folder> <results folder>`: the app itself (a `BENCH` build with `-linkMarks`), in a
+  simulator and against a server made for the batch and deleted after it. `app.mjs` runs the scenarios;
+  with `--against <Pteron.app>` two builds take turns run by run, which a claim under 0.3 s needs,
+  with 7 runs each: some moments have two usual values 0.3 s apart.
+- `compare.mjs <baseline> <new>`: the difference, for either kind of results.
+
+What the proxy models and what it leaves out is at the top of `proxy.mjs`.
+
 ## Project layout
 
 AGENTS.md, "Map", says where each part of the app lives. [architecture.md](architecture.md)
