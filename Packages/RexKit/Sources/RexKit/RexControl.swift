@@ -1046,10 +1046,10 @@ public final class RexControl {
     public func enteredBackground() {
         suspended = true
         guard !policy.worksInBackground else { return }
-        measure { $0.away(at: clock.uptime, costly: pathExpensive) }
         // Nothing waits in the background: a stream that waited for its session's attach is told.
         attachWaits.cancelAll()
         awaitsVerdict = true
+        measure { $0.away(at: clock.uptime, costly: pathExpensive) }
         queuedTrigger = nil
         // A dormant host's wait counts time in the foreground: what is left of it is kept. An
         // attempt that is given up here was its turn all the same.
