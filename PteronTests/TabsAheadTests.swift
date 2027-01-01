@@ -60,7 +60,6 @@ final class TabsAheadTests: XCTestCase {
         await wait("the pane on screen") { stream.isCurrent && host.hasScreen }
         ahead = TabsAhead(model: rig.model)
         ahead.now = { [unowned self] in time }
-        ahead.hardwareKeyboard = { true }
         XCTAssertEqual(rig.server.control.linkIsSlow, slow)
     }
 
@@ -105,23 +104,29 @@ final class TabsAheadTests: XCTestCase {
         look(after: 11)
         XCTAssertEqual(loading, [], "30 s now")
         look(after: 20)
-        XCTAssertEqual(loading, ["block:9"], "the others had their two tries")
+        XCTAssertEqual(loading, ["block:7", "block:8"], "a load that typing cut is no try of its pane")
     }
 
-    /// A message begins: the keyboard is on its way, and with it the first key.
-    func testComposeEndsTheLoadsOfASlowLinkAndKeepsThemAway() async throws {
+    /// An agent is read with the keyboard up, and the next tab opened from there.
+    func testTheKeyboardAndComposeHoldNothingBack() async throws {
         try await open(["7", "8"], slow: true)
-        look()
-        XCTAssertEqual(loading, ["block:7", "block:8"])
         let host = try XCTUnwrap(pool.shown.first)
         host.composeSlot.open = true
         NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
-        XCTAssertEqual(loading, [])
-        look(after: 100)
-        XCTAssertEqual(loading, [], "it is still up")
-        host.composeSlot.open = false
         look()
         XCTAssertEqual(loading, ["block:7", "block:8"])
+        NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
+        XCTAssertEqual(loading, ["block:7", "block:8"])
+    }
+
+    func testNothingStartsWithinThreeSecondsOfAKeyOnASlowLink() async throws {
+        try await open(["7"], slow: true)
+        // No look before the key.
+        ahead.typed(on: rig.server)
+        look(after: 2.9)
+        XCTAssertEqual(loading, [])
+        look(after: 0.2)
+        XCTAssertEqual(loading, ["block:7"])
     }
 
     /// The other half of a split, or a pane in another window.

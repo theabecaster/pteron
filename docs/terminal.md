@@ -670,7 +670,8 @@ is not a cold start.
     (`TerminalStream.controlLost`) ends it, and `TerminalStream.onUnseenEnded` says so. The pane then parks if it has a
     screen and the server can go on with the stream, and else it is let go. It never falls back to reading the screen. A
     pane that is shown in the very turn of that end starts its stream again.
-  - It lengthens nobody's patience (`TerminalStream.isWaitedFor`) and takes no turn for its snapshot (`SnapshotTurns`).
+  - It lengthens the patience of the others only while it loads, or brought something in the last 10 s
+    (`TerminalStream.isWaitedFor`), and takes no turn for its snapshot (`SnapshotTurns`).
   - An answer from the watch or a notification goes past the stream while there is none to use, or over a short connection
     of its own. If the pane is shown before that write is answered, what is typed waits for it
     (`InputActivity.writePast`), also when the job no longer does. Over the short connection that wait ends after 30 s
@@ -683,11 +684,12 @@ is not a cold start.
     snapshot as the HELLO arrives (`RexAPI.snapshotAtHello`), or without a connection. Nothing is dialled for a computer that hasn't answered.
   - **On a fast link** six load at once, and typing or another tab ends none of them.
   - **On a slow one** two, those known to be short first. What is under way stands in front of the next key, and a load that
-    is cut is lost whole: a RESUME inside it is refused. So a key, a paste, the keyboard, Compose and another tab end all loads in their own
-    turn. A tab that was loading as it is opened goes on alone. After typing cut a load nothing begins until 10 s without a
-    key, then 30, then 60; going to another tab makes that no shorter.
+    is cut is lost whole: a RESUME inside it is refused. So a key, a paste, a message that is sent and another tab end all loads in their own
+    turn. A tab that was loading as it is opened goes on alone. Nothing begins within 3 s of a key; after typing cut a load,
+    not until 10 s without one, then 30, then 60. Going to another tab makes that no shorter. The keyboard alone holds
+    nothing back, nor does Compose before Send: people read an agent with the keyboard up, and go to the next tab from there.
   - **One that writes too much** (`WarmPolicy.rateLimit`) parks as a warm pane does, and isn't gone on with until it is opened. Without a screen it is let go.
-  - **A load that fails or is cut twice in an hour** isn't tried again. All loads together bringing less than 15 KB/s over 10 s
+  - **A load that fails twice in an hour**, or is cut by anything but typing, isn't tried again. All loads together bringing less than 15 KB/s over 10 s
     end them on this connection.
   - **On a paid network** (`NetworkSnapshot.expensive`) everything that comes for panes off screen counts, lost loads too:
     10 MB in an hour, as it is once unpacked, since nobody tells the app how well a connection compresses. Then every pane off screen

@@ -1,4 +1,3 @@
-import GameController
 import RexKit
 import UIKit
 
@@ -9,11 +8,13 @@ enum AheadPolicy {
         /// Loads at the same time. On a slow link each one makes the next key and the next visit wait for what is under
         /// way, and a load that is cut is lost whole.
         static let atOnce = 6, atOnceSlow = 2
-        /// How often the load of a pane may fail or be cut in an hour.
+        /// How often the load of a pane may fail, or be cut by anything but typing, in an hour.
         static let tries = 2
         /// The person did nothing for this long, and on a slow link the tab they went to has been current for it.
         static let rest: TimeInterval = 1
-        /// On a slow link, after typing cut a load: no key for so long, longer each time.
+        /// On a slow link, no key, paste or message for so long.
+        static let typing: TimeInterval = 3
+        /// The same after typing cut a load, longer each time.
         static let cooldowns: [TimeInterval] = [10, 30, 60]
         /// All loads together bring less than this a second: the link is too slow for any.
         static let least = 15 * 1024
@@ -52,15 +53,13 @@ enum AheadPolicy {
         var strained = false
         /// Every pane on screen is current, there is one, and nothing typed is on its way.
         var shownIsReady = true
-        /// The keyboard or Compose is up.
-        var writes = false
         /// Another pane off screen, one that was open, is busy.
         var othersBusy = false
         var now: TimeInterval = 0
         var usedAt = -TimeInterval.infinity
         /// When the tab the person went to became current.
         var settledAt = -TimeInterval.infinity
-        /// The end of the wait after typing cut a load.
+        /// The end of the wait after typing.
         var quietUntil = -TimeInterval.infinity
         /// Places and memory left for panes off screen, without what the loads under way will take.
         var places = 12
@@ -109,8 +108,7 @@ enum AheadPolicy {
             return plan
         }
         if f.paid { plan.park = live.filter(\.busy).dropFirst(f.othersBusy ? 0 : 1).map(\.key) }
-        let yields = f.slow && (f.writes || !f.shownIsReady)
-        if yields || f.tooSlow || f.strained {
+        if f.slow && !f.shownIsReady || f.tooSlow || f.strained {
             plan.drop = loading.map(\.key)
             return plan
         }
@@ -199,11 +197,10 @@ final class TabsAhead {
     private let limits = AheadPolicy.Limits.self
     /// Tests put their own here.
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    var hardwareKeyboard: () -> Bool = { GCKeyboard.coalesced != nil }
 
     /// The loads under way, and what each brought.
     private var loads: [Key: Int] = [:]
-    /// When loads of a pane failed or were cut.
+    /// When loads of a pane failed or were cut, but for those that typing cut.
     private var failed: [Key: [TimeInterval]] = [:]
     /// What a pane took last time.
     private var sizes: [Key: (snapshot: Int, memory: Int?)] = [:]
@@ -229,7 +226,6 @@ final class TabsAhead {
     private var looks = false
     /// The next look by itself, and when.
     private var timer: (work: DispatchWorkItem, at: TimeInterval)?
-    private var observers: [NSObjectProtocol] = []
 
     init(model: AppModel) {
         self.model = model
@@ -240,16 +236,6 @@ final class TabsAhead {
             self.strainedUntil = self.now() + self.limits.strained
         }
         pool.onUnseenBytes = { [weak self] in self?.came($1, for: $0, output: $2) }
-        // Never removed: this lives as long as the app.
-        let hears: [(Notification.Name, @MainActor (TabsAhead) -> Void)] = [
-            (UIResponder.keyboardWillShowNotification, { $0.keyboardComes() }),
-            (UIResponder.keyboardDidHideNotification, { $0.lookSoon() }),
-        ]
-        observers = hears.map { name, body in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { if let self { body(self) } }
-            }
-        }
     }
 
     // MARK: What the person does
@@ -265,18 +251,8 @@ final class TabsAhead {
         guard computer === server else { return }
         touched()
         typedAt = usedAt
-        cutForTyping()
-    }
-
-    private func keyboardComes() {
-        guard writes else { return lookSoon() }
-        typedAt = now()
-        cutForTyping()
-    }
-
-    private func cutForTyping() {
-        guard let server, server.control.linkIsSlow, !loads.isEmpty else { return }
-        cutAll()
+        guard computer.control.linkIsSlow, !loads.isEmpty else { return }
+        for key in loads.keys { drop(key, counts: false) }
         cuts += 1
     }
 
@@ -285,19 +261,17 @@ final class TabsAhead {
         loads[key] = nil
         goes = hasShown
         hasShown = true
-        if let server, server.control.linkIsSlow { cutAll() }
+        if let server, server.control.linkIsSlow {
+            for key in loads.keys { drop(key) }
+        }
         lookSoon()
     }
 
-    private func cutAll() {
-        for key in loads.keys { drop(key) }
-    }
-
-    /// The load of a pane ends, and with it all that came.
-    private func drop(_ key: Key) {
+    /// The load of a pane ends, and with it all that came. `counts`: as one of its tries.
+    private func drop(_ key: Key, counts: Bool = true) {
         if loads[key] != nil {
             loads[key] = nil
-            fails(key)
+            if counts { fails(key) }
             if pool.expensiveNetwork() { spend(limits.cut) }
         }
         pool.dropAhead(key)
@@ -350,10 +324,6 @@ final class TabsAhead {
     /// The panes on screen that take part: one of a computer that is away says nothing of the link.
     private var shown: [TerminalHost] { pool.shown.filter { !$0.paneClosed && $0.stream.control.state == .connected } }
 
-    private var writes: Bool {
-        shown.contains { $0.composeSlot.open || $0.hasKeyboard && !hardwareKeyboard() }
-    }
-
     func lookSoon() {
         guard !looks else { return }
         looks = true
@@ -398,10 +368,9 @@ final class TabsAhead {
         f.strained = time < strainedUntil
         let shown = self.shown
         f.shownIsReady = !shown.isEmpty && shown.allSatisfy { $0.hasScreen && $0.stream.isCurrent } && !server.control.inputActivity.busy
-        f.writes = writes
         f.othersBusy = pool.warm.contains(where: busy.contains)
         (f.now, f.usedAt, f.settledAt) = (time, usedAt, settledAt)
-        if cuts > 0 { f.quietUntil = typedAt + limits.cooldowns[min(cuts, limits.cooldowns.count) - 1] }
+        f.quietUntil = typedAt + (cuts > 0 ? limits.cooldowns[min(cuts, limits.cooldowns.count) - 1] : limits.typing)
         f.places = room.panes
         f.bytes = room.bytes - loads.reduce(0) { $0 + max(limits.reserve, $1.value) }
         return f
@@ -519,7 +488,6 @@ final class TabsAhead {
         guard server === self.server, server.control.linkIsSlow else { return false }
         if !loads.isEmpty { return true }
         var ready = facts(server)
-        guard !ready.writes else { return false }
         // The pong is still out, or the second is running.
         let soon = max(usedAt, settledAt) + limits.rest
         (ready.shownIsReady, ready.now) = (true, max(ready.now, min(soon, ready.now + limits.rest)))

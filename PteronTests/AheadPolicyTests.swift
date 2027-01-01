@@ -60,7 +60,6 @@ final class AheadPolicyTests: XCTestCase {
         let reasons: [(String, (inout P.Facts) -> Void)] = [
             ("the link is too slow for any", { $0.tooSlow = true }),
             ("the system wanted memory back", { $0.strained = true }),
-            ("the keyboard is up on a slow link", { ($0.slow, $0.writes) = (true, true) }),
             ("a pane on screen isn't current on a slow link", { ($0.slow, $0.shownIsReady) = (true, false) }),
         ]
         for (why, change) in reasons {
@@ -69,9 +68,8 @@ final class AheadPolicyTests: XCTestCase {
         }
     }
 
-    func testAFastLinkGoesOnWhilePersonsTypeAndSwitch() {
+    func testAFastLinkEndsNoLoadForASwitch() {
         let panes = [pane("new"), pane("loads", .loading)]
-        XCTAssertEqual(P.plan(facts { $0.writes = true }, panes).load, ["new"])
         XCTAssertEqual(P.plan(facts { $0.shownIsReady = false }, panes), Plan(), "nothing new before the pane on screen is current")
     }
 
