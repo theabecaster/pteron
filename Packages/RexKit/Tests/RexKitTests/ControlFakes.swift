@@ -235,6 +235,8 @@ final class FakeControlSockets: RexTransport {
     /// Set by a test: what a transport whose sockets share one connection counts.
     var heard: UInt64 = 0
     var sharesTailnet = true
+    /// Each socket is dialled on its own, as over HTTPS.
+    var supportsSpareDataSocket = false
 
     func controlSocket() -> any ControlSocket {
         let s = FakeControlSocket()

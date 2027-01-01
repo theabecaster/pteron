@@ -23,6 +23,8 @@ protocol StreamLink: AnyObject {
     /// A new socket to `GET /api/data` with `subprotocol`, before its handshake: a terminal stream
     /// (`rex.data.terminal.v1`) or a file's bytes (`rex.data.bytes.v1`).
     func openDataSocket(subprotocol: String) throws -> any StreamSocket
+    /// The launch's spare terminal socket, for the HELLO of a fresh start, if there is one (`SpareSocket`).
+    func takeSpareSocket() -> OpenedSocket?
     /// Returns when the control connection answers a ping; throws when it isn't connected or
     /// fails first. An upload measures the queue it adds with it (`UploadPacer`).
     func ping() async throws
@@ -65,6 +67,7 @@ extension StreamLink {
     func whenAttached(_ session: String, _ done: @escaping @MainActor (Bool) -> Void) -> Int? { nil }
     func cancelAttachWait(_ id: Int) {}
     func note(_ event: ConnectionEvent) {}
+    func takeSpareSocket() -> OpenedSocket? { nil }
 
     func paceProbe() async -> PaceSample {
         (try? await ping()) != nil ? .answered : .none
@@ -241,6 +244,22 @@ extension RexControl: StreamLink {
         guard state == .connected, subprotocol != "rex.data.terminal.v1" || !holdsData else {
             throw RexError.unsent("not connected")
         }
+        return dataSocket(subprotocol, over: transport)
+    }
+
+    func takeSpareSocket() -> OpenedSocket? {
+        state == .connected && !holdsData ? spare.take() : nil
+    }
+
+    /// The control socket of attempt `gen` has taken its hello: a launch that will show a tab opens its data socket
+    /// beside the welcome. The one data socket before that, so everything `openDataSocket` asks the connection
+    /// is asked of the attempt here.
+    func openSpareSocket(gen: Int) {
+        guard let transport, transport.supportsSpareDataSocket, spare.isWanted, !triesOnce, isUnderWay(gen) else { return }
+        spare.hold(dataSocket("rex.data.terminal.v1", over: transport), opensWithin: dataHandshakeWait)
+    }
+
+    private func dataSocket(_ subprotocol: String, over transport: any RexTransport) -> any StreamSocket {
         let socket = transport.dataSocket(subprotocol)
         opened(socket)
         // Only terminal streams: a file's or a tunnel's bytes are not what the delay measures.

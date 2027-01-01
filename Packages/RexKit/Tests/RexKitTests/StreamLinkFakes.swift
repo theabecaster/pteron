@@ -54,6 +54,9 @@ final class FakeLink: StreamLink {
     private var waiting: [(Call, CheckedContinuation<Void, Error>)] = []
 
     private(set) var sockets: [FakeSocket] = []
+    /// The launch's spare socket, until a stream takes it.
+    var spare: OpenedSocket?
+    func takeSpareSocket() -> OpenedSocket? { defer { spare = nil }; return spare }
     /// What the next sockets do, in order; `defaultPlan` after that.
     var plans: [SocketPlan] = []
     var defaultPlan = SocketPlan.welcome()
