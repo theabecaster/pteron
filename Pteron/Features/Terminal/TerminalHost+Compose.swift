@@ -236,7 +236,7 @@ extension TerminalHost {
         if field.markedTextRange != nil { field.unmarkText() }
         composeSlot.text = field.text
         let draft = composeSlot.draft
-        guard !draft.isEmpty, !covered, !term.saving else { return }
+        guard !draft.isEmpty, !covered, !underSplash, !term.saving else { return }
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees as they tap.

@@ -410,6 +410,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private(set) var appLocked = false
     /// The tab's saved text lies over the pane.
     private(set) var underSaved = false
+    /// The launch's splash hides the pane (`setUnderSplash`).
+    private(set) var underSplash = false
     /// What came of the frame that the fence's fall draws, for those who wait to see the live screen
     /// (`WindowPanes.awaitsLiveFrame`): nobody asked, it is due, or it has been on the display.
     enum LiveFrame { case none, due, shown }
@@ -1494,7 +1496,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     private func isFront(active: Bool, appActive: Bool, otherWindowInUse: Bool) -> Bool {
         PaneFront(active: active, onScreen: !leftScreen && !isParked, appActive: appActive,
-                  underBoard: covered, underSheet: dimmed || underGuide || underCover || locked, underPalette: underPalette,
+                  underBoard: covered, underSheet: dimmed || underGuide || underCover || locked || underSplash, underPalette: underPalette,
                   otherWindowInUse: otherWindowInUse).isFront
     }
 
@@ -1771,6 +1773,26 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         lockMoved()
         pictureFollowsUse()
     }
+
+    /// The launch's splash hides the pane, or begins to open (`WindowPanes.setUnderSplash`). Hidden, the pane takes
+    /// no key, text or paste, none of it is kept, and its program doesn't hear that it has the focus.
+    ///
+    /// With a hardware keyboard the pane has the keyboard all the same, with its key bar unseen: the bar takes rows, and
+    /// one that came only now would resize the pane on the computer as the person begins to read and type.
+    func setUnderSplash(_ on: Bool) {
+        guard on != underSplash else { return }
+        underSplash = on
+        term.underSplash = on
+        showKeyBar()
+        refreshProgramFocus()
+        if !on { reclaimKeyboard() }
+    }
+
+    /// The lock's cover hides the key bar (`TerminalHostPool.setKeyBarsHidden`).
+    var keyBarHidden = false { didSet { showKeyBar() } }
+
+    /// By opacity: a bar that is `isHidden` gives up its room, and the pane would move.
+    private func showKeyBar() { keyBar.alpha = keyBarHidden || underSplash ? 0 : 1 }
 
     /// The tab's saved text came over the pane, or went (`WindowPanes.setUnderSaved`). The pane is
     /// locked under it, and while it shows the program hears nothing of its focus, once afterwards

@@ -32,6 +32,7 @@ final class WindowModel {
             panes.setAway(!onScreen)
             panes.setOtherInUse(joined && app.front !== self)
             panes.setUnderSaved(saved != nil)
+            panes.setUnderSplash(underSplash)
         }
     }
     /// The keyboard its palette owes a pane, which outlives the root that showed the palette.
@@ -207,6 +208,11 @@ final class WindowModel {
     @ObservationIgnored private(set) lazy var savedTabs = SavedTabs(appWindow: self)
     /// For the launch's splash over it.
     @ObservationIgnored private(set) var launchLive: LaunchLive!
+    /// The launch's splash hides the window, until it begins to open: nothing typed or tapped is meant for what
+    /// is under it (`LaunchTransition`).
+    @ObservationIgnored var underSplash = false {
+        didSet { if underSplash != oldValue { panes?.setUnderSplash(underSplash) } }
+    }
     /// The area the panes of the tab on screen have. Written by `WindowScreen`, read as they are saved.
     @ObservationIgnored var paneArea: PaneArea?
 

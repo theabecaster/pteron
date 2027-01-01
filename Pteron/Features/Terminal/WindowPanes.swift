@@ -27,6 +27,7 @@ final class WindowPanes {
         host.setOtherWindowInUse(otherInUse)
         host.setCovered(covered)
         host.setUnderSaved(underSaved)
+        host.setUnderSplash(appWindow?.underSplash == true)
         host.setUnderDrawer(false, restore: false)
         if host.barHidesKeyboard { hideKeyboard.set(key, shown: true) }
     }
@@ -36,6 +37,7 @@ final class WindowPanes {
         hosts.remove(host)
         host.windowPanes = nil
         host.setUnderSaved(false)
+        host.setUnderSplash(false)
         hideKeyboard.set(key, shown: false)
     }
 
@@ -96,6 +98,11 @@ final class WindowPanes {
         // Asked before the first of them gives the keyboard up.
         let all = hosts.allObjects, keyboard = on && all.contains(where: \.hasKeyboard)
         for host in all { host.setUnderSaved(on, keyboard: keyboard) }
+    }
+
+    /// The launch's splash hides them (`WindowModel.underSplash`), also the ones made later.
+    func setUnderSplash(_ on: Bool) {
+        for host in hosts.allObjects { host.setUnderSplash(on) }
     }
 
     /// Something waits to see a live pane: the saved text to go, or a launch's splash to open sooner.

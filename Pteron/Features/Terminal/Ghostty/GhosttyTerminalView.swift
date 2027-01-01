@@ -161,8 +161,10 @@ final class GhosttyTerminalView: UIView {
     var saving = false {
         didSet { if saving { stopKeyRepeat() } }
     }
+    /// The launch's splash hides the pane (`TerminalHost.setUnderSplash`). The keyboard stays here too.
+    var underSplash = false
     /// Nothing typed or pasted is this pane's.
-    var takesNothing: Bool { covered || locked || saving }
+    var takesNothing: Bool { covered || locked || saving || underSplash }
 
     /// Drawables per pane's layer. Benchmark builds take `-drawables 2` to compare.
     nonisolated static let drawableCount: Int = {
