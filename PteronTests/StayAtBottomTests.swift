@@ -40,14 +40,32 @@ final class StayAtBottomTests: XCTestCase {
         return finger
     }
 
-    private func make(_ count: Int = 100, cols: Int = 40, rows: Int = 20, text: String = "line") -> GhosttyTerminalView {
+    private func lines(_ range: ClosedRange<Int>, _ text: String = "line") -> String {
+        range.map { "\($0) \(text)\r\n" }.joined()
+    }
+
+    private func terminal(_ count: Int, cols: Int, rows: Int, text: String) -> GhosttyTerminalView {
         let view = GhosttyTerminalView(frame: .zero, fontSize: 12, cols: cols, rows: rows)
         let cell = view.cellSize
         view.frame = CGRect(x: 0, y: 0, width: CGFloat(cols) * cell.width, height: CGFloat(rows) * cell.height)
+        view.feed(text: lines(1...count, text))
+        return view
+    }
+
+    /// A view in no window, whose frames the test draws by hand.
+    private func make(_ count: Int = 100, cols: Int = 40, rows: Int = 20) -> GhosttyTerminalView {
+        let view = terminal(count, cols: cols, rows: rows, text: "line")
+        view.layoutIfNeeded()
+        frame(view)
+        return view
+    }
+
+    /// A view in the window, which draws itself: for what a finger does to it.
+    private func live(_ count: Int = 200, text: String = "line", line: UInt = #line) async -> GhosttyTerminalView {
+        let view = terminal(count, cols: 57, rows: 32, text: text)
         window.addSubview(view)
         view.layoutIfNeeded()
-        view.feed(text: (1...count).map { "\($0) \(text)\r\n" }.joined())
-        frame(view)
+        await drawn(view, line: line)
         return view
     }
 
@@ -62,6 +80,19 @@ final class StayAtBottomTests: XCTestCase {
         view.scroller.apply(view.core.scroll.snapshot)
     }
 
+    /// A live view has drawn all it was fed and told, and the scroll view knows of that frame.
+    private func drawn(_ view: GhosttyTerminalView, line: UInt = #line) async {
+        var shown = false
+        view.whenParsed { view.afterNextFrame { shown = true } }
+        let told = await soon {
+            guard shown, !view.core.scroll.hasPending else { return false }
+            let now = view.core.scroll.snapshot, state = view.scroller.state
+            return state.rebase == now.rebase && state.total == now.total && state.len == now.len && state.covered == now.covered
+                && state.pin == now.pin
+        }
+        XCTAssertTrue(told, "a frame with everything so far", line: line)
+    }
+
     private func assertAtBottom(_ view: GhosttyTerminalView, _ what: String, line: UInt = #line) {
         let s = view.core.scroll.snapshot
         XCTAssertTrue(s.active, "\(what): at the newest rows, position \(s.position) of \(s.maxRow * s.cellHeight)", line: line)
@@ -73,7 +104,7 @@ final class StayAtBottomTests: XCTestCase {
     /// The cover goes, a frame takes that, and only then does UIKit lay the scroll view out, which
     /// pulls its offset back inside the smaller room.
     func testACoverThatGoesBeforeTheScrollViewIsLaidOut() {
-        for (from, to) in [(100.3, 0.0), (335, 47.3), (61.7, 0)] as [(CGFloat, CGFloat)] {
+        for (from, to) in [(100.3, 0.0), (200, 47.3), (61.7, 0)] as [(CGFloat, CGFloat)] {
             let view = make()
             view.setCover(from)
             view.layoutIfNeeded()
@@ -86,10 +117,9 @@ final class StayAtBottomTests: XCTestCase {
             frame(view)
             frame(view)
             assertAtBottom(view, "cover \(from) to \(to)")
-            view.feed(text: (1...30).map { "new \($0)\r\n" }.joined())
+            view.feed(text: lines(101...130))
             frame(view)
             assertAtBottom(view, "and under output, \(from) to \(to)")
-            view.removeFromSuperview()
         }
     }
 
@@ -108,26 +138,45 @@ final class StayAtBottomTests: XCTestCase {
     }
 
     /// Two size changes before one layout: the size is the one laid out, and the offset UIKit pulled
-    /// in on the way is no scroll. With the keyboard going in between, and a frame that took that,
-    /// sent on it put the view the keyboard's height up in the scrollback.
+    /// in on the way is no scroll, whether a frame was told in between or not. With the keyboard
+    /// going in between, sent on it put the view the keyboard's height up in the scrollback. The size
+    /// reaches the scroll view as its superview resizes it, or is set on it (`direct`).
     func testASizeThatComesBackBeforeItIsLaidOut() {
         for (covered, height) in [(0, 2), (0, 0.5), (100.3, 2), (100.3, 0.5)] as [(CGFloat, CGFloat)] {
-            let view = make()
-            let size = view.frame.size
-            view.setCover(covered)
-            view.layoutIfNeeded()
-            frame(view)
-            view.frame.size.height = size.height * height
-            view.setCover(0)
-            draw(view)
-            view.frame.size = size
-            draw(view)
-            view.layoutIfNeeded()
-            frame(view)
-            frame(view)
-            assertAtBottom(view, "there and back over \(height), cover \(covered)")
-            view.removeFromSuperview()
+            for (told, direct) in [(false, false), (true, false), (false, true), (true, true)] {
+                let view = make(), resized: UIView = direct ? view.scroller.surface : view, size = resized.bounds.size
+                let what = "there and back over \(height), cover \(covered), told \(told), direct \(direct)"
+                view.setCover(covered)
+                view.layoutIfNeeded()
+                frame(view)
+                resized.bounds.size.height = size.height * height
+                view.setCover(0)
+                if told { frame(view) } else { draw(view) }
+                resized.bounds.size = size
+                draw(view)
+                view.layoutIfNeeded()
+                XCTAssertEqual(view.scroller.lastRequest, 0, "\(what): nobody scrolled")
+                if told { assertAtBottom(view, "\(what), laid out") }
+                frame(view)
+                assertAtBottom(view, what)
+                guard testRun?.totalFailureCount == 0 else { return }
+            }
         }
+    }
+
+    /// The same with a finger on the pane: it stays at the newest rows, and so does the place a
+    /// scroll goes on from.
+    func testASizeThatComesBackUnderAFinger() async {
+        let view = await live()
+        let size = view.frame.size
+        let finger = await putFinger(at: CGPoint(x: 100, y: 300), view.scroller)
+        view.frame.size.height = size.height * 2
+        view.frame.size = size
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.scroller.surface.contentOffset.y, view.scroller.pinnedBottom, accuracy: 0.5, "laid out")
+        finger.lift()
+        await assertSettlesAtBottom(view, "lifted")
+        XCTAssertEqual(view.scroller.lastRequest, 0, "nobody scrolled")
     }
 
     /// The rows shrink (a wider grid joins wrapped lines) and the main thread hears late.
@@ -147,47 +196,137 @@ final class StayAtBottomTests: XCTestCase {
         }
     }
 
+    // MARK: Nobody scrolls
+
+    /// SplitMix64: the same steps for a seed on every run.
+    private struct Dice: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9e37_79b9_7f4a_7c15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xbf58_476d_1ce4_e5b9
+            z = (z ^ (z >> 27)) &* 0x94d0_49bb_1331_11eb
+            return z ^ (z >> 31)
+        }
+    }
+
+    private enum Happens: CaseIterable {
+        case output, agent, keyboard, findBar, size, grid, fence, noFence, programHold, noProgramHold, alternate, primary, clear
+        case snapshot, reset, hiddenCursor
+    }
+
+    /// The keyboard, the find bar, sizes, holds, fresh snapshots and what programs draw, in any
+    /// order, each told to the main thread and laid out soon, late or never: with no scroll the view
+    /// ends at the newest rows, and asks the terminal for no place.
+    func testNothingButAScrollLeavesTheNewestRows() throws {
+        let others = try [(40, 20, 60), (57, 32, 10), (25, 12, 200)].map { cols, rows, count in
+            let core = GhosttyCore(cols: cols, rows: rows)
+            core.feed(Array(lines(1...count).utf8))
+            core.sync()
+            return try XCTUnwrap(core.encodeSnapshot())
+        }
+        for seed in 1...300 as ClosedRange<UInt64> {
+            var dice = Dice(state: seed)
+            let view = make(Int.random(in: 1...60, using: &dice))
+            let size = view.frame.size
+            var steps: [Happens] = []
+            for _ in 0..<25 {
+                // Sizes more often: two before one layout are what UIKit answers with a scroll.
+                let step = Bool.random(using: &dice) ? .size : Happens.allCases.randomElement(using: &dice)!
+                steps.append(step)
+                switch step {
+                case .output: view.feed(text: lines(1...Int.random(in: 1...30, using: &dice)))
+                case .agent: view.core.feed(agentScreen(prompt: Int.random(in: 0...11, using: &dice), rows: 12))
+                case .keyboard: view.setCover([0, 61.7, 100.3, 150].randomElement(using: &dice)!)
+                case .findBar: view.setFindInset([0, 52.3].randomElement(using: &dice)!)
+                case .size: view.frame.size.height = size.height * [0.5, 0.7, 1, 2].randomElement(using: &dice)!
+                case .grid:
+                    let grid = [(40, 20), (57, 32), (25, 12), (120, 20)].randomElement(using: &dice)!
+                    view.setGrid(cols: grid.0, rows: grid.1, force: false)
+                case .fence: view.core.setCatchUpHold(true)
+                case .noFence: view.core.setCatchUpHold(false)
+                case .programHold: view.feed(text: "\u{1b}[?2026h")
+                case .noProgramHold: view.feed(text: "\u{1b}[?2026l")
+                case .alternate: view.feed(text: "\u{1b}[?1049h")
+                case .primary: view.feed(text: "\u{1b}[?1049l")
+                case .clear: view.feed(text: "\u{1b}[2J\u{1b}[3J\u{1b}[H")
+                case .snapshot: view.core.restore(snapshot: others.randomElement(using: &dice)!) { _ in }
+                case .reset: view.core.reset()
+                case .hiddenCursor: view.feed(text: "\u{1b}[?25l")
+                }
+                switch Int.random(in: 0..<5, using: &dice) {
+                case 0: draw(view)
+                case 1: frame(view)
+                case 2: view.layoutIfNeeded()
+                case 3:
+                    draw(view)
+                    view.layoutIfNeeded()
+                default: break
+                }
+            }
+            view.core.setCatchUpHold(false)
+            view.feed(text: "\u{1b}[?2026l")
+            view.layoutIfNeeded()
+            // The cursor is at rest in the second.
+            for _ in 0..<2 { frame(view) }
+            XCTAssertEqual(view.scroller.lastRequest, 0, "seed \(seed): a scroll nobody made, in \(steps)")
+            assertAtBottom(view, "seed \(seed): \(steps)")
+            guard testRun?.totalFailureCount == 0 else { return }
+        }
+    }
+
     // MARK: Under a finger
 
     private enum Touch { case rests, drags, flings }
 
-    /// The offset says where the terminal is once a frame has `rows`, also while a finger has it.
-    private func assertAgrees(_ view: GhosttyTerminalView, rows: Int = 32, _ what: String, line: UInt = #line) async {
-        let agrees = await soon {
-            let s = view.core.scroll.snapshot
-            return s.len == rows && abs(view.scroller.surface.contentOffset.y - CGFloat(s.position + s.bounce) / view.displayScale) <= 1
+    /// Between two moves of a finger: how fast it goes, no wait for anything.
+    private func step() async { try? await Task.sleep(nanoseconds: 16_000_000) }
+
+    /// Moves `by` points at a time, up if negative.
+    private func drag(_ finger: Finger, by: CGFloat, times: Int) async {
+        for _ in 0..<times {
+            finger.move(by)
+            await step()
         }
-        let s = view.core.scroll.snapshot
-        XCTAssertTrue(agrees, "\(what): offset \(view.scroller.surface.contentOffset.y), terminal \(s.position) + \(s.bounce) px", line: line)
     }
 
-    /// The finger and its momentum are gone and every line is drawn: the view is at the newest rows.
-    private func assertSettlesAtBottom(_ view: GhosttyTerminalView, _ what: String, line: UInt = #line) async {
+    /// A finger that stays where it is before it lifts: without these the last moves' speed is a flick.
+    private func hold(_ finger: Finger) async { await drag(finger, by: 0, times: 6) }
+
+    /// The offset says where the terminal is, also while a finger has it.
+    private func assertAgrees(_ view: GhosttyTerminalView, _ what: String, line: UInt = #line) async {
+        await drawn(view, line: line)
+        let s = view.core.scroll.snapshot
+        XCTAssertEqual(view.scroller.surface.contentOffset.y, CGFloat(s.position + s.bounce) / view.displayScale, accuracy: 1, what, line: line)
+    }
+
+    /// The finger and its momentum are gone and a frame was drawn after them.
+    private func settles(_ view: GhosttyTerminalView, line: UInt = #line) async {
         let surface = view.scroller.surface
         let still = await soon { !surface.isTracking && !surface.isDecelerating }
-        XCTAssertTrue(still, line: line)
-        await moment()
-        _ = await soon {
-            view.core.scroll.snapshot.active && abs(surface.contentOffset.y - view.scroller.pinnedBottom) <= 0.5
-        }
+        XCTAssertTrue(still, "no scroll goes on", line: line)
+        await drawn(view, line: line)
+    }
+
+    private func assertSettlesAtBottom(_ view: GhosttyTerminalView, _ what: String, line: UInt = #line) async {
+        await settles(view, line: line)
         assertAtBottom(view, what, line: line)
     }
 
-    private func moment(_ ms: UInt64 = 60) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
+    /// The number of the first line that begins on the screen.
+    private func topLine(_ view: GhosttyTerminalView) -> Int? {
+        (0..<4).lazy.compactMap { Int(view.core.rowText($0).prefix { $0.isNumber }) }.first
+    }
 
     /// A turn there and back makes the rows fewer, then more. Each time the rows shrink, UIKit pulls
     /// the offset up with the content under the finger, and the terminal says the same move.
     func testAFingerAtTheBottomThroughATurnAndBack() async {
         for (touch, there) in [(.rests, (74, 23)), (.drags, (251, 60)), (.flings, (74, 23))] as [(Touch, (Int, Int))] {
-            let view = make(200, cols: 57, rows: 32, text: String(repeating: "x", count: 90))
-            await moment()
+            let view = await live(text: String(repeating: "x", count: 90))
             let surface = view.scroller.surface, what = "\(touch) \(there)"
             let finger = await putFinger(at: CGPoint(x: 100, y: 300), view.scroller)
             if touch != .rests {
-                for _ in 0..<8 {
-                    finger.move(-10)
-                    await moment(16)
-                }
+                await drag(finger, by: -10, times: 8)
                 XCTAssertTrue(surface.isDragging)
             }
             if touch == .flings {
@@ -196,71 +335,120 @@ final class StayAtBottomTests: XCTestCase {
             }
             for (cols, rows) in [there, (57, 32)] {
                 view.setGrid(cols: cols, rows: rows, force: false)
-                await moment()
-                if touch != .flings { await assertAgrees(view, rows: rows, "\(what) at \(cols)x\(rows)") }
+                let told = await soon { view.scroller.state.len == rows }
+                XCTAssertTrue(told, "\(what) at \(cols)x\(rows)")
+                if touch != .flings { await assertAgrees(view, "\(what) at \(cols)x\(rows)") }
             }
             if touch != .flings {
-                for _ in 0..<12 {
-                    finger.move(-1)
-                    await moment(16)
-                }
+                await drag(finger, by: -1, times: 12)
                 finger.lift()
             }
             await assertSettlesAtBottom(view, what)
-            view.feed(text: (1...40).map { "new \($0)\r\n" }.joined())
+            view.feed(text: lines(201...240))
             await assertSettlesAtBottom(view, "\(what), and under output")
             view.removeFromSuperview()
         }
     }
 
-    /// A finger that scrolled up keeps the rows it scrolled to, through the same changes.
-    func testAFingerInTheScrollbackKeepsItsPlace() async {
-        let view = make(200, cols: 57, rows: 32, text: String(repeating: "x", count: 65))
-        await moment()
+    /// A finger that scrolled up keeps the lines it scrolled to, through the same changes, and they
+    /// stay after it: under output and as the keyboard comes and goes.
+    func testAFingerInTheScrollbackKeepsItsPlace() async throws {
+        let view = await live(text: String(repeating: "x", count: 65))
         // Far enough that the rows it stops at are in the scrollback at each size, also at the
         // size in between that the terminal goes through (the new columns with the old rows).
         let finger = await putFinger(at: CGPoint(x: 100, y: 50), view.scroller)
-        for _ in 0..<40 {
-            finger.move(20)
-            await moment(16)
-        }
+        await drag(finger, by: 20, times: 40)
+        await drawn(view)
         XCTAssertFalse(view.core.scroll.snapshot.active)
+        let read = try XCTUnwrap(topLine(view))
+        func assertReads(_ what: String, line: UInt = #line) async throws {
+            await assertAgrees(view, what, line: line)
+            XCTAssertFalse(view.core.scroll.snapshot.active, "\(what): still in the scrollback", line: line)
+            // The row on top can be the second of a wrapped line.
+            XCTAssertEqual(Double(try XCTUnwrap(topLine(view))), Double(read), accuracy: 1, "\(what): the same lines", line: line)
+        }
         for (cols, rows) in [(74, 23), (57, 32), (74, 23), (57, 32)] {
             view.setGrid(cols: cols, rows: rows, force: false)
-            await assertAgrees(view, rows: rows, "\(cols)x\(rows)")
-            XCTAssertFalse(view.core.scroll.snapshot.active, "\(cols)x\(rows): still in the scrollback")
+            try await assertReads("\(cols)x\(rows)")
         }
+        await hold(finger)
         finger.lift()
-        await moment()
-        await assertAgrees(view, "lifted")
-        XCTAssertFalse(view.core.scroll.snapshot.active)
+        await settles(view)
+        try await assertReads("lifted")
+        view.feed(text: lines(201...240))
+        try await assertReads("under output")
+        for cover in [200.3, 0] as [CGFloat] {
+            view.setCover(cover)
+            try await assertReads("covered by \(cover)")
+        }
     }
 
     /// The keyboard comes up or goes while the pane is dragged past its end or still bounces there.
+    /// `prompt`: an agent's, above more status rows than fit over the keyboard; it shows then.
     func testAFingerAtTheBottomAsTheKeyboardComesAndGoes() async {
-        let cases: [(Touch, CGFloat, CGFloat)] = [(.drags, 0, 200.3), (.drags, 200.3, 0), (.flings, 0, 200.3), (.flings, 200.3, 90)]
-        for (touch, from, to) in cases {
-            let view = make(200, cols: 57, rows: 32)
+        let cases: [(Touch, CGFloat, CGFloat, prompt: Int?)] = [
+            (.drags, 0, 200.3, nil), (.drags, 200.3, 0, nil), (.flings, 0, 200.3, nil), (.flings, 200.3, 90, nil),
+            (.drags, 0, 200.3, 8), (.flings, 0, 200.3, 8),
+        ]
+        for (touch, from, to, prompt) in cases {
+            let view = await live()
+            if let prompt { view.core.feed(agentScreen(prompt: prompt, rows: 32)) }
             view.setCover(from)
-            await moment()
-            let surface = view.scroller.surface, what = "\(touch) \(from) to \(to)"
+            await drawn(view)
+            let surface = view.scroller.surface, what = "\(touch) \(from) to \(to), prompt \(prompt ?? -1)"
             let finger = await putFinger(at: CGPoint(x: 100, y: 200), view.scroller)
-            for _ in 0..<8 {
-                finger.move(-10)
-                await moment(16)
-            }
+            await drag(finger, by: -10, times: 8)
+            XCTAssertGreaterThan(surface.contentOffset.y, view.scroller.pinnedBottom + 1, "\(what): past the end")
             if touch == .flings { finger.lift() }
             view.setCover(to)
-            await moment(100)
+            let told = await soon { abs(surface.contentInset.bottom - to) <= 0.5 }
+            XCTAssertTrue(told, what)
             if touch == .drags {
-                finger.move(-1)
-                await moment(16)
+                await drag(finger, by: -1, times: 3)
                 finger.lift()
             }
             await assertSettlesAtBottom(view, what)
-            XCTAssertEqual(surface.contentInset.bottom, to, accuracy: 0.5, what)
-            view.feed(text: (1...40).map { "new \($0)\r\n" }.joined())
-            await assertSettlesAtBottom(view, "\(what), and under output")
+            if prompt == nil {
+                view.feed(text: lines(201...240))
+                await assertSettlesAtBottom(view, "\(what), and under output")
+            }
+            view.removeFromSuperview()
+        }
+    }
+
+    /// Pulled past the last row a pane with the keyboard up can show, while the program draws.
+    func testARubberBandUnderOutputGoesBackToTheEnd() async {
+        for (agent, touch) in [(true, .drags), (true, .flings), (false, .drags), (false, .flings)] as [(Bool, Touch)] {
+            let view = await live(agent ? 200 : 3)
+            let cover: CGFloat = 200.3
+            if agent { view.core.feed(agentScreen(prompt: 8, rows: 32)) }
+            view.setCover(cover)
+            await drawn(view)
+            let surface = view.scroller.surface, what = "\(agent ? "a prompt above status rows" : "a short screen"), \(touch)"
+            let end = CGFloat(view.scroller.state.position) / view.displayScale + cover
+            let finger = await putFinger(at: CGPoint(x: 100, y: 400), view.scroller)
+            await drag(finger, by: -12, times: 25)
+            let pulled = surface.contentOffset.y
+            XCTAssertGreaterThan(pulled, end + 1, "\(what): past the end")
+            if touch == .flings { finger.lift() }
+            for i in 4...12 {
+                if agent { view.core.feed(agentScreen(prompt: 8, rows: 32, tick: i)) } else { view.feed(text: lines(i...i)) }
+                await step()
+            }
+            if touch == .drags {
+                await drawn(view)
+                XCTAssertEqual(surface.contentOffset.y, pulled, accuracy: 0.5, "\(what): the rows stay under the finger")
+                finger.lift()
+            }
+            await settles(view)
+            if agent {
+                // The rows below the prompt are what was scrolled to: all of them, and no row off.
+                XCTAssertEqual(surface.contentOffset.y, end, accuracy: 0.5, what)
+                XCTAssertEqual(CGFloat(view.core.scroll.snapshot.bounce) / view.displayScale, cover, accuracy: 0.5, what)
+            } else {
+                view.feed(text: lines(13...13))
+                await assertSettlesAtBottom(view, what)
+            }
             view.removeFromSuperview()
         }
     }
@@ -307,6 +495,8 @@ final class StayAtBottomTests: XCTestCase {
         data.withUnsafeBytes { host.streamFeed($0.bindMemory(to: UInt8.self)) }
     }
 
+    private var history: String { lines(1...300, String(repeating: "x", count: 65)) }
+
     /// A fitted pane, current, that shows Claude Code after its report, held upright.
     private func claudePane() async throws -> Pane {
         let transport = FakeFitTransport()
@@ -326,7 +516,9 @@ final class StayAtBottomTests: XCTestCase {
         await claimed(p, upright, count: 1)
         host.streamResized(cols: upright.0, rows: upright.1, owner: phone)
         // A long history before it: a wider grid joins its wrapped lines, and the rows get fewer.
-        host.term.feed(text: (1...300).map { "\($0) \(String(repeating: "x", count: 65))\r\n" }.joined())
+        host.streamSnapshot(history)
+        let hasScreen = await soon { host.hasScreen }
+        XCTAssertTrue(hasScreen)
         feed(p.recording.opening, host)
         host.streamFence(false, screen: true)
         await settled(p, "opened")
@@ -352,22 +544,8 @@ final class StayAtBottomTests: XCTestCase {
 
     /// Everything parsed, drawn and told: at the newest rows, with no button.
     private func settled(_ p: Pane, _ what: String, line: UInt = #line) async {
-        let host = p.host
-        var parsed = false
-        host.term.whenParsed { parsed = true }
-        _ = await soon { parsed }
-        let surface = host.term.scroller.surface
-        _ = await soon { !surface.isDecelerating }
-        await moment(150)
-        _ = await soon {
-            host.term.core.scroll.snapshot.active && !host.jumpButton.shown
-                && abs(surface.contentOffset.y - host.term.scroller.pinnedBottom) <= 0.5
-        }
-        let s = host.term.core.scroll.snapshot
-        XCTAssertTrue(s.active, "\(what): at the newest rows, not \(s.maxRow * s.cellHeight - s.position) px above them", line: line)
-        XCTAssertTrue(s.following, "\(what): following", line: line)
-        XCTAssertEqual(surface.contentOffset.y, host.term.scroller.pinnedBottom, accuracy: 0.5, what, line: line)
-        XCTAssertFalse(host.jumpButton.shown, "\(what): no button", line: line)
+        await assertSettlesAtBottom(p.host.term, what, line: line)
+        XCTAssertFalse(p.host.jumpButton.shown, "\(what): no button", line: line)
     }
 
     private enum Order { case whole, parts, beforeTheResize }
@@ -436,13 +614,12 @@ final class StayAtBottomTests: XCTestCase {
         layOut(p, wide, rest: wide, busy: false)
         await claimed(p, sideways, count: 1)
         try await answer(p, upright, sideways, owner: phone, .parts)
-        await moment()
+        await drawn(p.host.term)
         layOut(p, tall, rest: tall, busy: false)
         await claimed(p, upright, count: 2)
         try await answer(p, sideways, upright, owner: phone, .parts)
-        await moment()
-        finger.move(-2)
-        await moment()
+        await drawn(p.host.term)
+        await drag(finger, by: -2, times: 1)
         finger.lift()
         await settled(p, "turned under a finger")
         p.host.stop()
@@ -451,71 +628,113 @@ final class StayAtBottomTests: XCTestCase {
     /// A finger on the pane, dragged up a little: at the bottom that scrolls nowhere.
     private func press(_ p: Pane) async -> Finger {
         let finger = await putFinger(at: CGPoint(x: 100, y: 200), p.host.term.scroller)
-        for _ in 0..<4 {
-            finger.move(-10)
-            await moment(16)
-        }
+        await drag(finger, by: -10, times: 4)
         XCTAssertTrue(p.host.term.scroller.surface.isDragging)
         return finger
     }
 
     private enum Return { case resumed, fresh, parked }
 
-    /// Away for a while: the computer takes the pane at its size, and the phone takes it back. The
-    /// stream resumes, starts anew with a snapshot, or the pane was parked too. The keyboard was up
-    /// as the app left, or a finger is on the pane as it comes back.
+    /// Nobody touches it: the keyboard was up as the app left.
     func testAReturnStaysAtTheNewestRows() async throws {
-        let cases: [(Return, Bool, Bool)] = [
-            (.resumed, false, true), (.resumed, true, false), (.fresh, false, true), (.parked, true, false),
-        ]
-        for (how, keyboardUp, touched) in cases {
-            let p = try await claudePane()
-            let tall = bounds(upright, p.host)
-            if keyboardUp {
-                layOut(p, CGSize(width: tall.width, height: tall.height - 170.3), rest: tall, busy: false)
-                await settled(p, "keyboard up")
-            }
-            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-            let released = await soon { p.transport.calls.contains("disown") }
-            XCTAssertTrue(released, "the computer may have the pane")
-            if how == .parked { p.host.removeFromSuperview() }
+        for how in [.resumed, .fresh, .parked] as [Return] { try await comesBack(how, keyboardUp: true, touched: false) }
+    }
+
+    /// A finger is on the pane as it comes back.
+    func testAReturnUnderAFingerStaysAtTheNewestRows() async throws {
+        for how in [.resumed, .fresh] as [Return] { try await comesBack(how, keyboardUp: false, touched: true) }
+    }
+
+    /// Away for a while: the computer takes the pane at its size, and the phone takes it back. The
+    /// stream resumes or starts anew with a snapshot, or the pane was parked and resumes.
+    private func comesBack(_ how: Return, keyboardUp: Bool, touched: Bool) async throws {
+        let p = try await claudePane(), host = p.host
+        let tall = bounds(upright, host)
+        if keyboardUp {
+            layOut(p, CGSize(width: tall.width, height: tall.height - 170.3), rest: tall, busy: false)
+            await settled(p, "keyboard up")
+        }
+        if how == .parked {
+            host.canPark = true
+            host.leaveTiming.settle = 0
+            host.removeFromSuperview()
+            let parked = await soon { host.isParked }
+            XCTAssertTrue(parked)
+        }
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        let released = await soon { p.transport.calls.contains("disown") }
+        XCTAssertTrue(released, "the computer may have the pane")
+        XCTAssertEqual(host.term.awayHold, how != .parked, "the frame that showed is kept")
+        // A parked pane has no stream: it hears of the computer's size as it resumes.
+        if how != .parked { try await answer(p, upright, desk, owner: "client:mac", .parts) }
+        // The keyboard goes as the app does.
+        layOut(p, tall, rest: tall, busy: true)
+        host.streamFence(true, screen: true)
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        if how == .parked {
+            window.addSubview(host)
+            XCTAssertFalse(host.isParked)
             try await answer(p, upright, desk, owner: "client:mac", .parts)
-            // The keyboard goes as the app does.
-            layOut(p, tall, rest: tall, busy: true)
-            p.host.streamFence(true, screen: true)
-            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-            if how == .parked { window.addSubview(p.host) }
-            if how == .fresh { try restore(p) }
-            p.host.layoutIfNeeded()
-            stall()
-            let finger = touched ? await press(p) : nil
-            await claimed(p, upright, count: 2)
-            try await answer(p, desk, upright, owner: phone, .parts)
-            p.host.streamFence(false, screen: true)
-            if let finger {
-                await moment()
-                finger.move(-2)
-                await moment()
-                finger.lift()
+        }
+        if how == .fresh { try restore(p, at: desk) }
+        host.layoutIfNeeded()
+        stall()
+        let finger = touched ? await press(p) : nil
+        await claimed(p, upright, count: 2)
+        try await answer(p, desk, upright, owner: phone, .parts)
+        host.streamFence(false, screen: true)
+        if let finger {
+            await drawn(host.term)
+            await drag(finger, by: -2, times: 1)
+            finger.lift()
+        }
+        await settled(p, "\(how), keyboard \(keyboardUp), touched \(touched)")
+        host.stop()
+        host.removeFromSuperview()
+    }
+
+    private enum Anew { case snapshot, text }
+
+    /// The rows that were read are gone with the terminal they were in: the stream's new one, from a
+    /// snapshot or as text, shows its newest rows above the keyboard, with no button.
+    func testAStreamThatStartsAnewShowsTheNewestRows() async throws {
+        for how in [.snapshot, .text] as [Anew] {
+            let p = try await claudePane(), host = p.host
+            let tall = bounds(upright, host)
+            layOut(p, CGSize(width: tall.width, height: tall.height - 170.3), rest: tall, busy: false)
+            await settled(p, "keyboard up")
+            let scroller = host.term.scroller
+            scroller.setOffset(scroller.pinnedBottom - 160, animated: false)
+            await drawn(host.term)
+            XCTAssertTrue(host.jumpButton.shown, "scrolled up among the rows the keyboard covers")
+            host.streamFence(true, screen: true)
+            switch how {
+            case .snapshot: try restore(p, at: upright)
+            case .text:
+                host.streamReset(cols: upright.0, rows: upright.1)
+                host.streamSnapshot(history)
             }
-            await settled(p, "\(how), keyboard \(keyboardUp), touched \(touched)")
-            p.host.stop()
-            p.host.removeFromSuperview()
+            host.streamFence(false, screen: true)
+            await settled(p, "\(how)")
+            host.stop()
+            host.removeFromSuperview()
         }
     }
 
-    /// The stream starts anew: the server's terminal, at the computer's size.
-    private func restore(_ p: Pane) throws {
+    /// The stream starts anew: the server's terminal, at `grid`.
+    private func restore(_ p: Pane, at grid: (Int, Int)) throws {
         let server = GhosttyCore(cols: upright.0, rows: upright.1)
-        server.feed([UInt8](p.recording.opening))
+        server.feed(Array(history.utf8) + [UInt8](p.recording.opening))
         server.sync()
-        server.resize(cols: desk.0, rows: desk.1, cellWidthPx: 10, cellHeightPx: 20)
-        for d in try p.recording.redraw(upright, desk) { server.feed([UInt8](d)) }
-        server.sync()
+        if grid != upright {
+            server.resize(cols: grid.0, rows: grid.1, cellWidthPx: 10, cellHeightPx: 20)
+            for d in try p.recording.redraw(upright, grid) { server.feed([UInt8](d)) }
+            server.sync()
+        }
         let bytes = try XCTUnwrap(server.encodeSnapshot())
         _ = p.host.streamGhosttySnapshot(.begin)
         bytes.withUnsafeBufferPointer { _ = p.host.streamGhosttySnapshot(.bytes($0)) }
         _ = p.host.streamGhosttySnapshot(.end(complete: true))
-        p.host.streamResized(cols: desk.0, rows: desk.1, owner: nil)
+        p.host.streamResized(cols: grid.0, rows: grid.1, owner: grid == upright ? phone : nil)
     }
 }
