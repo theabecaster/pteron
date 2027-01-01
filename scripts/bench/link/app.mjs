@@ -68,6 +68,8 @@ async function mark(name, from, detail = '', limit = 60) {
   for (const end = clock() + limit * 1000; clock() < end; await sleep(50)) { const m = marks().find((x) => x.m === name && x.t >= from && x.d.includes(detail)); if (m) return m; }
   throw new Error(`no ${name} ${detail} after ${limit} s`);
 }
+/// The splash's end, which only newer builds tell of.
+const opened = (t) => mark('opened', t, '', 10).catch(() => {});
 function fresh(withSaved) {
   quietly('terminate', o.sim, BUNDLE); quietly('uninstall', o.sim, BUNDLE); sim('install', o.sim, app);
   if (withSaved) { sim('spawn', o.sim, 'defaults', 'write', BUNDLE, 'servers', '-data', saved); sim('spawn', o.sim, 'defaults', 'write', BUNDLE, 'onboardingDone', '-bool', 'YES'); }
@@ -79,11 +81,11 @@ async function open(p) { const t = clock(); sim('openurl', o.sim, link(p)); awai
 async function settled() { const t = launch(); await mark('current', t, pane('shell').block); await mark('metadata', t); await sleep(1000); }
 
 const SCENARIOS = {
-  async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t, pane('shell').block); await mark('metadata', t); await mark('opened', t); return t; },
+  async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t, pane('shell').block); await mark('metadata', t); await opened(t); return t; },
   async saved(kind) {
     fresh(true); await settled(); if (kind !== 'shell') await open(pane(kind)); await sleep(2000);
     away(); await sleep(4000); quietly('terminate', o.sim, BUNDLE); await sleep(1500);
-    const t = launch(); await mark('current', t, pane(kind).block); await mark('metadata', t); await mark('opened', t); return t;
+    const t = launch(); await mark('current', t, pane(kind).block); await mark('metadata', t); await opened(t); return t;
   },
   async switch(kind) { fresh(true); await settled(); return open(pane(kind, kind === 'shell' ? 1 : 0)); },
   async during(kind) {
