@@ -150,7 +150,8 @@ final class CatchUpFence {
         hasLeftScreen = false
         moves = false
         echoed = false
-        resized = false
+        // A redraw that was still waited for as the pane parked is due until the same moment.
+        resized = redrawMayBegin
         redrawing = false
         onShow?()
         noteActivity()
@@ -237,17 +238,17 @@ final class CatchUpFence {
     }
 
     /// The redraw has `redrawStart` to begin, once, from the later of the resize's answer and its size in the stream.
-    /// Neither the arrival nor another message starts that over.
+    /// Neither the arrival, another message nor a park starts that over.
     private func waitForRedraw() {
         redrawOverdue = false
         redrawSerial += 1
-        let mine = epoch, serial = redrawSerial, sleep = self.sleep, start = timing.redrawStart
+        let serial = redrawSerial, sleep = self.sleep, start = timing.redrawStart
         Task { [weak self] in
             await sleep(start)
-            guard let self, self.epoch == mine, self.redrawSerial == serial, self.resized, !self.redrawing else { return }
+            guard let self, self.redrawSerial == serial, self.resized, !self.redrawing else { return }
             self.redrawOverdue = true
             // Else the quiet wait goes on, and ends with the fence.
-            if self.ready, self.quietSince == self.activity { self.lowerWhenDrained(epoch: mine, activity: self.activity) }
+            if self.ready, self.quietSince == self.activity { self.lowerWhenDrained(epoch: self.epoch, activity: self.activity) }
         }
     }
 

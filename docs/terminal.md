@@ -523,6 +523,10 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     user's typing.
 - A fence over a screen still up after 2.5 s shows "Reconnecting…".
 - A `resize` from another client counts as "Resized on another screen" only on a current stream
+  - A redraw still waited for as the pane parks is waited for after a quick return too, until the same moment: a
+    pane that fits claims nothing then, and nothing else would say that a redraw is due.
+  - Not built: the output that follows one resize counts as the redraw of a later one that is answered behind the same
+    fence, so a key may go before the later redraw begins.
   or after our own resize has come by: a size from before ours can arrive after the claim's
   answer. A claim whose resize was left out (the server had the size) has no echo, so its answer
   counts as the echo.

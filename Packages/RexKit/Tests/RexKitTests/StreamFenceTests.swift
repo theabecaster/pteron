@@ -825,6 +825,47 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertTrue(s.awaitsRedraw)
     }
 
+    /// Left while its screen loads anew and the claim's answer is in, and back at once. The size fits, so nothing is
+    /// claimed, and the fresh snapshot says that same size.
+    func testAReturnWithNoClaimWaitsForTheRedrawUntilTheSameMoment() async {
+        for passed in [false, true] {
+            let link = FakeLink()
+            let (s, sink, log) = await current(link)
+            sink.screenItHeld = true
+            let start = s.fence.timing.redrawStart
+            log.held.formUnion([start, s.fence.timing.redrawCap])
+            s.control.measureForTesting(0.3)
+            s.restart()
+            let fresh = await eventually { link.sockets.count == 2 && s.isLive }
+            XCTAssertTrue(fresh)
+            link.sockets[1].push(Snapshots.envelope)
+            s.setClaimPending(true)
+            s.resizedBehindFence(cols: 80, rows: 24)
+            s.setClaimPending(false)
+            await settle()
+            XCTAssertTrue(s.awaitsRedraw)
+            s.park()
+            if passed { log.release(start) }
+            await settle()
+            s.unpark()
+            let again = await eventually { link.sockets.count == 3 && link.sockets[2].isHello && s.isLive }
+            XCTAssertTrue(again)
+            XCTAssertEqual(s.awaitsRedraw, !passed)
+            s.send(text: "k")
+            link.sockets[2].push(Wire.opening)
+            await settle()
+            if !passed {
+                XCTAssertTrue(s.isFenced)
+                XCTAssertEqual(link.written, [])
+                log.release(start)
+            }
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down, "passed: \(passed)")
+            XCTAssertEqual(log.asked.filter { $0 == start }.count, 1, "the same 700 ms")
+            s.stop()
+        }
+    }
+
     /// An older server names no owner: its size comes as the 700 ms of the resize's answer are over, or with the
     /// redraw of an earlier size in the replay before it. The program still has its time from the size on.
     func testASizeWithNoOwnerStartsTheWaitForTheRedrawAnew() async {
