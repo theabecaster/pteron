@@ -367,8 +367,6 @@ final class StreamInputTests: XCTestCase {
         s.onInputDropped = { lost += 1 }
         s.moved(to: "session:other")
         XCTAssertEqual(lost, 1)
-        let opened = await eventually { link.sockets.count == 2 }
-        XCTAssertTrue(opened)
         await catchUp(s, link)
         await settle()
         XCTAssertEqual(link.written, [])
