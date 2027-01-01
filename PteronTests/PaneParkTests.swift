@@ -879,6 +879,41 @@ final class PaneParkTests: XCTestCase {
         XCTAssertEqual(lines.dropFirst(2), ["pane shown parked slow=yes left before a key could go"])
     }
 
+    /// A fence that comes down because the pane closed lets no key go.
+    func testAPaneThatClosesIsNotSaidToTakeAKey() {
+        let pool = warmPool(), host = pooledHost(pool, key(1), trip: 0.3)
+        var lines: [String] = []
+        host.note = { lines.append($0.summary) }
+        show(host)
+        giveScreen(host)
+        host.streamFence(false, screen: false)
+        host.streamStatus(.ended("closed"))
+        XCTAssertEqual(lines, ["pane shown cold slow=yes left before a key could go"])
+        host.evict()
+    }
+
+    /// The screen may follow the program again while its stream still waits: that is no key yet.
+    func testAWarmPaneTakesAKeyOnceItsQuietSocketAnswered() async {
+        let link = ScriptedEchoLink(writeDelay: .zero) { _ in await Task.yield() }
+        let pool = warmPool(), host = pooledHost(pool, key(1), link: link), stream = host.stream
+        var lines = 0
+        host.note = { if $0.kind == .visit { lines += 1 } }
+        let began = ContinuousClock.now
+        stream.now = { began }
+        show(host)
+        await eventually { stream.isCurrent && host.stream.isLive }
+        XCTAssertEqual(lines, 1)
+        host.removeFromSuperview()
+        await eventually { host.isWarm }
+        stream.now = { began + .seconds(11) }
+        show(host)
+        XCTAssertFalse(stream.isCurrent, "its socket is asked")
+        XCTAssertEqual(lines, 1)
+        await eventually { stream.isCurrent }
+        XCTAssertEqual(lines, 2)
+        host.evict()
+    }
+
     /// Both panes of a split, the one that had the focus and the other, whichever window event comes first.
     func testEveryPaneOfTheTabThatWasLeftStopsBeforeTheNextOneDials() {
         for shownFirst in [false, true] {

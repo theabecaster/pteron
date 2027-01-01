@@ -818,7 +818,7 @@ user shares.
     size;
   - each time a pane comes on screen, one line (`pane shown cold|parked|warm slow=… key after=…ms`): what the phone
     still had of it ([terminal.md](terminal.md), Parking), whether the link is measured slow, and how long it took
-    until a key could go to it, or that it was left first. If it dialled a data socket for that, the line goes on with the last
+    until a key could go to it (`TerminalStream.whenCurrent`), or that it was left or closed first. If it dialled a data socket for that, the line goes on with the last
     one's times from the same moment (`dialled= open= hello= welcome= end=`, `never` for what didn't happen;
     `open` is unknown over SSH), how many were dialled (`sockets=`) and whether the early one was used (`early=`).
 

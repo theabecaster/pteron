@@ -2468,6 +2468,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         PerfProbe.active?.mounted(self, kind: .parked); LinkMarks.mark("mount", "parked \(stream.blockID)")  // PERF
         visitBegins(.parked)
         stream.unpark()
+        visitWaits()
     }
 
     /// The pool lets the pane go for good.
@@ -2599,7 +2600,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Back from warm: this layout decides whether a claim follows, once.
         let back = returnedWarm
         returnedWarm = false
-        defer { if back, !stream.isFenced { visitEnds() } }
+        defer { if back { visitWaits() } }
         switch sizing {
         case .fit:
             guard !lostOwnership else { return }
@@ -2652,6 +2653,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         started = true
         showLoader()
         stream.start()
+        visitWaits()
     }
 
     // MARK: The loader
@@ -2690,6 +2692,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func visitBegins(_ how: ConnectionEvent.Visit) {
         visit = (how, .now)
         stream.forgetSockets()
+    }
+
+    /// The visit ends as keys can go to the pane. One that closed is never current.
+    private func visitWaits() {
+        guard let began = visit?.at else { return }
+        stream.whenCurrent { [weak self] in
+            if self?.visit?.at == began { self?.visitEnds() }
+        }
     }
 
     /// Keys go to the pane now, or it was left before they could: the connection log gets its line for this visit.
@@ -3200,7 +3210,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 term.sayFocus(.current)
                 PerfProbe.active?.caughtUp(self)  // PERF
                 LinkMarks.mark("current", stream.blockID)  // PERF
-                visitEnds()
             }
         }
     }
@@ -3251,6 +3260,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func streamStatus(_ status: TerminalStream.Status) {
         PerfProbe.active?.status(status, host: self)  // PERF
         if case .ended = status { paneClosed = true } else { paneClosed = false }
+        if paneClosed { visitEnds(left: true) }
         if status != .live { dropPicture() }
         composeWaits()
         windowPanes?.screenNews()
