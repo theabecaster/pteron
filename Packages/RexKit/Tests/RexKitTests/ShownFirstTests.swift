@@ -81,7 +81,7 @@ final class ShownFirstTests: XCTestCase {
         for n in 2...3 { pane.log.real.insert(longSilence * n) }
         pane.log.attach(to: pane.stream)
         pane.stream.start()
-        await wait("a socket") { link.opened == 1 }
+        await wait("its HELLO") { link.sockets.first?.isHello == true }
         link.sockets[0].push(Wire.opening)
         await wait("the pane to be current") { pane.stream.isCurrent }
         return pane

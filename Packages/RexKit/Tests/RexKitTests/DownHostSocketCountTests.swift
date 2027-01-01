@@ -112,8 +112,9 @@ final class DownHostSocketCountTests: XCTestCase {
         logs.append(log)
         let before = link.opened
         s.start()
-        let has = await eventually { link.opened == before + 1 }
-        XCTAssertTrue(has, "no data socket")
+        // Before the HELLO is out, the snapshot would be taken for its answer.
+        let has = await eventually { link.opened == before + 1 && link.sockets.last?.isHello == true }
+        XCTAssertTrue(has, "no HELLO")
         link.sockets.last?.push(Wire.opening)
         let current = await eventually { !s.isFenced }
         XCTAssertTrue(current, "the fence stayed up")
