@@ -319,13 +319,16 @@ private struct URLSessionTunnelDialer: TunnelDialer {
 final class URLSessionTunnelSocket: TunnelSocket, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
     private let arrivals: ArrivalCount
+    private let sends = SendWaits()
 
     init(_ task: URLSessionWebSocketTask, arrivals: ArrivalCount) {
         self.task = task
         self.arrivals = arrivals
     }
 
-    func send(_ data: Data) async throws { try await task.send(.data(data)) }
+    func send(_ data: Data) async throws {
+        try await sends.wait { task.send(.data(data), completionHandler: $0) }
+    }
 
     func receive() async throws -> Data? {
         let message = try await task.receive()
@@ -342,9 +345,15 @@ final class URLSessionTunnelSocket: TunnelSocket, @unchecked Sendable {
         arrivals.pong(after: .now - left)
     }
 
-    func close() { task.cancel(with: .normalClosure, reason: nil) }
+    func close() {
+        task.cancel(with: .normalClosure, reason: nil)
+        sends.end()
+    }
 
-    func abort() { task.cancel() }
+    func abort() {
+        task.cancel()
+        sends.end()
+    }
 
     var closeCode: Int { task.closeCode == .invalid ? 0 : task.closeCode.rawValue }
 }

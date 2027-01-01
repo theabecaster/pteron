@@ -29,6 +29,45 @@ extension ResumeOnce where T == Void {
     public func resume() { resume(returning: ()) }
 }
 
+/// The sends of one WebSocket, which its own end ends: a URLSession task cancelled while it still opens may never
+/// answer its `send`, and whoever waits would keep the socket for good.
+final class SendWaits: @unchecked Sendable {
+    // `@unchecked`: everything is read and changed under `lock`.
+    private let lock = NSLock()
+    private var waiting: [Int: ResumeOnce<Void, any Error>] = [:]
+    private var serial = 0
+    private var ended = false
+
+    /// Returns when the socket has taken the message that `send` hands it, and throws when it fails or ends first.
+    func wait(isolation: isolated (any Actor)? = #isolation,
+              _ send: (@escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+            let once = ResumeOnce(c)
+            let id: Int? = lock.withLock {
+                guard !ended else { return nil }
+                serial += 1
+                waiting[serial] = once
+                return serial
+            }
+            guard let id else { return once.resume(throwing: CancellationError()) }
+            send { [weak self] error in
+                _ = self?.lock.withLock { self?.waiting.removeValue(forKey: id) }
+                if let error { once.resume(throwing: error) } else { once.resume() }
+            }
+        }
+    }
+
+    /// The socket is over.
+    func end() {
+        let over = lock.withLock {
+            defer { waiting = [:] }
+            ended = true
+            return waiting.values
+        }
+        for once in over { once.resume(throwing: CancellationError()) }
+    }
+}
+
 /// What a ping needs of a WebSocket task. `URLSessionWebSocketTask` is the real one; tests call
 /// the handler as URLSession may.
 public protocol PongSending: AnyObject {

@@ -918,6 +918,7 @@ public final class TerminalStream {
         control.inputActivity.remove(ObjectIdentifier(self))
         control.streamStopped(self)
         endSnapshotTurn()
+        leaveHandshake()
         ws?.close()
         ws = nil
         wakeReader()
@@ -954,6 +955,7 @@ public final class TerminalStream {
         if live || droppedAt == nil { droppedAt = now() }
         live = false
         endSnapshotTurn()
+        leaveHandshake()
         ws?.abort()
         ws = nil
         wakeReader()
@@ -1040,6 +1042,7 @@ public final class TerminalStream {
         token = nil
         snapshotSerial += 1
         endSnapshotTurn()
+        leaveHandshake()
         ws?.close()
         ws = nil
         wakeReader()
@@ -1168,21 +1171,30 @@ public final class TerminalStream {
     /// The deadline of the handshake under way. One scheduled wait, ended with the handshake.
     private var handshakeClock: HandshakeClock?
 
+    /// The stream stops, parks or starts again: nothing waits for an answer any more.
+    private func leaveHandshake() {
+        handshakeClock?.leave()
+        handshakeClock = nil
+    }
+
     /// A data socket that is open and has sent no HELLO or RESUME yet, with its deadline.
     @MainActor
     private final class OpenedSocket {
         let socket: any StreamSocket
         let openedAt: ContinuousClock.Instant
-        var clock: HandshakeClock?
+        let clock: HandshakeClock
         /// An early socket listens from the start, so that it knows when the server ends it:
         /// its first message, or its failure. After the HELLO that message is the answer.
         var first: Task<Result<Data?, Error>, Never>?
         /// The first message came. Before a HELLO it can only be the socket's end.
-        var answered = false
-        var closed = false
+        private var answered = false
+        private var closed = false
+        /// No HELLO can go on it any more.
+        var ended: Bool { answered || closed || clock.expired }
 
-        init(_ socket: any StreamSocket, at: ContinuousClock.Instant) {
+        init(_ socket: any StreamSocket, at: ContinuousClock.Instant, clock: HandshakeClock) {
             self.socket = socket
+            self.clock = clock
             openedAt = at
         }
 
@@ -1197,9 +1209,9 @@ public final class TerminalStream {
         }
 
         func close() {
-            guard !closed else { return }
+            guard !closed, !clock.expired else { return }
             closed = true
-            clock?.end()
+            clock.leave()
             socket.close()
         }
     }
@@ -1235,16 +1247,16 @@ public final class TerminalStream {
     private func openEarly() -> OpenedSocket? {
         dropEarly()
         guard mayOpen, let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return nil }
-        let opened = OpenedSocket(socket, at: now())
-        // The handshake's one deadline starts here and covers the wait for the ticket too.
-        opened.clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak opened] in
-            guard let opened, !opened.closed else { return }
-            opened.closed = true
-            opened.socket.close()
-        }
+        let opened = opens(socket, fresh: true)
         opened.listen()
         early = opened
         return opened
+    }
+
+    /// A socket as it opens. The one deadline of its handshake starts here, so an early one's covers the wait for
+    /// the ticket too: the connect deadline of the path the phone is on (`RexControl.dataHandshakeWait`).
+    private func opens(_ socket: any StreamSocket, fresh: Bool) -> OpenedSocket {
+        OpenedSocket(socket, at: now(), clock: HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep))
     }
 
     /// Keeps the early socket through the wait for the session's attach, for `limit` at most.
@@ -1273,21 +1285,6 @@ public final class TerminalStream {
         handshakeClock?.expireNow()
         dropEarly()
         endSnapshotTurn()
-    }
-
-    /// Sets the one deadline of `socket`'s handshake: the connect deadline of the path the
-    /// phone is on (`RexControl.dataHandshakeWait`). When it passes, the socket's wait is
-    /// ended: a RESUME is dropped with no close frame (`abort`), so the server keeps the stream
-    /// and the token stays good; a HELLO is closed with status 1000, which also ends a stream
-    /// the server may have opened for it. It does nothing for a stream that has moved on (`gen`).
-    private func beginHandshake(_ socket: any StreamSocket, fresh: Bool, gen myGen: Int) -> HandshakeClock {
-        handshakeClock?.end()
-        let clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak self, weak socket] in
-            guard let self, let socket, myGen == self.gen, !self.stopped else { return }
-            if fresh { socket.close() } else { socket.abort() }
-        }
-        handshakeClock = clock
-        return clock
     }
 
     /// A RESUME got no answer in time, with the control connection up, or was given up for the
@@ -2030,7 +2027,7 @@ public final class TerminalStream {
                 } catch {
                     if let opened, myGen == gen, !stopped, early === opened {
                         let conflict = (error as? RexError)?.code == "conflict"
-                        switch EarlySocket.step(ticket: conflict ? .conflict : .failed, ended: opened.answered || opened.closed,
+                        switch EarlySocket.step(ticket: conflict ? .conflict : .failed, ended: opened.ended,
                                                 age: now() - opened.openedAt) {
                         case .keep(let limit): keepEarly(opened, for: limit)
                         case .hello, .freshSocket, .close: dropEarly()
@@ -2050,7 +2047,7 @@ public final class TerminalStream {
                 token = nil
                 do {
                     if let opened, early === opened,
-                       EarlySocket.step(ticket: .arrived, ended: opened.answered || opened.closed, age: now() - opened.openedAt) == .hello {
+                       EarlySocket.step(ticket: .arrived, ended: opened.ended, age: now() - opened.openedAt) == .hello {
                         early = nil
                         earlySerial += 1
                         try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot)
@@ -2266,28 +2263,21 @@ public final class TerminalStream {
         // off, dormant or held is asked by the control connection alone.
         guard mayOpen else { throw RexError.unsent("not connected") }
         let socket = try link.openDataSocket(subprotocol: "rex.data.terminal.v1")
-        try await handshake(OpenedSocket(socket, at: now()), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
+        try await handshake(opens(socket, fresh: fresh), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
     }
 
     /// Sends `hello` on an open socket and takes the answer. The socket is one opened for it
     /// just now, or a fresh start's early socket, whose deadline has been running since it
     /// opened and whose first message is already being waited for.
     private func handshake(_ opened: OpenedSocket, hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool) async throws {
-        let socket = opened.socket
+        let socket = opened.socket, clock = opened.clock
+        if let older = handshakeClock {
+            older.leave()
+            older.endSocket()
+        }
+        handshakeClock = clock
         ws = socket
-        // The handshake does not wait for ever: one deadline, ended with the first answer.
-        let clock: HandshakeClock
-        if let running = opened.clock {
-            handshakeClock?.end()
-            handshakeClock = running
-            clock = running
-        } else {
-            clock = beginHandshake(socket, fresh: fresh, gen: myGen)
-        }
-        func over() {
-            clock.end()
-            if handshakeClock === clock { handshakeClock = nil }
-        }
+        defer { if handshakeClock === clock { handshakeClock = nil } }
         do {
             // `stop()` or `restart()` may run during either wait. A handshake that finishes
             // after that must change nothing.
@@ -2299,16 +2289,13 @@ public final class TerminalStream {
                 return try await socket.receive()
             }
             guard let d = answer else { throw RexError.local("bad handshake") }
-            over()
             try acceptWelcome([UInt8](d), gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
         } catch {
-            over()
-            if ws === socket { ws = nil }
-            // The deadline ended it, the way that fits a RESUME or a HELLO (`beginHandshake`).
-            if clock.expired { throw HandshakeTimeout() }
-            // This socket is of no use, to this start or a newer one. Status 1000 also ends a
-            // stream the server may have opened for it.
-            socket.close()
+            // Whatever moved the stream on has ended the socket, and so has the deadline.
+            if ws === socket {
+                ws = nil
+                if !clock.expired { clock.endSocket() }
+            }
             throw error
         }
         receive(socket, gen: myGen)

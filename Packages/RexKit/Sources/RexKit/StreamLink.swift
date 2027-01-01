@@ -78,63 +78,67 @@ extension StreamLink {
 /// A data socket got no answer to its handshake in time.
 struct HandshakeTimeout: Error {}
 
-/// Whether a handshake's deadline has passed; set by the deadline and read by what waited.
+/// The one wait for the answer to a HELLO or RESUME, and the one end it has: the answer, the deadline, or the
+/// stream moving on. Whichever comes first counts, in one turn of the main actor, and the others then do nothing.
 @MainActor
 final class HandshakeClock {
-    private(set) var expired = false
-    private var task: Task<Void, Never>?
-    private let expire: @MainActor () -> Void
+    private enum End { case answered, expired, left }
+    private var end: End?
+    private let socket: any StreamSocket
+    private let fresh: Bool
+    private var deadline: Task<Void, Never>?
     /// Wakes what waits in `run`.
-    private var wake: ((any Error) -> Void)?
+    private var wake: ((Result<Data?, any Error>) -> Void)?
 
-    /// Starts the one wait: when `wait` is over, `expire` runs, unless `end()` came first. `expire`
-    /// ends the socket (`abort()` or `close()`).
-    init(_ wait: ProgressWait, sleep: @escaping @MainActor (Duration) async -> Void,
-         expire: @escaping @MainActor () -> Void) {
-        self.expire = expire
-        task = Task { @MainActor [weak self] in
+    /// The deadline has passed, and has ended the socket.
+    var expired: Bool { end == .expired }
+
+    /// The deadline starts here. `fresh`: the socket is for a HELLO (`endSocket`).
+    init(_ socket: any StreamSocket, fresh: Bool, within wait: ProgressWait,
+         sleep: @escaping @MainActor (Duration) async -> Void) {
+        self.socket = socket
+        self.fresh = fresh
+        // It holds the clock, and so the socket: a deadline ends that also when nobody else is left to.
+        deadline = Task { @MainActor in
             await wait.run { await sleep(.milliseconds(Int64(($0 * 1000).rounded()))) }
-            guard !Task.isCancelled, let self, self.task != nil else { return }
-            self.task = nil
-            self.pass()
+            if !Task.isCancelled { self.expireNow() }
         }
     }
 
     /// The HELLO or RESUME and its answer. It throws `HandshakeTimeout` once the deadline has passed and
-    /// `CancellationError` after `end()`, and doesn't wait for the socket to say that it ended: a
-    /// URLSession task cancelled while it still opens can leave its `send` waiting for good.
+    /// `CancellationError` after `leave()`, and doesn't wait for the socket to say that it ended.
     func run(_ steps: @escaping @MainActor () async throws -> Data?) async throws -> Data? {
-        guard !expired else { throw HandshakeTimeout() }
+        if let end { throw end == .expired ? HandshakeTimeout() : CancellationError() }
         return try await withCheckedThrowingContinuation { c in
-            let once = ResumeOnce(c)
-            wake = { once.resume(throwing: $0) }
-            Task {
-                do { once.resume(returning: try await steps()) } catch { once.resume(throwing: self.expired ? HandshakeTimeout() : error) }
+            wake = { c.resume(with: $0) }
+            Task { [weak self] in
+                let answer: Result<Data?, any Error>
+                do { answer = .success(try await steps()) } catch { answer = .failure(error) }
+                self?.over(.answered, answer)
             }
         }
     }
 
-    /// The handshake is over, one way or another: the deadline does nothing from here on.
-    func end() {
-        task?.cancel()
-        task = nil
-        wake?(CancellationError())
-        wake = nil
-    }
-
-    private func pass() {
-        expired = true
-        expire()
-        wake?(HandshakeTimeout())
-        wake = nil
-    }
-
     /// Ends the wait as the deadline would, now. Nothing if it is over already.
-    func expireNow() {
-        guard task != nil else { return }
-        task?.cancel()
-        task = nil
-        pass()
+    func expireNow() { over(.expired, .failure(HandshakeTimeout())) }
+
+    /// The stream moves on, and ends the socket as it means to.
+    func leave() { over(.left, .failure(CancellationError())) }
+
+    /// A RESUME's socket is dropped with no close frame, so the server keeps the stream and the token stays good.
+    /// A HELLO's is closed with status 1000, which also ends a stream the server may have opened for it.
+    func endSocket() {
+        if fresh { socket.close() } else { socket.abort() }
+    }
+
+    private func over(_ how: End, _ answer: Result<Data?, any Error>) {
+        guard end == nil else { return }
+        end = how
+        deadline?.cancel()
+        deadline = nil
+        if how == .expired { endSocket() }
+        wake?(answer)
+        wake = nil
     }
 }
 
@@ -144,9 +148,7 @@ extension StreamSocket {
     /// that carries a file's bytes, which has no stream to keep.
     func handshake(_ hello: Data, within wait: ProgressWait,
                    sleep: @escaping @MainActor (Duration) async -> Void) async throws -> Data? {
-        let deadline = HandshakeClock(wait, sleep: sleep) { [weak self] in self?.abort() }
-        defer { deadline.end() }
-        return try await deadline.run {
+        try await HandshakeClock(self, fresh: false, within: wait, sleep: sleep).run {
             try await self.send(hello)
             return try await self.receive()
         }
@@ -243,6 +245,7 @@ extension RexControl: StreamLink {
 final class URLSessionStreamSocket: StreamSocket {
     let task: URLSessionWebSocketTask
     private let arrivals: ArrivalCount
+    private let sends = SendWaits()
 
     /// `arrivals` counts each message and pong (`RexTransport.heardElsewhere`).
     init(_ task: URLSessionWebSocketTask, arrivals: ArrivalCount) {
@@ -250,7 +253,9 @@ final class URLSessionStreamSocket: StreamSocket {
         self.arrivals = arrivals
     }
 
-    func send(_ data: Data) async throws { try await task.send(.data(data)) }
+    func send(_ data: Data) async throws {
+        try await sends.wait { task.send(.data(data), completionHandler: $0) }
+    }
 
     func receive() async throws -> Data? {
         let task = self.task, arrivals = self.arrivals
@@ -268,7 +273,10 @@ final class URLSessionStreamSocket: StreamSocket {
         }
     }
 
-    func close() { task.cancel(with: .normalClosure, reason: nil) }
+    func close() {
+        task.cancel(with: .normalClosure, reason: nil)
+        sends.end()
+    }
 
     func ping() async throws {
         let left = ContinuousClock.now
@@ -276,7 +284,10 @@ final class URLSessionStreamSocket: StreamSocket {
         arrivals.pong(after: .now - left)
     }
 
-    func abort() { task.cancel() }
+    func abort() {
+        task.cancel()
+        sends.end()
+    }
 
     var closeCode: Int { task.closeCode == .invalid ? 0 : task.closeCode.rawValue }
 }
