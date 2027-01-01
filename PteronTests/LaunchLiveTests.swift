@@ -347,6 +347,12 @@ final class LaunchLiveTests: XCTestCase {
 
     // MARK: Under the splash
 
+    private final class Sink: TerminalEngineDelegate {
+        var sent = 0
+        func engineGridChanged(cols: Int, rows: Int) {}
+        func engineSend(_ bytes: [UInt8]) { sent += 1 }
+    }
+
     /// Typed blind, and not kept either.
     func testUnderTheSplashAPaneTakesNoKeyAndItsProgramNoFocus() async throws {
         let r = try rig()
@@ -358,21 +364,23 @@ final class LaunchLiveTests: XCTestCase {
         host.appActiveChanged(true)
         await isCurrent(host)
         await pause()
-        let stream = host.stream
-        XCTAssertFalse(stream.hasPendingInput)
         XCTAssertFalse(host.term.programFocus.front)
         XCTAssertEqual(host.keyBar.alpha, 0)
+        // What the pane would send. The stream takes nothing here, with no connection.
+        let sink = Sink()
+        host.term.engineDelegate = sink
         host.term.insertText("a")
         host.term.deleteBackward()
         XCTAssertFalse(host.term.hardwareKeyDown(usage: 0x52, flags: [], characters: "", charactersIgnoringModifiers: ""))
         XCTAssertFalse(host.term.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
-        XCTAssertFalse(stream.hasPendingInput, "nothing is sent, and nothing waits")
+        XCTAssertEqual(sink.sent, 0)
 
         r.w.underSplash = false
         XCTAssertTrue(host.term.programFocus.front, "as on coming to the front")
         XCTAssertEqual(host.keyBar.alpha, 1)
+        sink.sent = 0
         host.term.insertText("a")
-        XCTAssertTrue(stream.hasPendingInput)
+        XCTAssertEqual(sink.sent, 1, "the new key alone, and none from before")
     }
 
     /// The bar takes rows: were the keyboard taken only as the splash opens, the pane would be resized on the

@@ -208,16 +208,23 @@ final class LaunchSplashTests: XCTestCase {
 
     /// The link of a layer that is in no window never calls.
     func testAStickerThatIsCancelledUnseenLeavesItsThread() async throws {
+        for wait in [0, 0.3] { try await checkACancelledStickerLeaves(after: wait) }
+    }
+
+    private func checkACancelledStickerLeaves(after seconds: Double) async throws {
         weak var gone: StickerPeelRenderer?
-        try autoreleasepool {
+        let started = try autoreleasepool {
             let kit = try StickerPeelKit(), scale = window.traitCollection.displayScale
             try XCTSkipUnless(kit.artScale == scale, "the art isn't at this screen's scale")
             let timeline = StickerPeelTimeline(art: splash.artRect, size: splash.bounds.size, outline: LaunchArt.silhouette)
             let renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: CACurrentMediaTime(), slow: 1) { _ in }
             gone = renderer
             renderer.start()
-            renderer.cancel()
+            return Unmanaged.passRetained(renderer)
         }
+        if seconds > 0 { await pause(until: CACurrentMediaTime() + seconds) }
+        started.takeUnretainedValue().cancel()
+        started.release()
         await wait("the thread's end") { gone == nil }
     }
 
