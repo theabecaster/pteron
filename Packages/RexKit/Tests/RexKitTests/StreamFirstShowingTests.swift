@@ -100,6 +100,23 @@ final class StreamFirstShowingTests: XCTestCase {
         XCTAssertEqual(notices, [.stillReconnecting], "said once")
     }
 
+    /// The screen is the same one all along, so nothing but the refusal keeps it back.
+    func testWhatWasTypedBeforeItLeavesNeverAfterIt() async {
+        await load()
+        socket.pingPlan = .answer
+        s.send(text: "a")
+        s.send(Array("b".utf8), thenAlone: [0x0d])
+        s.send(text: "\u{3}")
+        s.firstShown()
+        await wait("its screen") { self.display.isAsked }
+        display.presented()
+        await wait("the pane to be current") { self.s.isCurrent }
+        s.send(text: "d")
+        await wait("the first key") { !self.link.written.isEmpty }
+        await settle()
+        XCTAssertEqual(link.written, ["d"])
+    }
+
     /// A pane that is mirrored claims nothing, and a socket that brought bytes a moment ago may be dead all the same.
     func testWithoutAClaimItIsAskedToo() async {
         await load()

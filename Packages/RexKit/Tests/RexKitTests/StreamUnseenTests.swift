@@ -26,12 +26,15 @@ final class StreamUnseenTests: XCTestCase {
         let sink = StreamSnapshotHandoffTests.Sink()
         s.sink = sink
         sinks.append(sink)
-        SleepLog().attach(to: s)
+        log = SleepLog()
+        log.attach(to: s)
         s.onUnseenEnded = { [weak self] in self?.ended += 1 }
         streams.append(s)
         return s
     }
     private var sinks: [StreamSnapshotHandoffTests.Sink] = []
+    /// The waits of the stream that was made last.
+    private var log: SleepLog!
 
     /// One that was loaded and is live, with its whole history.
     private func loaded() async -> TerminalStream {
@@ -84,6 +87,37 @@ final class StreamUnseenTests: XCTestCase {
         s.forward(key: ["key": "a"])
         await settle()
         XCTAssertEqual(link.methods, ["data.connect"])
+    }
+
+    /// Refused as it comes: a stream that kept it would send it once somebody looks at the pane.
+    func testWhatIsTypedUnseenIsNeitherCountedNorQueued() async {
+        let s = await loaded()
+        var dropped = 0, ends: [TerminalStream.Delivery] = []
+        s.onInputDropped = { dropped += 1 }
+        XCTAssertFalse(s.send(text: "a"))
+        XCTAssertFalse(s.send(Array("b".utf8), thenAlone: [0x0d], ended: { ends.append($0) }))
+        XCTAssertFalse(s.send(text: "\u{3}"))
+        XCTAssertEqual(dropped, 3)
+        XCTAssertEqual(ends, [.unsent])
+        XCTAssertEqual(control.inputActivity.typed(in: s.blockID), 0)
+        XCTAssertFalse(control.inputActivity.busy)
+    }
+
+    /// The fence of a program that never pauses lets Ctrl-C past once it is a second old.
+    func testCtrlCDoesNotPassTheFenceOfAnUnseenPane() async {
+        let s = await loaded()
+        link.sockets[0].pingPlan = .held
+        let start = ContinuousClock.now
+        s.now = { start }
+        log.held = [s.wakeTimeout]
+        s.wake()
+        link.sockets[0].push(Array("busy\r\n".utf8))
+        await settle()
+        XCTAssertTrue(s.isFenced && s.isLive)
+        s.now = { start + .seconds(5) }
+        s.send(text: "\u{3}")
+        await settle()
+        XCTAssertEqual(link.written, [])
     }
 
     // MARK: It repairs nothing by itself

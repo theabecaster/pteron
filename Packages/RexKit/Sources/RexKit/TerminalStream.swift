@@ -2943,7 +2943,7 @@ public final class TerminalStream {
     @discardableResult
     public func send(_ bytes: [UInt8], edit: Bool = false) -> Bool {
         guard !bytes.isEmpty else { return true }
-        guard !isOver, let text = String(bytes: bytes, encoding: .utf8) else {
+        guard wasShown, !isOver, let text = String(bytes: bytes, encoding: .utf8) else {
             onInputDropped?()
             return false
         }
@@ -2987,7 +2987,7 @@ public final class TerminalStream {
     @discardableResult
     public func send(_ bytes: [UInt8], thenAlone after: [UInt8], still: (@MainActor () -> Bool)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
-        guard !isOver, !(bytes.isEmpty && after.isEmpty), let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
+        guard wasShown, !isOver, !(bytes.isEmpty && after.isEmpty), let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
             ended(.unsent)
             return false
