@@ -374,10 +374,10 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         }
     }
 
-    /// A release that comes to rest at `target` sticks to the bottom (`pinned`): from a row
-    /// above it on down.
+    /// A release that comes to rest at `target` sticks to the bottom (`pinned`) from less than a row
+    /// below it, where a prompt above more rows set the pin, to a row above it.
     nonisolated static func sticks(target: CGFloat, pinned: CGFloat, cell: CGFloat) -> Bool {
-        target < pinned && target >= pinned - max(cell, 1)
+        target < pinned ? target >= pinned - max(cell, 1) : target > pinned + 0.5 && target < pinned + max(cell, 1)
     }
 
     /// A finger took the view a row or more into the scrollback while the keyboard covers it:

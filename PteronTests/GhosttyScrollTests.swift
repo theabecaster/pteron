@@ -38,6 +38,19 @@ private enum AllocationCounter {
     }
 }
 
+/// An agent's screen as Claude Code draws it: rows of its reply, the prompt the user types on at
+/// `prompt`, and the program's status and subagent rows below it to the last row. One redraw: the
+/// cursor hidden while it draws, then shown again on the prompt.
+func agentScreen(prompt: Int = 2, rows: Int = 10, tick: Int = 0) -> [UInt8] {
+    var s = "\u{1b}[?25l"
+    for r in 0..<rows {
+        let text = r < prompt ? "reply line \(r)" : r == prompt ? "> hi" : "agent \(r) running \(tick)s"
+        s += "\u{1b}[\(r + 1);1H\(text)\u{1b}[K"
+    }
+    s += "\u{1b}[\(prompt + 1);5H\u{1b}[?25h"
+    return Array(s.utf8)
+}
+
 final class GhosttyScrollTests: XCTestCase {
     private func lines(_ range: ClosedRange<Int>) -> [UInt8] {
         Array(range.map { "\u{1b}[3\($0 % 7 + 1)m\($0)\u{1b}[0m line of text for the scroll tests\r\n" }.joined().utf8)
@@ -1185,6 +1198,28 @@ final class GhosttyScrollViewTests: XCTestCase {
         XCTAssertTrue(view.core.scroll.snapshot.following)
     }
 
+    /// Above status rows the pin has covered rows below it too: a nudge down is as little a scroll as
+    /// one up. Left off the pin by it, the view went up into the scrollback with the next output.
+    func testANudgeBelowThePromptsPinSticksToo() {
+        let view = make(1, rows: 20)
+        let cell = view.cellSize.height
+        view.core.feed(agentScreen(prompt: 5, rows: 20))
+        view.setCover(8 * cell)
+        frame(view)
+        frame(view)
+        let pinned = view.scroller.pinnedBottom
+        XCTAssertLessThan(pinned, 7 * cell, "covered rows are left below the pin")
+        view.scroller.setOffset(pinned + cell / 2, animated: false)
+        frame(view)
+        XCTAssertEqual(letGo(view), pinned, accuracy: 0.01)
+        XCTAssertTrue(view.core.scroll.snapshot.following)
+        // A whole row further shows that row, and holds.
+        view.scroller.setOffset(pinned + 1.5 * cell, animated: false)
+        frame(view)
+        XCTAssertEqual(letGo(view), pinned + 1.5 * cell, accuracy: 0.34)
+        XCTAssertFalse(view.core.scroll.snapshot.following)
+    }
+
     func testAFlingThatComesToRestNearThePinSticks() {
         XCTAssertTrue(GhosttyScroller.sticks(target: 99.5, pinned: 100, cell: 17))
         XCTAssertTrue(GhosttyScroller.sticks(target: 83, pinned: 100, cell: 17))
@@ -1667,19 +1702,6 @@ extension GhosttyScrollTests {
         XCTAssertFalse(core.scroll.snapshot.alternateScreen)
     }
     // MARK: The cursor under the cover (a prompt above rows the program draws below it)
-
-    /// An agent's screen as Claude Code draws it, on ten rows: two rows of its reply, the prompt
-    /// the user types on at `prompt`, and the program's status and subagent rows below it to the
-    /// last row. One redraw: the cursor hidden while it draws, then shown again on the prompt.
-    private func agentScreen(prompt: Int = 2, rows: Int = 10, tick: Int = 0) -> [UInt8] {
-        var s = "\u{1b}[?25l"
-        for r in 0..<rows {
-            let text = r < prompt ? "reply line \(r)" : r == prompt ? "> hi" : "agent \(r) running \(tick)s"
-            s += "\u{1b}[\(r + 1);1H\(text)\u{1b}[K"
-        }
-        s += "\u{1b}[\(prompt + 1);5H\u{1b}[?25h"
-        return Array(s.utf8)
-    }
 
     /// A terminal showing `agentScreen`, with the cursor at rest on the prompt (two frames).
     private func makeAgent(prompt: Int = 2) -> (GhosttyCore, GhosttyFrameBuilder, Int) {
