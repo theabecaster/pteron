@@ -23,6 +23,7 @@ const moments = (r) => {
   if (r.fault) return Object.fromEntries(FAULT.filter(([k]) => r.fault[k] !== undefined).map(([k, n]) => [n, r.fault[k] ?? Infinity]));
   const from = ['switch', 'parked'].includes(r.scenario) ? r.marks.asked : r.marks.start, o = {};
   for (const [k, n] of [['welcome', 'welcome'], ['tabs', 'tabs in'], ['ready', 'screen readable'], ['end', 'history in'], ['typing', 'typing goes'], ['metadata', 'all metadata']]) if (r.marks[k] >= from) o[n] = r.marks[k] - from;
+  if (r.scenario === 'cut') return { 'key that cuts the loads': r.marks.keyCut, 'key at rest': r.marks.keyIdle };
   if (r.scenario === 'key') return { 'key during the sync': r.marks.keySync, 'key at rest': r.marks.keyIdle };
   return o;
 };

@@ -15,11 +15,12 @@ export const shownPanes = (marks, begin) => new Set(marks.filter((m) => m.m === 
 export function appMoments(r) {
   if (r.error) return {};
   const begin = appStart(r), shown = shownPanes(r.app, begin), o = {};
-  const elsewhere = (m) => m.d && ['picture', 'restored', 'current', 'ready'].includes(m.m) && !shown.has(m.d);
+  const elsewhere = (m) => m.d && ['picture', 'restored', 'current', 'ready', 'seen'].includes(m.m) && !shown.has(m.d);
   for (const m of r.app) if (m.t >= begin && m.m !== 'process' && !elsewhere(m)) { const n = ['saved', 'mount'].includes(m.m) ? `${m.m} ${m.d.split(' ')[0]}` : m.m; o[n] ??= m.t - begin; }
   // What the user can read that is not from before: the early picture, or the live screen under none.
   // The tab's saved text (`saved on`) is older than the scenario, so it doesn't count.
-  const now = [o.picture, o.restored].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);
+  const now = [o.picture, o.restored, o.seen].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);
+  if (r.memory) o['memory, MB'] = r.memory;
   const keys = (r.echo?.keys ?? []).filter((k) => Number.isFinite(k.firstVisibleMs));
   for (const [n, some] of [['key to screen, fence up', keys.filter((k) => k.fenced)], ['key to screen', keys.filter((k) => !k.fenced)]]) if (some.length) o[n] = median(some.map((k) => k.firstVisibleMs));
   return o;

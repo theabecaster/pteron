@@ -7,6 +7,7 @@
 //   switch  launch on `shell`, wait for quiet, then open the pane, never opened before
 //   parked  launch on the pane, park it, wait, come back to it
 //   key     launch on `shell`; one key as soon as keys go, while the sync runs, then ten at rest
+//   cut     launch on `shell`; so many long panes load unseen for two seconds, and a key ends that in its own turn
 //   fault   something happens to the link and letters are typed: Faults.swift
 //
 // LINK_TRY=creators,panes : what an order costs. `creators` asks for `block_creator.list`, `panes` for
@@ -177,6 +178,19 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
 
     func scenario(_ name: String, _ kind: String) async throws {
         switch name {
+        case "cut":
+            try await launch(shown: nil)
+            let (s, sink) = open("shell"); s.start()
+            await sink.current(); await rest?.value
+            try await Task.sleep(for: .seconds(1))
+            var idle: [Double] = []
+            for l in ["a", "b", "c", "d", "e"] { idle.append(await key(s, sink, l)); try await Task.sleep(for: .milliseconds(700)) }
+            marks["keyIdle"] = idle.sorted()[2]
+            let loads = (0..<Int(kind)!).map { _ in open("colour").0 }
+            for l in loads { l.startUnseen() }
+            try await Task.sleep(for: .seconds(2))
+            for l in loads { l.park(); l.stop() }
+            marks["keyCut"] = await key(s, sink, "q")
         case "launch":
             try await launch(shown: nil)
             let (s, sink) = open(kind)
@@ -222,7 +236,7 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
 }
 
 let args = CommandLine.arguments
-guard args.count >= (args.dropFirst(2).first == "fault" ? 8 : 4) else { print("usage: linkharness <address> launch|switch|parked|key <pane>, or fault <pane> …: Faults.swift"); exit(2) }
+guard args.count >= (args.dropFirst(2).first == "fault" ? 8 : 4) else { print("usage: linkharness <address> launch|switch|parked|key <pane>, cut <loads>, or fault <pane> …: Faults.swift"); exit(2) }
 Task { @MainActor in
     let run = Run(args[1])
     var out: [String: Any] = [:]

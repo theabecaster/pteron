@@ -14,16 +14,18 @@
 //   during:<pane>  the same right after the coloured pane showed its screen, while its history still loads
 //   back:<pane>    back to it after four other panes, which park it (`mount` says how it came)
 //   return:<s>     back from the background after that many seconds
+//   visit:<pane>@<s>  the same so many seconds after the first tab became current, which is when others begin to load
+//   memory         a minute on the first tab, then what the app's memory comes to (with LINK_LAYOUT=long: server.mjs)
 //   sample         two cold launches with a saved tab under `sample`, every millisecond for 4 s: the call trees of
 //                  the second are in <out>/launch-<run>.txt. Its times are the sampler's too: not for a table
-//   keys           twelve keys, 0.8 s apart, from the moment the pane is live
+//   keys[:<s>]     twelve keys, 0.8 s apart, from the moment the pane is live, or so many seconds later
 //
 // Only for a simulator made for this and only for that server: `saved`, `switch`, `back` and
 // `return` save it as the app's one computer and let the app open its tabs, as a user's.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { startProxy, clock } from './proxy.mjs';
-import { first } from './server.mjs';
+import { first, LAYOUT } from './server.mjs';
 const o = {}; for (let i = 2; i < process.argv.length; i += 2) o[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
 if (!o.sim || !o.app || !o.rex || !o.out) { console.error('usage: app.mjs --sim id --app Pteron.app --rex dir --out dir [--socket path] [--profiles 3g] [--runs 5] [--only a,b]'); process.exit(2); }
 const BUNDLE = 'dev.abrahamgonzalez.rexduo', PORT = 47831, ID = '00000000-0000-4000-8000-0000000000BE';
@@ -50,7 +52,7 @@ async function panes() {
     for (const w of view.windows) { const kinds = w.label.split('-').slice(0, -1); w.layers.flatMap((l) => l.blocks).forEach((b, i) => out.push({ session: s.session_id, window: w.id ?? w.window_id, block: b.id ?? b.block_id, kind: kinds[i], label: s.label })); }
   }
   ws.close(); await direct.close();
-  if (out.length !== 10 || out.some((p) => !p.window || !p.block || !p.label.startsWith('zz-link-'))) throw new Error('not server.mjs\'s server: ' + JSON.stringify(out));
+  if (out.length !== LAYOUT.flatMap(([, tabs]) => tabs.flat()).length || out.some((p) => !p.window || !p.block || !p.label.startsWith('zz-link-'))) throw new Error('not server.mjs\'s server: ' + JSON.stringify(out));
   return out;
 }
 const PANES = await panes();
@@ -86,6 +88,16 @@ const SCENARIOS = {
     const t = launch(); await mark('current', t, pane(kind).block); await mark('metadata', t); return t;
   },
   async switch(kind) { fresh(true); await settled(); return open(pane(kind, kind === 'shell' ? 1 : 0)); },
+  async visit(arg) {
+    const [kind, seconds] = arg.split('@');
+    fresh(true); const t = launch(); await mark('current', t, pane('shell').block); await sleep(Number(seconds) * 1000); return open(pane(kind, kind === 'shell' ? 1 : 0));
+  },
+  async memory() {
+    fresh(true); const t = launch(); await mark('current', t, pane('shell').block); await sleep(60000);
+    const pid = /^(\d+)\s.*UIKitApplication:dev\.abrahamgonzalez\.rexduo\b/m.exec(sim('spawn', o.sim, 'launchctl', 'list'))[1];
+    const [, size, unit] = /phys_footprint: ([\d.]+) (KB|MB|GB)/.exec(execFileSync('/usr/bin/footprint', ['-p', pid], { encoding: 'utf8' }));
+    return { t, memory: Number(size) * { KB: 1 / 1024, MB: 1, GB: 1024 }[unit] };
+  },
   async during(kind) {
     fresh(true); await settled();
     const left = pane('colour'), t = clock(); sim('openurl', o.sim, link(left)); await mark('mount', t, left.block); await mark('ready', t, left.block);
@@ -106,9 +118,9 @@ const SCENARIOS = {
     const s = spawn('/usr/bin/sample', ['Pteron', '4', '1', '-wait', '-mayDie', '-file', `${out}`.replace(/3g__.*__/, 'launch-').replace('.json', '.txt')], { stdio: 'ignore' }), ended = new Promise((r) => s.on('exit', r));
     await sleep(1000); const t = launch(); await mark('metadata', t); await ended; return t;
   },
-  async keys() {
-    fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a', '-echoTest', 'link', '-echoStart', '0', '-echoKeys', '12', '-echoEvery', '0.8');
-    const f = `${folder}/Documents/perf/link.json`; for (const end = clock() + 60000; !fs.existsSync(f) && clock() < end;) await sleep(250);
+  async keys(start = 0) {
+    fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a', '-echoTest', 'link', '-echoStart', String(Number(start)), '-echoKeys', '12', '-echoEvery', '0.8');
+    const f = `${folder}/Documents/perf/link.json`; for (const end = clock() + 60000 + start * 1000; !fs.existsSync(f) && clock() < end;) await sleep(250);
     await sleep(200); return { t, echo: JSON.parse(fs.readFileSync(f, 'utf8')) };
   },
 };
@@ -119,12 +131,12 @@ for (const profile of (o.profiles ?? '3g').split(',')) for (let run = 1; run <= 
 // Each round begins with the other app than the round before.
 for (const [path, dir] of run % 2 ? APPS : [...APPS].reverse()) {
   app = path;
-  const [scenario, arg = ''] = one.split(':'); out = `${dir}/${profile}__app-${scenario}${arg && `-${arg}`}__${run}.json`;
+  const [scenario, arg = ''] = one.split(':'); out = `${dir}/${profile}__app-${scenario}${arg && `-${arg.replace('@', '-')}`}__${run}.json`;
   if (fs.existsSync(out)) continue;
   first(o.rex);
   const proxy = await startProxy({ to: socket, listen: PORT, profile, tls: 'charge', deflate: o.deflate !== 'no' });
   const r = { profile, scenario: `app-${scenario}`, pane: arg, run };
-  try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; if (v.echo) r.echo = v.echo; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
+  try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; if (v.echo) r.echo = v.echo; if (v.memory) r.memory = v.memory; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
   quietly('terminate', o.sim, BUNDLE);
   fs.writeFileSync(out, JSON.stringify({ ...r, app: marks(), wire: proxy.wire(), events: proxy.events }));
   console.log(...(o.against ? [dir === `${o.out}/new` ? 'new ' : 'base'] : []), profile, one, run, r.error ?? marks().filter((m) => m.t >= r.asked - 5000 && (m.t >= r.asked || m.m === 'process')).map((m) => `${m.m}${m.m === 'mount' || m.m === 'saved' ? ':' + m.d.split(' ')[0] : ''}=${Math.round(m.t - r.asked)}`).join(' '));
