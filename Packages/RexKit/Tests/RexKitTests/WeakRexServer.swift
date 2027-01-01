@@ -235,10 +235,19 @@ final class WeakRexServer {
 
     /// A program in the pane writes `count` bytes now.
     func write(_ count: Int, in block: String) {
+        for i in streams.indices where streams[i].block == block { add([UInt8](repeating: 0x2e, count: count), to: i) }
+    }
+
+    /// The pane has another size now, which its client asked for.
+    func resize(cols: Int, rows: Int, in block: String) {
         for i in streams.indices where streams[i].block == block {
-            let from = streams[i].log.count
-            streams[i].log += [UInt8](repeating: 0x2e, count: count)
-            if streams[i].speaks, let socket = streams[i].socket { say(from: from, of: i, on: socket, cut: messageBytes) }
+            add(Array("\u{1b}_rex1;\(streams[i].nonce);{\"type\":\"resize\",\"cols\":\(cols),\"rows\":\(rows),\"owner\":\"\(streams[i].client)\"}\u{1b}\\".utf8), to: i)
         }
+    }
+
+    private func add(_ bytes: [UInt8], to i: Int) {
+        let from = streams[i].log.count
+        streams[i].log += bytes
+        if streams[i].speaks, let socket = streams[i].socket { say(from: from, of: i, on: socket, cut: messageBytes) }
     }
 }

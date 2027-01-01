@@ -308,6 +308,27 @@ final class SilentSocketTests: XCTestCase {
         }
     }
 
+    /// The same as the key leaves: its answer is the control connection's to wait for, and that recovers only as its
+    /// pong's time is up. The pane's socket recovers sooner, and shows that the path lives.
+    func testALinkThatIsOutAsAKeyLeavesDropsNothing() async {
+        for shape in [LinkShape.threeG, .good] {
+            for out in [8.0, 10, 12] {
+                let rig = WeakRig(.sockets, shape), what = "\(shape.oneWay) s, out for \(out) s"
+                await rig.measured()
+                rig.link.losesAll = true
+                rig.pane.stream.send(text: "a")
+                await rig.clock.advance(by: out)
+                rig.link.losesAll = false
+                await rig.clock.advance(by: 30)
+                XCTAssertEqual(rig.drops, [], what)
+                XCTAssertEqual(rig.sockets(of: rig.pane).count, 1, what)
+                XCTAssertEqual(typed(rig), ["a"], what)
+                XCTAssertTrue(rig.pane.stream.isCurrent, what)
+                await rig.stop()
+            }
+        }
+    }
+
     /// Over SSH one link carries everything: it dies as a whole, and the control connection finds that.
     func testOverSSHTheControlConnectionEndsASilentLink() async {
         let rig = await dead(.channels)
@@ -422,7 +443,7 @@ final class SilentSocketTests: XCTestCase {
         await rig.stop()
     }
 
-    /// The size was claimed anew and answered before the pong: the program's redraw is still to come.
+    /// The size was claimed anew, and that was answered before the pong: the program's redraw is still to come.
     func testThePongOfAReturnDoesNotGoPastARedraw() async {
         let rig = WeakRig(.sockets, .threeG)
         await rig.measured()
@@ -432,10 +453,12 @@ final class SilentSocketTests: XCTestCase {
         s.returned()
         s.setClaimPending(true)
         s.send(text: "k")
-        await rig.clock.advance(by: 0.1)
+        // The ping has just arrived there.
+        await rig.clock.advance(by: 0.15)
+        rig.server.resize(cols: 60, rows: 20, in: "block:1")
         s.resizedBehindFence()
         s.setClaimPending(false)
-        await rig.clock.advance(by: 0.3)
+        await rig.clock.advance(by: 0.4)
         XCTAssertEqual(typed(rig), [], "the redraw has not begun")
         XCTAssertTrue(s.awaitsRedraw)
         await rig.clock.advance(by: 2)
