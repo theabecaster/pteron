@@ -193,6 +193,22 @@ final class PaneAheadTests: XCTestCase {
         XCTAssertNil(pool.hostToShow(for: c.key))
     }
 
+    /// A pane that was open and streams on off screen grows too.
+    func testAWarmPaneIsMeasuredAgainAsItGrows() async throws {
+        let pane = try await ahead()
+        show(pane)
+        await wait("the visit") { !pane.host.stream.isFenced }
+        pane.host.removeFromSuperview()
+        await wait("it to stream off screen") { pane.host.isWarm }
+        let before = pane.host.keptBytes
+        pane.link.deliver((0..<4000).flatMap { Array("line \($0) of what its program wrote meanwhile\r\n".utf8) })
+        await wait("its size to be read again") { pane.host.keptBytes > before }
+        XCTAssertTrue(pane.host.isWarm)
+        pool.limits.bytes = before
+        pane.link.deliver((0..<4000).flatMap { Array("line \($0) of what its program wrote after that\r\n".utf8) })
+        await wait("it to be over the limit") { self.pool.hostToShow(for: pane.key) == nil }
+    }
+
     /// As it parks it is the newest of the parked ones, and it still goes before one the person was at.
     func testAPaneAheadNeverPushesOutOneThatWasVisited() async throws {
         let visited = try await ahead(1)

@@ -2473,7 +2473,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         onUnseenBytes?(count, output)
         guard output else { return }
         grown += count
-        guard grown >= 1 << 20 else { return }
+        // Plain text takes eight times its size as rows.
+        guard grown >= 128 << 10 else { return }
         grown = 0
         term.whenParsed { [weak self] in
             guard let self, self.isWarm else { return }

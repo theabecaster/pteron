@@ -629,7 +629,7 @@ is not a cold start.
   10 s (Back from the background).
 - **How many** (`TerminalHostPool`, `ParkPolicy`): 12 panes off screen, within 96 MB of
   terminal memory by the engine's own figure (`GhosttyCore.memoryBytes`, read when a pane leaves
-  the screen, when its history is whole, after every 1 MB that a pane off screen got and as it parks: `TerminalHost.keptBytes`).
+  the screen, when its history is whole, after every 128 KB that a pane off screen got and as it parks: `TerminalHost.keptBytes`).
   Panes nobody has opened go first, the least likely of them before the others, then the oldest. Panes
   on screen don't count.
 - **Warm panes** (`WarmPolicy`, `TerminalHost.warm`): the 2 panes left last don't park. Their
