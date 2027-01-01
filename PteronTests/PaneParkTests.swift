@@ -564,9 +564,10 @@ final class PaneParkTests: XCTestCase {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let stream = link.stream(control: control, sessionID: "s", blockID: "b", echoGate: nil)
         let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        let began = ContinuousClock.now
+        stream.now = { began }
         stream.start()
         await eventually { stream.isLive && stream.isCurrent }
-        let began = ContinuousClock.now
         for (away, asked) in [(9, false), (11, true)] {
             host.warm()
             stream.now = { began + .seconds(away) }
