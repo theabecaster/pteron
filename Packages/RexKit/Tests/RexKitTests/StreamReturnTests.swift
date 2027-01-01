@@ -133,12 +133,13 @@ final class StreamReturnTests: XCTestCase {
         s.wake()
         // A look every 2.5 s: the 24th is at one minute.
         for look in 1...24 {
-            link.sockets[0].push([0x61])
-            await settle()
             let waits = await eventually { log.asked.filter { $0 == s.wakeTimeout }.count == look }
             XCTAssertTrue(waits, "look \(look)")
             XCTAssertFalse(link.sockets[0].aborted, "look \(look)")
             guard waits else { return }
+            // Only now: a byte read before the look began would count for the one before.
+            link.sockets[0].push([0x61])
+            await settle()
             pass(s.wakeTimeout, s)
             log.release(s.wakeTimeout)
         }
