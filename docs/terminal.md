@@ -627,13 +627,14 @@ is not a cold start.
   be exact. Then the Mac gets its size back, and a later return claims again beside its RESUME.
   Going to the background releases a parked pane's claim at once; a pane on screen keeps its own
   10 s (Back from the background).
-- **How many** (`TerminalHostPool`, `ParkPolicy`): the 4 panes parked last, within 96 MB of
+- **How many** (`TerminalHostPool`, `ParkPolicy`): 12 panes off screen, within 96 MB of
   terminal memory by the engine's own figure (`GhosttyCore.memoryBytes`, read when a pane leaves
-  the screen and again if a warm pane parks: `TerminalHost.keptBytes`). Oldest goes first. Panes
+  the screen, when its history is whole, after every 1 MB that a pane off screen got and as it parks: `TerminalHost.keptBytes`).
+  Panes nobody has opened go first, the least likely of them before the others, then the oldest. Panes
   on screen don't count.
 - **Warm panes** (`WarmPolicy`, `TerminalHost.warm`): the 2 panes left last don't park. Their
   streams go on off screen, parsed and never drawn (no drawables, find or timers), so the screen
-  is current the moment one is back: no RESUME, no round trip. They count toward the 4 and the
+  is current the moment one is back: no RESUME, no round trip. They count toward the 12 and the
   96 MB.
   - Foreground only. The background, Low Power Mode and a thermal state of serious or worse park
     every warm pane at once; on an expensive network (`NetworkSnapshot.expensive`) one stays warm, not

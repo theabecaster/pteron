@@ -249,12 +249,18 @@ final class TerminalHostPool {
         let p = ProcessInfo.processInfo
         return (p.isLowPowerModeEnabled, p.thermalState == .serious || p.thermalState == .critical)
     }
+    /// The app is not in the background.
+    var inFront: Bool { backgroundedAt == nil }
     /// How many panes may be warm right now.
     private var warmLimit: Int {
+        guard !unseenSpent else { return 0 }
         let p = power()
         return WarmPolicy.limit(WarmPolicy.Facts(foreground: backgroundedAt == nil, lowPower: p.lowPower, hot: p.hot,
                                                  expensive: expensiveNetwork()))
     }
+    /// Panes nobody sees have brought as much as they may on a paid network (`AheadPolicy.Limits.paid`): none of them
+    /// streams until some of the hour has passed.
+    @ObservationIgnored var unseenSpent = false
     /// The computers of the app and the sessions of those online, as `keep` last heard them. Nil:
     /// not told yet.
     @ObservationIgnored private var known: (servers: Set<UUID>, sessions: [UUID: Set<String>])?
@@ -273,7 +279,10 @@ final class TerminalHostPool {
                 MainActor.assumeIsolated { if let self { body(self) } }
             })
         }
-        observe(UIApplication.didReceiveMemoryWarningNotification) { $0.evictParked() }
+        observe(UIApplication.didReceiveMemoryWarningNotification) {
+            $0.onPressure?()
+            $0.evictParked()
+        }
         observe(UIApplication.didEnterBackgroundNotification) {
             $0.backgroundedAt = $0.now()
             $0.settleWarm()
@@ -291,6 +300,7 @@ final class TerminalHostPool {
         guard let since = backgroundedAt else { return }
         backgroundedAt = nil
         if ParkPolicy.expired(awayFor: now() - since, limits: limits) { evictParked() }
+        onNews?()
     }
 
     /// Lets the panes off screen go, parked and warm: all of them, or those `stale` says have
@@ -374,6 +384,7 @@ final class TerminalHostPool {
     /// A pane that came on screen is about to dial for its history. On a link measured slow no pane that was left
     /// goes on loading beside it: the first screen would come several times later.
     private func opening(_ key: Key) {
+        if hosts[key]?.isAhead == false { onShows?(key) }
         guard let host = hosts[key], host.window != nil, host.stream.control.linkIsMeasuredSlow else { return }
         for (other, host) in hosts where other.server == key.server { endLoad(host) }
     }
@@ -408,6 +419,7 @@ final class TerminalHostPool {
             // `park` takes it off the list (`didPark`); a pane that is gone is taken off here.
             if warm.first == oldest { warm.removeFirst() }
         }
+        onNews?()
     }
 
     /// What the app shows changed: parked panes of a server the user left in every window, of a server that is
@@ -427,10 +439,12 @@ final class TerminalHostPool {
         if hosts[key]?.isSettling != true { trim() }
     }
 
-    /// Keeps the panes off screen within `limits`, parked and warm together: the parked ones
-    /// are the older.
+    /// Keeps the panes off screen within `limits`. Those nobody has looked at yet go first, the least likely of them
+    /// before the others, then the parked ones, which are older than the warm.
     private func trim() {
-        let sized = (parked + warm).map { (key: $0, bytes: hosts[$0]?.keptBytes ?? 0) }
+        let waiting = Set(ahead)
+        let first = waiting.subtracting(aheadOrder) + aheadOrder.reversed().filter(waiting.contains)
+        let sized = (first + (parked + warm).filter { !waiting.contains($0) }).map { (key: $0, bytes: hosts[$0]?.keptBytes ?? 0) }
         for old in ParkPolicy.evictions(sized, limits: limits) { hosts[old]?.evict() }
     }
 
@@ -445,6 +459,33 @@ final class TerminalHostPool {
 
     /// The panes nobody has looked at yet, with their streams running or parked.
     var ahead: [Key] { hosts.filter { $0.value.isAhead }.map(\.key) }
+
+    /// The likeliest to be opened first, as the one who loads them sees it (`TabsAhead`).
+    @ObservationIgnored var aheadOrder: [Key] = []
+    /// A pane comes on screen, whatever there was of it.
+    @ObservationIgnored var onShows: ((Key) -> Void)?
+    /// Something changed that decides what may be loaded: a pane became current, one went, or the phone's state.
+    @ObservationIgnored var onNews: (() -> Void)?
+    /// The system wants memory back.
+    @ObservationIgnored var onPressure: (() -> Void)?
+    /// Bytes came for a pane off screen: output, or a part of its history.
+    @ObservationIgnored var onUnseenBytes: ((Key, Int, _ output: Bool) -> Void)?
+
+    /// The panes in a window, whose screens the person sees.
+    var shown: [TerminalHost] { hosts.values.filter { $0.window != nil && !$0.isAhead } }
+
+    /// How much room is left for panes off screen.
+    var room: (panes: Int, bytes: Int) {
+        let off = hosts.values.filter { $0.window == nil }
+        return (limits.count - off.count, limits.bytes - off.reduce(0) { $0 + $1.keptBytes })
+    }
+
+    /// Ends the load of a pane nobody has looked at: the socket goes at once, not in order.
+    func dropAhead(_ key: Key) {
+        guard let host = hosts[key], host.isAhead else { return }
+        host.park()
+        host.evict()
+    }
 
     /// Loads a pane that no window shows. Nothing if it has a terminal already.
     func openAhead(_ key: Key, _ make: () -> TerminalHost) {
@@ -527,11 +568,19 @@ final class TerminalHostPool {
             guard let self, let host, self.hosts[key] === host else { return }
             self.parked.removeAll { $0 == key }
             self.warm.removeAll { $0 == key }
+            if !host.isAhead { self.onShows?(key) }
         }
+        host.onNews = { [weak self] in self?.onNews?() }
+        host.onMeasured = { [weak self] in
+            self?.trim()
+            self?.onNews?()
+        }
+        host.onUnseenBytes = { [weak self] in self?.onUnseenBytes?(key, $0, $1) }
         host.onStopped = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
             self.hosts[key] = nil
             self.hostsChanged &+= 1
+            self.onNews?()
             self.containers[key] = nil
             self.unshown.remove(key)
             host.windowPanes?.drop(host, key: key)
