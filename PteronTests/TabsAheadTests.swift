@@ -127,6 +127,8 @@ final class TabsAheadTests: XCTestCase {
     /// The other half of a split, or a pane in another window.
     func testEveryPaneOnScreenIsCurrentFirst() async throws {
         try await open(["7"])
+        // No look before the other pane is there loads anything.
+        ahead.touched()
         let link = ScriptedEchoLink(writeDelay: .zero) { _ in await Task.yield() }
         let other = TerminalHost(stream: link.stream(control: rig.server.control, sessionID: "session:1", blockID: "block:1b", echoGate: nil),
                                  sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
@@ -136,7 +138,7 @@ final class TabsAheadTests: XCTestCase {
         other.layoutIfNeeded()
         await wait("the other pane") { other.stream.isCurrent && other.hasScreen }
         other.stream.fence.raise(exact: true)
-        look()
+        look(after: 2)
         XCTAssertEqual(loading, [])
         other.stream.fence.arrived()
         await wait("it to be current again") { other.stream.isCurrent }

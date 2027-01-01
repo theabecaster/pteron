@@ -139,6 +139,9 @@ final class SlowSyncTests: XCTestCase {
             defer { l.stop() }
             rig.server.loadsAhead = { true }
             await l.held()
+            // Past the time a pane has to come on screen.
+            await l.steps.pass(20)
+            await l.steps.reached()
             l.pane.stop()
             await l.steps.pass()
             let own = await eventually { rig.fake.count("\(Self.terminal).title") == 2 && l.steps.waits }
