@@ -162,7 +162,8 @@ extension GhosttyCore {
         }
     }
 
-    /// Installs the full-reset callback: RIS forgets the click mode, as the terminal does.
+    /// Installs the full-reset callback: RIS forgets the click mode, as the terminal does, and where
+    /// the user was in the rows it erased.
     /// Called with exclusive access to `t`, whose userdata is this core.
     func installPromptWatch(_ t: GhosttyTerminal) {
         // A new or restored terminal starts with no click mode (a snapshot doesn't carry it).
@@ -170,7 +171,9 @@ extension GhosttyCore {
         let reset: GhosttyTerminalResetFn = { _, userdata in
             guard let userdata else { return }
             // Runs inside a terminal call on the feed queue: the terminal lock is held.
-            Unmanaged<GhosttyCore>.fromOpaque(userdata).takeUnretainedValue().promptWatch.reset()
+            let core = Unmanaged<GhosttyCore>.fromOpaque(userdata).takeUnretainedValue()
+            core.promptWatch.reset()
+            core.scroll.startsAnew()
         }
         ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_RESET, unsafeBitCast(reset, to: UnsafeRawPointer.self))
     }

@@ -435,14 +435,16 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   come) and waits for the fence. A scroll, a selection and find draw through the hold, and so
   does a new keyboard cover while the grid is unchanged; once the grid changed under the hold,
   the frame that ends it takes the cover.
-- **Our resize's redraw.** A program redraws for a new size; an agent reprints its whole
-  transcript (Claude Code clears screen and history and rewrites everything at the new width,
-  after laying it out first). When our own resize changed the size behind a fence over a screen
-  the user saw (its echo shows another size than the stream had, or the claim's answer came while
-  the fence was up, as when a fresh snapshot already has the new size), the fence waits for that
-  redraw: up to 700 ms for its first byte, then 60 ms quiet, 2.5 s after the resize at most. The
-  screen holds still and draws the redraw as one frame. A resize to the size the pane had costs
-  those 700 ms once, losing nothing. A pane that opens does not wait.
+- **Our resize's redraw.** A program redraws for a new size; an agent reprints its transcript
+  after laying it out (Claude Code 2.1.300 to 2.1.352 blanks the screen's rows and writes its
+  last part anew at the new width, in one synchronized update. It clears no history: what the
+  reflow pushed up there stays, rewrapped, right above the new text, in any terminal). When our
+  own resize changed the size behind a fence over a screen the user saw (its echo shows another
+  size than the stream had, or the claim's answer came while the fence was up, as when a fresh
+  snapshot already has the new size), the fence waits for that redraw: up to 700 ms for its first
+  byte, then 60 ms quiet, 2.5 s after the resize at most. The screen holds still and draws the
+  redraw as one frame. A resize to the size the pane had costs those 700 ms once, losing nothing.
+  A pane that opens does not wait.
   - Why: with only the 60 ms quiet wait the fence fell while the program was still laying out its
     reprint; a key typed then reached the program first, and the reprint scrolled under the
     user's typing.
@@ -711,10 +713,18 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     down by as much, so what the user reads holds still, and past the covered rows the view goes
     into the scrollback, where output leaves it alone. A drag a row or more past the covered rows
     puts the keyboard away (Gestures).
-  - The view sticks again at the pin: a scroll there, a drag or fling resting within a row of it
-    (UIKit ends it at the pin; a nudge while tapping sticks too), any key or paste, the
-    jump-to-bottom button, and the keyboard showing again over a view at the bottom. The button
+  - The view sticks again at the pin: a scroll there, a drag or fling resting within a row of it,
+    above or below (UIKit ends it at the pin; a nudge while tapping sticks too), any key or paste,
+    the jump-to-bottom button, and the keyboard showing again over a view at the bottom. The button
     counts rows from the pin, so it shows for a view half a screen up among the covered rows too.
+  - It also sticks again when the rows that were read are gone (`GhosttyScrollState.startAnew`): a
+    fresh snapshot's terminal, a reset (the program's own `ESC c` too), the text fallback, a program
+    that clears its history, or a change to or from the alternate screen. New text that fills the
+    history again within the same frame hides none of it: a reset has its callback, and a reference
+    to the history's newest row, held only while the user reads the covered rows, loses its value
+    when that row is erased. A shift or a resting cursor row kept from before left the
+    new screen's last rows behind the keyboard, with the button up. A resize moves rows, which are
+    still there, so the place stays.
   - The cursor's row stays in view. A program can draw rows below the typing row (Claude Code's
     status lines and a row per running subagent), enough to fill what shows above the key bar.
     When the rows below the cursor don't fit, the pin keeps the cursor's row a third of the way
@@ -732,9 +742,9 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
       counts only if rows with content were below it when the cursor last showed there, so a
       shell prompt's row never holds the view while output streams. On the alternate screen the
       cursor doesn't count.
-  - Whether a view at the bottom follows is decided against the pin of the frame that applies the
-    scroll, so a cover change in the same frame (the keyboard's top measured again, the emoji
-    keyboard) can't leave the shift short.
+  - A scroll at the bottom follows if it is at the pin of the frame that applies it or at the last
+    frame's, which the finger saw: a cover change (the keyboard's top measured again, the emoji
+    keyboard) or output that moves the pin in the same frame is no scroll off it.
   - On the alternate screen (an editor, a pager) the grid fits above the keyboard, since its rows
     can't scroll: one resize when the program enters or leaves it with the keyboard up, and one
     when the keyboard moves while it is there. The host hears of the screen from each frame
@@ -758,9 +768,25 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     be taller than the new pane until the resize lands; nothing is shifted for that.
   - The shift under a cover is corrected once. When a cover shrinks, the render side puts the
     shift inside it and moves the terminal itself; each snapshot names the cover its shift was
-    decided against (`GhosttyScrollState.Snapshot.covered`), and the main thread corrects only
-    from a snapshot of the cover it set. Otherwise a late snapshot takes the shift off twice,
-    leaving the view rows up in the scrollback.
+    decided against (`GhosttyScrollState.Snapshot.covered`), and the main thread corrects a shift
+    only inside that cover and gives the scroll view its room (`contentInset`) with that
+    snapshot, never before it. Otherwise a late snapshot takes the shift off twice, leaving the
+    view rows up in the scrollback.
+  - A rubber band at the bottom starts at the cover, where the scroll view's room ends, not at the
+    pin. Output leaves it to the scroll view, which brings it back. A cover change moves that end, so
+    the band ends first (`GhosttyScroller.endRubberBand`) and the view follows the new pin, also
+    above a prompt's status rows. Where a scroll comes to rest past the pin, the scroll view says so
+    (`.rest`): on a short screen only blank rows show there, and the view goes back to its rows
+    without waiting for output.
+  - The scroll view's own offset is never taken for the terminal's place. UIKit pulls it inside
+    the content at once when the content, the inset or the room shrinks, also under a finger and
+    while it decelerates, and the terminal reports the same rows as a rebase. So
+    `GhosttyScroller` starts every correction from the offset it last set or the user scrolled to
+    (`place`), and an offset that changes between a new size and its layout is no scroll, even if
+    the size comes back first (`contentLaidOutFor`): sent on, two sizes before one layout left
+    the view up in the scrollback with no finger on it. Counted twice, a turn there and back (a
+    wider grid has fewer rows) under a finger or a flick left it there too, at the program's old
+    frame, as if scrolled there.
   - A pane laid out outside a window (the view a fold leaves) claims nothing; back in a window it
     lays out again. A layout that finds the claimed size while another request settles asks for
     the claimed size again, superseding it, so an in-between size is never sent.

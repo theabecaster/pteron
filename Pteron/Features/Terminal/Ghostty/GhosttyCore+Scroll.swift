@@ -121,9 +121,10 @@ enum GhosttyScrollMath {
 /// back: new rows take the shift down by as much, so what the user reads holds still, and once
 /// the covered rows are used up the viewport goes on into the scrollback (`holdReadingPlace`).
 /// It sticks again at the pin (a scroll back there, or a release within a row of it, which the
-/// scroll view takes to the pin), on input or the jump to the bottom (`.bottom`), and when the
-/// keyboard shows over a view at the bottom. Those moves count in `rebase` like any other move
-/// the terminal makes by itself.
+/// scroll view takes to the pin), on input or the jump to the bottom (`.bottom`), when the
+/// keyboard shows over a view at the bottom, and when the rows that were read are gone: a new
+/// terminal, a reset, a cleared history, another screen (`startAnew`). Those moves count in
+/// `rebase` like any other move the terminal makes by itself.
 ///
 /// The cursor. A program can draw below the row it is typed on: an agent's prompt box sits above
 /// its status lines and a list of running subagents. When those rows don't fit above the cover,
@@ -145,6 +146,10 @@ final class GhosttyScrollState: @unchecked Sendable {
     enum Request: Equatable {
         /// A scroll view offset in pixels, and the rebase the sender had applied.
         case position(px: Int, rebaseSeen: Int)
+        /// As `position`, where the scroll ended: no finger and no momentum holds the shift any more,
+        /// so a view that follows goes to its pin. `following`: it follows from here whatever the
+        /// shift is (a rubber band that was cut short).
+        case rest(px: Int, rebaseSeen: Int, following: Bool)
         /// Rows, negative up.
         case lines(Int)
         /// Viewport heights, negative up.
@@ -213,6 +218,8 @@ final class GhosttyScrollState: @unchecked Sendable {
     private var findInsetTaken = 0
     /// The grid was resized or reset since the last frame.
     private var gridChangedWanted = false
+    /// The terminal is another one, or was reset, since the last frame.
+    private var startsAnewWanted = false
     private var latest = Snapshot()
     private var sent = Snapshot()
     private var publishScheduled = false
@@ -249,6 +256,9 @@ final class GhosttyScrollState: @unchecked Sendable {
     private var cursorSeenAt: CFTimeInterval = 0
     /// When the cursor was last seen shown on the row it rests on.
     private var cursorRestAt: CFTimeInterval = 0
+    /// The next frame is a new terminal's first: its cursor rests where its program left it, or that
+    /// frame would not know of a prompt above other rows.
+    private var cursorIsNew = false
     /// The row of this frame's cursor if it is shown, else -1.
     private var cursorShown = -1
     /// Rows with content were below the cursor the last time it showed on the row it rests on.
@@ -265,6 +275,10 @@ final class GhosttyScrollState: @unchecked Sendable {
     private var frameRows = 0
     /// Last frame's screen was the alternate one.
     private var frameAlternate = false
+    /// The scrollback's newest row while the user reads the covered rows below it. The engine drops
+    /// a reference when its row is erased, so a history that was cleared and filled up again within
+    /// one frame is known for a new one (`watchHistory`).
+    private var historyEnd: GhosttyTrackedGridRef?
     /// This frame's request was a position from the scroll view: its shift is the user's.
     private var positioned = false
     /// This frame's request set the shift at the bottom (a position there, or lines through the
@@ -283,6 +297,8 @@ final class GhosttyScrollState: @unchecked Sendable {
     /// Scroll calls made so far (tests and tuning).
     private(set) var viewportCalls = 0
 
+    deinit { ghostty_tracked_grid_ref_free(historyEnd) }
+
     // MARK: Any thread
 
     /// Leaves a request for the next frame and returns its sequence number. Position requests
@@ -295,6 +311,8 @@ final class GhosttyScrollState: @unchecked Sendable {
         case (.lines(let a), .lines(let b)): pending = .lines(a + b)
         case (.pages(let a), .pages(let b)): pending = .pages(a + b)
         case (.prompts(let a), .prompts(let b)): pending = .prompts(a + b)
+        // UIKit says too that the band it was made to end has ended.
+        case (.rest(_, _, true), .rest(let px, let seen, _)): pending = .rest(px: px, rebaseSeen: seen, following: true)
         default: pending = r
         }
         sequence &+= 1
@@ -332,6 +350,15 @@ final class GhosttyScrollState: @unchecked Sendable {
     func gridChanged() {
         lock.lock()
         gridChangedWanted = true
+        lock.unlock()
+    }
+
+    /// The terminal was replaced or reset: nothing of what the last one showed, and of where the
+    /// user was in it, holds for the next frame (`startAnew`). Any thread; doesn't ask for a frame.
+    func startsAnew() {
+        lock.lock()
+        gridChangedWanted = true
+        startsAnewWanted = true
         lock.unlock()
     }
 
@@ -388,6 +415,7 @@ final class GhosttyScrollState: @unchecked Sendable {
         var truth = GhosttyScrollMath.position(offset: active ? bar.maxRow : min(bar.offset, bar.maxRow),
                                                fraction: fraction, cellHeight: cell)
         let grown = truth - position
+        let hadHistory = position > 0
         rebase += grown
         position = truth
         var tracking = false
@@ -406,6 +434,8 @@ final class GhosttyScrollState: @unchecked Sendable {
         findInsetTaken = insetWanted
         let gridChanged = gridChangedWanted
         gridChangedWanted = false
+        let isNew = startsAnewWanted
+        startsAnewWanted = false
         lock.unlock()
         if wanted != cover || insetWanted != findInset {
             // The keyboard shows over a view at the bottom: the prompt comes above it, whatever
@@ -420,6 +450,18 @@ final class GhosttyScrollState: @unchecked Sendable {
                 following = true
             }
         }
+
+        // The rows that were read are gone also where the program cleared its history, or changed the
+        // screen. A resize moves rows; they are still there.
+        let erased = historyEnd.map { !ghostty_tracked_grid_ref_has_value($0) } ?? false
+        let cleared = !gridChanged && !cellChanged && active && (!frameActive || hadHistory && bar.maxRow == 0 || erased)
+        if isNew || cleared {
+            cursorSeen = -1
+            cursorRest = -1
+            restAboveContent = false
+            cursorIsNew = true
+        }
+        if isNew || cleared || alternate != frameAlternate { startAnew() }
 
         movedViewport = false
         appliedReveal = false
@@ -439,8 +481,9 @@ final class GhosttyScrollState: @unchecked Sendable {
             // What the scroll view's offset stands for: the row position plus the shift.
             let shown = position + bounce
             var keepsShift = false
+            var fromScrollView = false
             switch request {
-            case .position(let px, let rebaseSeen):
+            case .position(let px, let rebaseSeen), .rest(let px, let rebaseSeen, _):
                 let r = GhosttyScrollMath.resolve(px: px + rebase - rebaseSeen, maxRow: bar.maxRow, cellHeight: cell)
                 if r.bottom {
                     if !active { scroll(t, GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM) }
@@ -449,12 +492,14 @@ final class GhosttyScrollState: @unchecked Sendable {
                 }
                 fraction = r.fraction
                 bounce = r.bounce
-                positioned = true
+                fromScrollView = true
+                var follows = false
+                if case .rest(_, _, let following) = request { follows = following } else { positioned = true }
                 // At the pin or past it the shift follows the screen again; short of it, the
                 // user is looking at the covered rows, and it holds where they left it under
                 // output (`holdReadingPlace`) until they come back to it, type or jump
                 // (`finishFrame` decides again with this frame's pin).
-                following = r.bottom && GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end)
+                following = r.bottom && (follows || GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end))
                 shiftedAtBottom = r.bottom
             case .lines(let n):
                 if active, cover > 0, n > 0 || bounce > 0 {
@@ -496,7 +541,7 @@ final class GhosttyScrollState: @unchecked Sendable {
             if active { fraction = 0 }
             truth = GhosttyScrollMath.position(offset: active ? bar.maxRow : min(bar.offset, bar.maxRow),
                                                fraction: fraction, cellHeight: cell)
-            if case .position = request {
+            if fromScrollView {
                 // The sender's offset already says this; nothing to rebase.
             } else {
                 // A jump the scroll view knows nothing about: whole rows, no rubber band. One
@@ -511,6 +556,7 @@ final class GhosttyScrollState: @unchecked Sendable {
             position = truth
             appliedSequence = seq
         }
+        watchHistory(t, newestRow: active && !following && !alternate ? bar.maxRow - 1 : -1)
         renderFraction = fraction
         renderBounce = bounce
         frameActive = active
@@ -535,6 +581,32 @@ final class GhosttyScrollState: @unchecked Sendable {
         snap.covered = shiftCover
         frameSnapshot = snap
         publish(snap)
+    }
+
+    /// The rows the user was reading are gone: the view follows the screen from here, with no shift of
+    /// theirs. `finishFrame` sets the pin, as for a new cover. A rubber band past the cover is left to
+    /// the scroll view.
+    private func startAnew() {
+        following = true
+        guard bounce <= shiftCover else { return }
+        rebase -= bounce
+        bounce = 0
+        pin = 0
+        end = 0
+        coverChanged = true
+    }
+
+    /// Keeps a reference to `newestRow` of the scrollback for `historyEnd`, or none below 0. The row
+    /// is looked up once, when the user leaves the pin.
+    private func watchHistory(_ t: GhosttyTerminal, newestRow: Int) {
+        if newestRow >= 0, let historyEnd, ghostty_tracked_grid_ref_has_value(historyEnd) { return }
+        ghostty_tracked_grid_ref_free(historyEnd)
+        historyEnd = nil
+        guard newestRow >= 0 else { return }
+        var point = GhosttyPoint()
+        point.tag = GHOSTTY_POINT_TAG_SCREEN
+        point.value.coordinate.y = UInt32(newestRow)
+        ghostty_terminal_grid_ref_track(t, point, &historyEnd)
     }
 
     /// The second half of a frame, once its rows are known: holds the shift at the pin while the
@@ -565,8 +637,9 @@ final class GhosttyScrollState: @unchecked Sendable {
             changed = true
         }
         if shiftedAtBottom {
-            // Decided against this frame's pin: the request was read with the last frame's.
-            let follows = GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end)
+            // At this frame's pin or at the last one's, which the request was read with and the
+            // scroll view was at: the pin moved, not the user.
+            let follows = following || GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end)
             if follows != following {
                 following = follows
                 frameSnapshot.following = follows
@@ -575,8 +648,12 @@ final class GhosttyScrollState: @unchecked Sendable {
         }
         // A position holds the user's shift, unless the cover changed under it: then both apply,
         // and a view that follows goes to the new pin in this frame, not the next.
+        // A rubber band past the cover is the scroll view's: it brings it back, step by step, and a
+        // step read after the band was taken off here as well would land above the bottom.
         let shift: Int
-        if positioned, !(newCover && following) {
+        if newCover && following {
+            shift = pin
+        } else if positioned || bounce > covered && !newCover {
             shift = bounce
         } else {
             // Below a pin the cursor set, no further than the last row with content.
@@ -602,9 +679,12 @@ final class GhosttyScrollState: @unchecked Sendable {
         // In the scrollback the cursor isn't on the screen the pin is for; on the alternate
         // screen it doesn't count. What rested before stays.
         guard frameActive, !frameAlternate, row >= 0 else { return }
+        let isNew = cursorIsNew
+        cursorIsNew = false
         if visible {
             cursorShown = row
             cursorSeenAt = now
+            if isNew { cursorSeen = row }
             if row == cursorSeen {
                 cursorRest = row
                 cursorRestAt = now

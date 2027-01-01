@@ -38,6 +38,19 @@ private enum AllocationCounter {
     }
 }
 
+/// An agent's screen as Claude Code draws it: rows of its reply, the prompt the user types on at
+/// `prompt`, and the program's status and subagent rows below it to the last row. One redraw: the
+/// cursor hidden while it draws, then shown again on the prompt.
+func agentScreen(prompt: Int = 2, rows: Int = 10, tick: Int = 0) -> [UInt8] {
+    var s = "\u{1b}[?25l"
+    for r in 0..<rows {
+        let text = r < prompt ? "reply line \(r)" : r == prompt ? "> hi" : "agent \(r) running \(tick)s"
+        s += "\u{1b}[\(r + 1);1H\(text)\u{1b}[K"
+    }
+    s += "\u{1b}[\(prompt + 1);5H\u{1b}[?25h"
+    return Array(s.utf8)
+}
+
 final class GhosttyScrollTests: XCTestCase {
     private func lines(_ range: ClosedRange<Int>) -> [UInt8] {
         Array(range.map { "\u{1b}[3\($0 % 7 + 1)m\($0)\u{1b}[0m line of text for the scroll tests\r\n" }.joined().utf8)
@@ -1185,6 +1198,28 @@ final class GhosttyScrollViewTests: XCTestCase {
         XCTAssertTrue(view.core.scroll.snapshot.following)
     }
 
+    /// Above status rows the pin has covered rows below it too: a nudge down is as little a scroll as
+    /// one up. Left off the pin by it, the view went up into the scrollback with the next output.
+    func testANudgeBelowThePromptsPinSticksToo() {
+        let view = make(1, rows: 20)
+        let cell = view.cellSize.height
+        view.core.feed(agentScreen(prompt: 5, rows: 20))
+        view.setCover(8 * cell)
+        frame(view)
+        frame(view)
+        let pinned = view.scroller.pinnedBottom
+        XCTAssertLessThan(pinned, 7 * cell, "covered rows are left below the pin")
+        view.scroller.setOffset(pinned + cell / 2, animated: false)
+        frame(view)
+        XCTAssertEqual(letGo(view), pinned, accuracy: 0.01)
+        XCTAssertTrue(view.core.scroll.snapshot.following)
+        // A whole row further shows that row, and holds.
+        view.scroller.setOffset(pinned + 1.5 * cell, animated: false)
+        frame(view)
+        XCTAssertEqual(letGo(view), pinned + 1.5 * cell, accuracy: 0.34)
+        XCTAssertFalse(view.core.scroll.snapshot.following)
+    }
+
     func testAFlingThatComesToRestNearThePinSticks() {
         XCTAssertTrue(GhosttyScroller.sticks(target: 99.5, pinned: 100, cell: 17))
         XCTAssertTrue(GhosttyScroller.sticks(target: 83, pinned: 100, cell: 17))
@@ -1654,6 +1689,194 @@ extension GhosttyScrollTests {
         XCTAssertEqual(shifts.last, 4 * cell)
     }
 
+    /// Output as the screen fills moves the pin in the frame that reads a finger's position at the
+    /// last one: that finger scrolled nowhere.
+    func testAPositionAtTheLastFramesPinKeepsFollowing() {
+        let (core, frame) = make(7)
+        let cell = core.scroll.snapshot.cellHeight
+        core.scroll.setCover(px: 4 * cell)
+        _ = frame.update(core: core)
+        let s = core.scroll.snapshot
+        XCTAssertEqual(s.bounce, 2 * cell)
+        core.feed(lines(8...8))
+        core.sync()
+        core.scrollViewport(.position(px: s.position + 2 * cell, rebaseSeen: s.rebase))
+        _ = frame.update(core: core)
+        XCTAssertTrue(core.scroll.snapshot.following)
+        _ = frame.update(core: core)
+        XCTAssertEqual(core.scroll.snapshot.bounce, 3 * cell)
+    }
+
+    // MARK: The rows that were read are gone
+
+    private enum Left: CaseIterable { case coveredRows, scrollback }
+
+    /// A pane with four of its ten rows covered, scrolled two rows off the pin or into the scrollback.
+    private func scrolled(_ left: Left) -> (GhosttyCore, GhosttyFrameBuilder, Int) {
+        continueAfterFailure = false
+        let (core, frame) = make(100)
+        let cell = core.scroll.snapshot.cellHeight
+        core.scroll.setCover(px: 4 * cell)
+        _ = frame.update(core: core)
+        let s = core.scroll.snapshot
+        core.scrollViewport(.position(px: left == .coveredRows ? s.position + 2 * cell : 40 * cell, rebaseSeen: s.rebase))
+        _ = frame.update(core: core)
+        XCTAssertFalse(core.scroll.snapshot.following)
+        XCTAssertEqual(core.scroll.snapshot.active, left == .coveredRows)
+        return (core, frame, cell)
+    }
+
+    /// The newest row is above the cover, and stays there under output.
+    private func assertFollows(_ core: GhosttyCore, _ frame: GhosttyFrameBuilder, _ cell: Int, _ what: String, line: UInt = #line) {
+        for i in 201...208 {
+            let s = core.scroll.snapshot
+            XCTAssertTrue(s.active, "\(what): at the newest rows", line: line)
+            XCTAssertTrue(s.following, "\(what): following", line: line)
+            XCTAssertEqual(s.bounce, 4 * cell, "\(what): shifted by the cover", line: line)
+            XCTAssertEqual(frame.scrollOffset, s.bounce, what, line: line)
+            core.feed(lines(i...i))
+            core.sync()
+            _ = frame.update(core: core)
+        }
+    }
+
+    func testANewTerminalStartsAtItsNewestRows() throws {
+        for left in Left.allCases {
+            let (core, frame, cell) = scrolled(left)
+            core.restore(snapshot: try XCTUnwrap(make(60).0.encodeSnapshot())) { _ in }
+            core.sync()
+            _ = frame.update(core: core)
+            assertFollows(core, frame, cell, "a fresh snapshot, from the \(left)")
+        }
+    }
+
+    /// A reset and the text that follows it reach one frame.
+    func testAResetTerminalStartsAtItsNewestRows() {
+        for left in Left.allCases {
+            let (core, frame, cell) = scrolled(left)
+            core.reset()
+            core.feed(lines(1...120))
+            core.sync()
+            _ = frame.update(core: core)
+            assertFollows(core, frame, cell, "a reset, from the \(left)")
+        }
+    }
+
+    func testClearedHistoryLeavesNothingToRead() {
+        for left in Left.allCases {
+            let (core, frame, cell) = scrolled(left)
+            core.feed(Array("\u{1b}[2J\u{1b}[3J\u{1b}[H".utf8) + lines(1...9))
+            core.sync()
+            _ = frame.update(core: core)
+            assertFollows(core, frame, cell, "no history, from the \(left)")
+        }
+    }
+
+    /// The program resets or clears, and its new text has filled the history again by the next frame.
+    func testAClearThatFillsUpAgainInOneFrameLeavesNothingToRead() {
+        for (clear, what) in [("\u{1b}c", "a reset"), ("\u{1b}[2J\u{1b}[3J\u{1b}[H", "no history")] {
+            for left in Left.allCases {
+                let (core, frame, cell) = scrolled(left)
+                core.feed(Array(clear.utf8) + lines(1...20))
+                core.sync()
+                _ = frame.update(core: core)
+                assertFollows(core, frame, cell, "\(what), from the \(left)")
+            }
+        }
+    }
+
+    /// The screen alone is cleared: the history is still there, and so is the place in it.
+    func testAClearedScreenKeepsThePlaceInTheHistory() {
+        for left in Left.allCases {
+            let (core, frame, _) = scrolled(left)
+            core.feed(Array("\u{1b}[2J\u{1b}[H".utf8) + lines(1...20))
+            core.sync()
+            _ = frame.update(core: core)
+            XCTAssertFalse(core.scroll.snapshot.following, "from the \(left)")
+            XCTAssertFalse(core.scroll.snapshot.active, "from the \(left)")
+        }
+    }
+
+    /// Nobody scrolled, and the program that had its prompt above status rows is gone with its history:
+    /// the full screen that follows, with no cursor, is not pinned to that prompt.
+    func testAClearedTerminalIsNotPinnedToTheLastCursor() {
+        let (core, frame) = make(100)
+        let cell = core.scroll.snapshot.cellHeight
+        core.feed(agentScreen())
+        core.sync()
+        for _ in 0..<2 { _ = frame.update(core: core) }
+        core.scroll.setCover(px: 4 * cell)
+        _ = frame.update(core: core)
+        XCTAssertEqual(core.scroll.snapshot.bounce, cell)
+        core.feed(Array("\u{1b}[?25l\u{1b}[2J\u{1b}[3J\u{1b}[H".utf8) + lines(1...9) + Array("last".utf8))
+        core.sync()
+        _ = frame.update(core: core)
+        XCTAssertEqual(core.scroll.snapshot.bounce, 4 * cell, "the newest row above the keyboard")
+    }
+
+    func testTheAlternateScreenIsNotWhatWasRead() {
+        for left in Left.allCases {
+            let (core, frame, cell) = scrolled(left)
+            core.feed(Array("\u{1b}[?1049h".utf8) + agentScreen())
+            core.sync()
+            _ = frame.update(core: core)
+            let s = core.scroll.snapshot
+            XCTAssertTrue(s.following, "from the \(left)")
+            XCTAssertEqual(s.bounce, 4 * cell, "from the \(left)")
+        }
+    }
+
+    /// Nobody scrolled. The cursor rested above an agent's status rows, which the pin left covered;
+    /// the terminal that replaces it hides its cursor, and its last row was left covered as well.
+    func testANewTerminalIsNotPinnedToTheLastOnesCursor() throws {
+        let (core, frame, cell) = makeAgent()
+        core.scroll.setCover(px: 4 * cell)
+        _ = frame.update(core: core)
+        XCTAssertEqual(core.scroll.snapshot.bounce, cell)
+        let other = make(60).0
+        other.feed(Array("\u{1b}[?25l".utf8))
+        other.sync()
+        core.restore(snapshot: try XCTUnwrap(other.encodeSnapshot())) { _ in }
+        core.sync()
+        _ = frame.update(core: core)
+        XCTAssertEqual(core.scroll.snapshot.bounce, 4 * cell, "the newest row above the keyboard")
+    }
+
+    /// The same program's screen from a fresh snapshot: its prompt shows in the first frame.
+    func testANewTerminalsCursorCountsFromItsFirstFrame() throws {
+        let (core, frame, cell) = makeAgent()
+        core.scroll.setCover(px: 4 * cell)
+        _ = frame.update(core: core)
+        core.restore(snapshot: try XCTUnwrap(makeAgent().0.encodeSnapshot())) { _ in }
+        core.sync()
+        _ = frame.update(core: core)
+        XCTAssertEqual(frame.scrollOffset, cell)
+        assertCursorShows(core, frame, cover: 4 * cell, "in the first frame")
+    }
+
+    // MARK: A rubber band past the cover
+
+    /// The scroll view brings an overscroll back step by step. Output on the way changes none of it:
+    /// taken off here as well, the next step would land rows above the end.
+    func testOutputLeavesARubberBandPastTheCoverAlone() {
+        continueAfterFailure = false
+        let agent = makeAgent(), short = make(3)
+        for (core, frame, output, what) in [(agent.0, agent.1, agentScreen(tick: 1), "a prompt above status rows"),
+                                            (short.0, short.1, lines(4...4), "a short screen")] {
+            let cell = core.scroll.snapshot.cellHeight
+            core.scroll.setCover(px: 4 * cell)
+            _ = frame.update(core: core)
+            let s = core.scroll.snapshot
+            core.scrollViewport(.position(px: s.position + 5 * cell, rebaseSeen: s.rebase))
+            _ = frame.update(core: core)
+            core.feed(output)
+            core.sync()
+            _ = frame.update(core: core)
+            XCTAssertEqual(frame.scrollOffset, 5 * cell, what)
+            XCTAssertEqual(core.scroll.snapshot.rebase, s.rebase, "\(what): the scroll view is told of no move")
+        }
+    }
+
     func testTheSnapshotSaysWhichScreenTheProgramIsOn() {
         let (core, frame) = make(20)
         XCTAssertFalse(core.scroll.snapshot.alternateScreen)
@@ -1667,19 +1890,6 @@ extension GhosttyScrollTests {
         XCTAssertFalse(core.scroll.snapshot.alternateScreen)
     }
     // MARK: The cursor under the cover (a prompt above rows the program draws below it)
-
-    /// An agent's screen as Claude Code draws it, on ten rows: two rows of its reply, the prompt
-    /// the user types on at `prompt`, and the program's status and subagent rows below it to the
-    /// last row. One redraw: the cursor hidden while it draws, then shown again on the prompt.
-    private func agentScreen(prompt: Int = 2, rows: Int = 10, tick: Int = 0) -> [UInt8] {
-        var s = "\u{1b}[?25l"
-        for r in 0..<rows {
-            let text = r < prompt ? "reply line \(r)" : r == prompt ? "> hi" : "agent \(r) running \(tick)s"
-            s += "\u{1b}[\(r + 1);1H\(text)\u{1b}[K"
-        }
-        s += "\u{1b}[\(prompt + 1);5H\u{1b}[?25h"
-        return Array(s.utf8)
-    }
 
     /// A terminal showing `agentScreen`, with the cursor at rest on the prompt (two frames).
     private func makeAgent(prompt: Int = 2) -> (GhosttyCore, GhosttyFrameBuilder, Int) {
@@ -1907,9 +2117,11 @@ extension GhosttyScrollTests {
             _ = frame.update(core: core)
             XCTAssertEqual(frame.scrollOffset, 3 * cell, "after redraw \(tick)")
         }
-        // Further down than the last row: the view stops at the last row with content.
+        // Further down than the last row, and the scroll view brings it back to the last row with content.
         s = core.scroll.snapshot
         core.scrollViewport(.position(px: s.position + 5 * cell, rebaseSeen: s.rebase))
+        _ = frame.update(core: core)
+        core.scrollViewport(.position(px: s.position + 4 * cell, rebaseSeen: s.rebase))
         _ = frame.update(core: core)
         _ = frame.update(core: core)
         XCTAssertEqual(frame.scrollOffset, 4 * cell)

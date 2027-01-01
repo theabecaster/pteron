@@ -5,7 +5,6 @@ import UIKit
 /// indicator, while the Metal view under it stays put and draws the rows for the offset.
 final class GhosttyScrollSurface: UIScrollView {
     weak var scroller: GhosttyScroller?
-    private var laidOut = CGSize.zero
 
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         // UIKit also asks the touched view about its ancestors' recognizers; decide only our own.
@@ -22,9 +21,8 @@ final class GhosttyScrollSurface: UIScrollView {
     override func layoutSubviews() {
         super.layoutSubviews()
         // Runs on every scroll step too; only a new size matters.
-        guard bounds.size != laidOut else { return }
-        laidOut = bounds.size
-        scroller?.layoutChanged()
+        guard let scroller, bounds.size != scroller.contentLaidOutFor else { return }
+        scroller.layoutChanged()
     }
 }
 
@@ -72,12 +70,19 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     /// The last state the render thread sent over.
     private(set) var state = GhosttyScrollState.Snapshot()
     private var appliedRebase = 0
+    /// The offset that, with `appliedRebase`, says where the terminal is. UIKit pulls the scroll
+    /// view's own offset inside the content the moment the content, the inset or the room gets
+    /// smaller, also under a finger. That is the same move the terminal reports as a rebase, or
+    /// no move at all, so it never counts: every correction starts from here, not from the
+    /// offset UIKit left. Counted as well, it took the view twice as far, into the scrollback.
+    private var place: CGFloat = 0
     /// The newest scroll request this view made (`GhosttyScrollState.Snapshot.appliedSequence`
     /// says which a frame had applied).
     private(set) var lastRequest = 0
     private var applying = false
-    /// The surface size the content size and offset were last set for.
-    private var contentLaidOutFor = CGSize.zero
+    /// The surface size the content size and offset were last set for. Nil once another size had an
+    /// effect, until the layout that follows: a size that comes back before it is not laid out.
+    fileprivate var contentLaidOutFor: CGSize?
     private var animating = false
     /// When a finger or the scroll's momentum last moved the scrollback (`TerminalScrollTouch`).
     private(set) var lastUserMove: CFTimeInterval?
@@ -187,29 +192,37 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
 
     private func refresh(_ snapshot: GhosttyScrollState.Snapshot) {
         state = snapshot
+        if surface.bounds.size != contentLaidOutFor { contentLaidOutFor = nil }
         applying = true
         defer { applying = false }
         let scale = scale
         let size = CGSize(width: surface.bounds.width,
                           height: CGFloat(snapshot.maxRow * snapshot.cellHeight) / scale + surface.bounds.height)
         if surface.contentSize != size { surface.contentSize = size }
+        // The room for the cover comes and goes with the frame that took it, as one step with the
+        // rebase. Before that frame, UIKit would bring the offset inside the smaller room by
+        // itself, and the rebase would take the same points off again.
+        let covered = CGFloat(snapshot.covered) / scale
+        if surface.contentInset.bottom != covered {
+            surface.contentInset.bottom = covered
+            surface.verticalScrollIndicatorInsets.bottom = covered
+        }
         let moved = snapshot.rebase - appliedRebase
         appliedRebase = snapshot.rebase
-        var y = surface.contentOffset.y + CGFloat(moved) / scale
+        var y = place + CGFloat(moved) / scale
         // At rest, and with nothing of ours still on its way, the terminal is simply right.
         var settle = false
         if !interacting, snapshot.appliedSequence >= lastRequest {
             // The shift at rest is inside the cover; anything else is a rubber band that nothing
-            // brought back (an offset set past an edge without a finger), and is put right. Only
-            // a shift decided against the cover set here: one from before a new cover reached
-            // the render side is put inside it there, which moves the terminal by itself, and a
-            // position sent for it too would move the view that far again, into the scrollback.
-            let covered = Int((coveredBottom * scale).rounded())
-            let shift = min(max(snapshot.bounce, 0), covered)
-            settle = shift != snapshot.bounce && snapshot.covered == covered
+            // brought back (an offset set past an edge without a finger), and is put right. Inside
+            // the cover it was decided against: a newer one set here has its own frame coming,
+            // which moves the terminal by itself. A position sent for it too would move the view
+            // that far again, into the scrollback.
+            let shift = min(max(snapshot.bounce, 0), snapshot.covered)
+            settle = shift != snapshot.bounce
             y = CGFloat(snapshot.position + shift) / scale
         }
-        if abs(y - surface.contentOffset.y) > 0.01 { surface.contentOffset = CGPoint(x: 0, y: y) }
+        setPlace(y)
         if settle { sendOffset() }
 
         // While the program takes one-finger drags, scrollback needs two.
@@ -220,6 +233,12 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         updateIndicator()
         noteScreen(alternate: snapshot.alternateScreen)
         tellPlace()
+    }
+
+    /// Puts the scroll view where the terminal is, while `applying`.
+    private func setPlace(_ y: CGFloat) {
+        if abs(y - surface.contentOffset.y) > 0.01 { surface.contentOffset = CGPoint(x: 0, y: y) }
+        place = surface.contentOffset.y
     }
 
     /// A snapshot replaced the terminal: the screen it is on is known before a frame is drawn.
@@ -242,8 +261,8 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     func setCover(_ points: CGFloat) {
         let c = max(0, points)
         guard abs(c - cover) > 0.01 else { return }
+        endRubberBand()
         cover = c
-        applyInsets()
         core.scroll.setCover(px: Int((c * scale).rounded()))
         core.onDirty?()
     }
@@ -254,22 +273,33 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     func setFindInset(_ points: CGFloat) {
         let c = max(0, points)
         guard abs(c - findInset) > 0.01 else { return }
+        endRubberBand()
         findInset = c
-        applyInsets()
         core.scroll.setFindInset(px: Int((c * scale).rounded()))
         core.onDirty?()
-    }
-
-    private func applyInsets() {
-        applying = true
-        surface.contentInset.bottom = coveredBottom
-        surface.verticalScrollIndicatorInsets.bottom = coveredBottom
-        applying = false
     }
 
     func layoutChanged() {
         contentLaidOutFor = surface.bounds.size
         refresh(state)
+    }
+
+    /// The end that a rubber band at the bottom goes back to is about to move: the scroll ends there
+    /// now, under a finger too, for which UIKit would put the band back with the next move, and the
+    /// view follows the newest rows. Gone on with, it ended rows off, or past a program's prompt.
+    private func endRubberBand() {
+        let end = CGFloat(state.maxRow * state.cellHeight + state.covered) / scale
+        guard interacting, place > end + 0.01 else { return }
+        applying = true
+        if surface.isDragging {
+            surface.panGestureRecognizer.isEnabled = false
+            surface.panGestureRecognizer.isEnabled = true
+        }
+        surface.setContentOffset(CGPoint(x: 0, y: end), animated: false)
+        applying = false
+        animating = false
+        place = surface.contentOffset.y
+        sendRest(following: true)
     }
 
     /// A scroll indicator that shows on the theme's background.
@@ -283,7 +313,12 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         // back inside the old content before `layoutChanged` runs. That isn't the user scrolling:
         // sent on, it would leave a taller view scrolled into history. `layoutChanged` puts the
         // offset where the terminal is.
-        guard !applying, surface.bounds.size == contentLaidOutFor else { return }
+        guard !applying else { return }
+        guard surface.bounds.size == contentLaidOutFor else {
+            contentLaidOutFor = nil
+            return
+        }
+        place = surface.contentOffset.y
         if userMoving { lastUserMove = CACurrentMediaTime() }
         noteReading()
         if measures {
@@ -315,9 +350,14 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
                                 rebase: state.rebase, sequence: state.appliedSequence, programScroll: state.programScroll))
     }
 
+    private var offsetPx: Int { Int((surface.contentOffset.y * scale).rounded()) }
+
     private func sendOffset() {
-        let px = Int((surface.contentOffset.y * scale).rounded())
-        lastRequest = core.scrollViewport(.position(px: px, rebaseSeen: appliedRebase))
+        lastRequest = core.scrollViewport(.position(px: offsetPx, rebaseSeen: appliedRebase))
+    }
+
+    private func sendRest(following: Bool) {
+        lastRequest = core.scrollViewport(.rest(px: offsetPx, rebaseSeen: appliedRebase, following: following))
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -339,10 +379,10 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         }
     }
 
-    /// A release that comes to rest at `target` sticks to the bottom (`pinned`): from a row
-    /// above it on down.
+    /// A release that comes to rest at `target` sticks to the bottom (`pinned`) from less than a row
+    /// below it, where a prompt above more rows set the pin, to a row above it.
     nonisolated static func sticks(target: CGFloat, pinned: CGFloat, cell: CGFloat) -> Bool {
-        target < pinned && target >= pinned - max(cell, 1)
+        target < pinned ? target >= pinned - max(cell, 1) : target > pinned + 0.5 && target < pinned + max(cell, 1)
     }
 
     /// A finger took the view a row or more into the scrollback while the keyboard covers it:
@@ -360,6 +400,20 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     nonisolated static func reads(offset: CGFloat, end: CGFloat, cell: CGFloat) -> Bool {
         offset < end - cell
     }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { cameToRest() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { cameToRest() }
+
+    /// Past the pin of a screen that isn't full only blank rows show. An idle pane draws no other
+    /// frame that would take the view back to its rows.
+    private func cameToRest() {
+        guard !applying, surface.contentOffset.y > pinnedBottom + 0.5 else { return }
+        sendRest(following: false)
+    }
+
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { animating = false }
 
     /// Scrolls like a finger would, for the demo and tests. `y` is a scroll view offset in points.
