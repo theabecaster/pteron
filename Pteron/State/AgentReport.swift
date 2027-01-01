@@ -67,7 +67,7 @@ enum AgentRowGuard {
         guard server.newestReport(block) == report else { return .refused }
         guard let stream = server.control.stream(block: block) else { return onScreen ? .unsent : nil }
         // Also when its turn in the queue comes: the fence may have gone up since.
-        return stream.isFenced ? .unsent : nil
+        return stream.isCurrent ? nil : .unsent
     }
 
     /// What to say of how it ended. Nil when it was typed: the row shows what comes of it.

@@ -3162,6 +3162,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         holdsForCatchUp = false
         resizedUnderHold = false
         otherSizeUnderHold = false
+        stream.screenFollows()
         term.setCatchingUp(stream.isFenced, hold: false)
         if hasScreen { endLoader() }
         if away.caughtUp(inBackground: backgroundedAt != nil) { endAway() }
@@ -3357,6 +3358,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Read once: the program may change it at any time.
         let bracketed = term.bracketedPaste
         guard GhosttyInputMirror.pasteNeedsConfirmation(s, bracketed: bracketed) else { return term.pasteText(s, bracketed: bracketed) }
+        stream.holdScreen()
         let stamp = stampNow()
         let answer: @MainActor (Bool) -> Void = { [weak self] yes in
             if yes { self?.write(confirmed: s, since: stamp) }

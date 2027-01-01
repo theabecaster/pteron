@@ -232,6 +232,21 @@ final class CatchUpFenceHostTests: XCTestCase {
         stream.stop()
     }
 
+    /// The question is about the screen of that moment. Behind a fence that nobody sees it would move on.
+    func testAPasteThatIsAskedAboutKeepsItsScreen() {
+        let (host, stream) = makeHost()
+        stream.start()
+        stream.fence.reset()
+        stream.fence.raise(exact: true, quietly: true)
+        XCTAssertFalse(stream.isFenced)
+        var asked = 0
+        host.confirmPaste = { _, _ in asked += 1 }
+        host.paste("one\ntwo\n")
+        XCTAssertEqual(asked, 1)
+        XCTAssertTrue(stream.isFenced)
+        stream.stop()
+    }
+
     // MARK: A fence that lasts
 
     func testAFenceThatLastsSaysReconnecting() {

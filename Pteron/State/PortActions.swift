@@ -89,7 +89,7 @@ final class PortActions {
             let activity = server.control.inputActivity
             guard let stream = server.control.stream(block: bid), stream.isCurrent, !activity.expects(in: bid), may() else { return .unsent }
             return await withCheckedContinuation { done in
-                stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: { !activity.expects(in: bid) }) { done.resume(returning: $0) }
+                stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: { !activity.expects(in: bid) && may() }) { done.resume(returning: $0) }
             }
         }
         /// The longest a revealed pane may take to show a current screen.

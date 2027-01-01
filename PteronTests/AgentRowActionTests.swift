@@ -282,6 +282,11 @@ import Testing
         stream.fence.reset()
         #expect(await w.act(.enter, shown) == .fresh(.sent))
         #expect(w.typed == ["\r"])
+        // Nobody sees this fence, and its screen may be behind all the same.
+        stream.fence.raise(exact: true, quietly: true)
+        #expect(!stream.isFenced)
+        #expect(await w.act(.enter, shown) == .fresh(.unreachable))
+        #expect(w.typed == ["\r"])
     }
 
     @Test func aTestLaunchTypesOnlyIntoItsSessionAlsoAfterThePaneMoved() async throws {

@@ -223,6 +223,7 @@ extension TerminalHost {
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees as they tap.
+        stream.holdScreen()
         let stamp = stampNow(), seen = stamp.program
         guard stamp.input.connected, early.view == nil else { return Self.refused(draft, Messages.stillReconnecting) }
         let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)

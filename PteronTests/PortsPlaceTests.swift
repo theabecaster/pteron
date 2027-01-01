@@ -489,6 +489,26 @@ final class PortsPlaceServerTests: XCTestCase {
         r.stop()
     }
 
+    /// The shell may have left the front while the command waited for its turn.
+    func testARestartLooksAgainAsItsCommandsTurnComes() async throws {
+        for holds in [true, false] {
+            let r = try await rig()
+            let ports = actions(Said())
+            let stream = TerminalStream(control: r.server.control, sessionID: "session:1", blockID: "block:1a")
+            stream.start()
+            defer { stream.stop() }
+            stream.fence.reset()
+            var asked = 0
+            let typed = await ports.parts.type(r.server, "npm run dev\r", "block:1a", 5) {
+                asked += 1
+                return holds || asked == 1
+            }
+            XCTAssertEqual(typed, holds ? .delivered : .unsent)
+            XCTAssertEqual(r.fake.count(Self.write), holds ? 1 : 0)
+            r.stop()
+        }
+    }
+
     func testStopForAParkedPaneGoesAsOneCall() async throws {
         // A parked pane has no running stream: nothing is queued for it, so the interrupt is
         // one call on the server's connection, as for any pane off screen.
