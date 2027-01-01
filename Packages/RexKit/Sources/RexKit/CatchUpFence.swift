@@ -35,8 +35,9 @@ import Foundation
 /// from the resize.
 ///
 /// **What it takes** (`takesInput`): nothing over a pane that shows nothing yet, nothing under a picture
-/// (`screenCovered`), and nothing more once something typed behind it was lost (`refuse`): the rest of a
-/// line whose start was dropped must not arrive alone.
+/// (`screenCovered`), nothing once the sink shows another screen than the one it kept (`leftScreen`), and
+/// nothing more once something typed behind it was lost (`refuse`): the rest of a line whose start was
+/// dropped must not arrive alone.
 ///
 /// Every wait goes through `sleep`, so tests skip them.
 @MainActor
@@ -59,7 +60,7 @@ final class CatchUpFence {
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The fence shows: the sink keeps the screen of this moment.
     var onShow: (@MainActor () -> Void)?
-    /// The sink's screen follows the stream again, something came, and it is parsed.
+    /// The sink's screen follows the stream again, and what came is parsed.
     var onMoved: (@MainActor () -> Void)?
     /// The stream has caught up: what waits is judged now, with the fence still up.
     var onLowering: (@MainActor () -> Void)?
@@ -81,9 +82,11 @@ final class CatchUpFence {
     private(set) var hasRefused = false
     /// Another screen covers the one keys were typed at (`screenCovered`).
     private var covered = false
+    /// What shows is no longer the screen the fence went up over (`leftScreen`).
+    private(set) var hasLeftScreen = false
     /// Something came since the fence went up, or showed.
     private(set) var hasChanged = false
-    /// `Timing.stillness` is over.
+    /// The sink's screen follows the stream again: `Timing.stillness` is over, or the sink said so (`follows`).
     private var moves = false
     private var looking = false
     /// Our own resize came back in the stream since the fence went up.
@@ -137,6 +140,7 @@ final class CatchUpFence {
         isShown = true
         overScreen = exact
         hasChanged = false
+        hasLeftScreen = false
         moves = false
         echoed = false
         resized = false
@@ -237,7 +241,7 @@ final class CatchUpFence {
     // MARK: Input
 
     /// Whether what is typed now may wait for the fence, or is lost.
-    var takesInput: Bool { overScreen && !covered && !hasRefused }
+    var takesInput: Bool { overScreen && !covered && !hasLeftScreen && !hasRefused }
 
     /// Whether Ctrl-C may pass: not over no screen, nor under a picture.
     var letsInterrupt: Bool { isShown && overScreen && !covered }
@@ -253,10 +257,17 @@ final class CatchUpFence {
         raises += 1
     }
 
-    /// Something came and the sink has it. If the sink's screen follows the stream again, whoever judges what
-    /// waits hears of it once that is parsed. One question at a time.
+    /// The sink no longer keeps its screen still, though the fence is up.
+    func follows() { moves = isShown }
+
+    /// The sink shows another screen than the one it kept. Lasts until the fence comes down: a key typed at
+    /// that one would be compared with the first.
+    func leftScreen() { hasLeftScreen = isShown }
+
+    /// If the sink's screen follows the stream again, whoever compares it hears of it once all that came is
+    /// parsed, also what came before the fence showed. One question at a time, until the screen is another.
     func look() {
-        guard isShown, moves, hasChanged, !looking else { return }
+        guard isShown, moves, !hasLeftScreen, !looking else { return }
         looking = true
         let mine = epoch, seen = activity
         ask { [weak self] in

@@ -428,4 +428,470 @@ final class StreamCurrentTests: XCTestCase {
         let sent = await eventually { link.written == [Self.release] }
         XCTAssertTrue(sent)
     }
+
+    // MARK: The one gate
+
+    private enum Went: CaseIterable { case key, action, once, report, text }
+
+    /// What had its turn, and not left yet, as the stream learned that its screen is behind. It doesn't go,
+    /// whatever it is; typed text alone waits for the same screen.
+    func testNothingLeavesOnceTheScreenMayBeBehind() async {
+        for went in Went.allCases {
+            for behind in ["wake", "drop", "frame", "reconnect"] {
+                notices = []
+                let what = "\(went), \(behind)"
+                let link = FakeLink()
+                let (s, _, _) = await current(link)
+                // As on a link that can't take a request in the caller's turn.
+                link.startsNow = false
+                var ended: [TerminalStream.Delivery] = [], ran: [Bool] = [], left = 0
+                switch went {
+                case .key: s.forward(key: ["key": "F5"])
+                case .action: s.perform(action: "dev_layout", args: nil, ended: { ran.append($0) }) { _ in }
+                case .once: s.sendOnce(text: "make\r") { ended.append($0) }
+                case .report: s.send(report: Array("\u{1b}[I".utf8)) { left += 1 }
+                case .text: s.send(text: "x")
+                }
+                XCTAssertTrue(s.hasPendingInput, what)
+                switch behind {
+                case "wake": s.wake()
+                case "drop": link.sockets[0].abort()
+                case "frame": s.leftFront()
+                default:
+                    link.disconnect()
+                    link.connect()
+                }
+                if behind == "drop" { s.wake() }
+                await settle()
+                XCTAssertEqual(link.inputTrace, [], what)
+                XCTAssertEqual(left, 0, what)
+                XCTAssertEqual(ended, went == .once ? [.unsent] : [], what)
+                XCTAssertEqual(ran, went == .action ? [false] : [], what)
+                switch went {
+                case .key: XCTAssertEqual(notices, [.stillReconnecting], what)
+                case .action: XCTAssertEqual(notices, [.actionNotSent(action: "dev_layout", title: nil)], what)
+                default: XCTAssertEqual(notices, [], what)
+                }
+                if behind == "frame" { s.wake() }
+                let back = await eventually {
+                    while link.sockets.last!.waitingPings > 0 { link.sockets.last!.pong() }
+                    return s.isCurrent
+                }
+                XCTAssertTrue(back, what)
+                await settle()
+                // A focus report goes again only where no fence showed: as one comes down the sink says it anew.
+                XCTAssertEqual(link.written, went == .text ? ["x"] : went == .report && behind == "reconnect" ? ["\u{1b}[I"] : [], what)
+                XCTAssertFalse(s.hasPendingInput, what)
+            }
+        }
+    }
+
+    /// The hold of a click or an answer is over, and its screen isn't current any more, or was not for a while.
+    func testWhatGoesOnceIsAskedAgainAfterItsHold() async {
+        for cameBack in [true, false] {
+            let link = FakeLink()
+            let (s, _, log) = await current(link)
+            log.held.insert(.seconds(2))
+            var ended: [TerminalStream.Delivery] = []
+            s.sendOnce(text: "\r", hold: { .seconds(2) }, still: { true }) { ended.append($0) }
+            await settle()
+            s.wake()
+            await settle()
+            if cameBack {
+                link.sockets[0].pong()
+                let down = await isDown(s)
+                XCTAssertTrue(down)
+            }
+            log.release(.seconds(2))
+            await settle()
+            XCTAssertEqual(ended, [.unsent], "came back: \(cameBack)")
+            XCTAssertEqual(link.written, [])
+        }
+    }
+
+    /// The write that was out is answered while the app is away. What waits behind it stays until the return
+    /// has shown what the program wrote meanwhile.
+    func testQueuedInputWaitsUnderAKeptFrame() async {
+        for same in [true, false] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            sink.screenItHeld = same
+            link.held = [Self.write]
+            s.send(text: "a")
+            s.send(text: "\r")
+            await settle()
+            s.leftFront()
+            XCTAssertFalse(s.isCurrent)
+            link.sockets[0].push([0x3f])
+            link.held = []
+            link.release()
+            await settle()
+            XCTAssertEqual(link.written, ["a"], "the question is on no screen yet")
+            s.wake()
+            await settle()
+            XCTAssertEqual(link.written, ["a"])
+            link.sockets[0].pong()
+            let down = await isDown(s)
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(link.written, same ? ["a", "\r"] : ["a"])
+            XCTAssertEqual(notices, same ? [] : [.paneChanged])
+        }
+    }
+
+    /// The first of those who waited types, or takes the screen away: the next one is asked about anew.
+    func testEachWaiterRunsOverACurrentScreen() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.wake()
+        var ran: [Int] = []
+        s.whenCurrent {
+            ran.append(1)
+            s.wake()
+        }
+        s.whenCurrent { ran.append(2) }
+        await settle()
+        link.sockets[0].pong()
+        _ = await eventually { ran == [1] }
+        await settle()
+        XCTAssertEqual(ran, [1])
+        while link.sockets[0].waitingPings > 0 { link.sockets[0].pong() }
+        let done = await eventually { ran == [1, 2] }
+        XCTAssertTrue(done)
+    }
+
+    /// The palette's pick is refused offline like a key's action: the line typed before it doesn't run without it.
+    func testAPalettePickMadeOfflineEndsWhatWasTypedBeforeIt() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.disconnect()
+        var ran: [Bool] = []
+        s.send(text: "rm x")
+        s.perform(action: "pane.clear", args: nil, origin: .palette, title: "Clear", ended: { ran.append($0) }) { _ in }
+        s.send(text: "\r")
+        XCTAssertEqual(ran, [false])
+        XCTAssertEqual(notices, [.stillReconnecting])
+        link.connect()
+        await settle()
+        link.sockets[0].pong()
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.inputTrace, [])
+    }
+
+    // MARK: Which streams are current
+
+    /// Parked while the app was away, with its frame kept. Nobody wakes a parked stream.
+    func testAPaneParkedWithAKeptFrameIsCurrentAgain() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.leftFront()
+        s.park()
+        XCTAssertFalse(s.isCurrent)
+        s.unpark()
+        let asked = await eventually { link.sockets.count == 2 && link.sockets[1].waitingPings == 1 }
+        XCTAssertTrue(asked)
+        link.sockets[1].pong()
+        let back = await eventually { s.isCurrent }
+        XCTAssertTrue(back)
+        s.send(text: "x")
+        XCTAssertEqual(link.written, ["x"])
+    }
+
+    func testAParkedStreamThatIsRestartedIsCurrentAgain() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.park()
+        s.restart()
+        XCTAssertFalse(s.isParked)
+        XCTAssertTrue(s.control.stream(block: s.blockID) === s)
+        let open = await eventually { link.sockets.count == 2 }
+        XCTAssertTrue(open)
+        link.sockets[1].push(Wire.opening)
+        let asked = await eventually { link.sockets[1].waitingPings == 1 }
+        XCTAssertTrue(asked)
+        link.sockets[1].pong()
+        let back = await eventually { s.isCurrent }
+        XCTAssertTrue(back)
+        XCTAssertTrue(s.send(report: Array("\u{1b}[<0;1;1M".utf8)))
+    }
+
+    /// A stream that stopped or whose pane closed shows nothing that is current. It takes no input, runs
+    /// nobody who waits, and keeps nothing for the next start.
+    func testAStreamThatIsOverIsNotCurrent() async {
+        for over in ["stop", "park", "closed"] {
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            XCTAssertTrue(s.isCurrent)
+            link.held = [Self.write]
+            s.send(text: "a")
+            s.send(text: "b")
+            await settle()
+            switch over {
+            case "stop": s.stop()
+            case "park": s.park()
+            default:
+                link.sockets[0].drop(code: 4000)
+                let ended = await eventually { sink.statuses.last == .ended("pane closed") }
+                XCTAssertTrue(ended)
+            }
+            var ran = 0
+            s.whenCurrent { ran += 1 }
+            XCTAssertFalse(s.isCurrent, over)
+            XCTAssertFalse(s.send(text: "c"), over)
+            XCTAssertFalse(s.send(report: Array("\u{1b}[<0;1;1M".utf8)), over)
+            link.held = []
+            link.release()
+            await settle()
+            XCTAssertEqual(link.written, ["a"], over)
+            XCTAssertFalse(s.hasPendingInput, over)
+            XCTAssertEqual(ran, 0, over)
+        }
+    }
+
+    // MARK: The stamp
+
+    /// The answer came between the question and the person's yes, and another prompt in front of it. Nobody had
+    /// seen that fence.
+    func testAStampFromBehindAQuietFenceIsOldOnceThatIsDown() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        await reconnect(link)
+        XCTAssertFalse(s.isFenced)
+        let stamp = s.inputStamp
+        link.sockets[0].push([0x3f])
+        link.sockets[0].pong()
+        let back = await eventually { s.isCurrent }
+        XCTAssertTrue(back)
+        XCTAssertNotEqual(s.inputStamp, stamp)
+    }
+
+    func testAStampFromBeforeAKeptFrameIsOld() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        let stamp = s.inputStamp
+        s.leftFront()
+        XCTAssertNotEqual(s.inputStamp, stamp)
+        XCTAssertFalse(s.inputStamp.isSameBehindFence(as: stamp))
+    }
+
+    /// A message begun behind such a fence is compared with the screen of that moment, not with the one that is
+    /// there as it has been saved.
+    func testAMessageIsForTheScreenItWasBegunAt() async {
+        for changed in [true, false] {
+            notices = []
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            await reconnect(link)
+            s.holdScreen()
+            let stamp = s.inputStamp
+            if changed { link.sockets[0].push([0x3f]) }
+            await settle()
+            XCTAssertEqual(s.inputStamp, stamp)
+            var ended: [TerminalStream.Delivery] = []
+            s.send(Array("hello".utf8), thenAlone: [0x0d], still: { s.inputStamp.isSameBehindFence(as: stamp) }, ended: { ended.append($0) })
+            link.sockets[0].pong()
+            let done = await eventually { !ended.isEmpty }
+            XCTAssertTrue(done)
+            XCTAssertEqual(ended, [changed ? .unsent : .delivered])
+            XCTAssertEqual(notices, changed ? [.paneChanged] : [])
+        }
+    }
+
+    // MARK: A screen that changed before anything was typed
+
+    /// The replay shows a question, the person answers that, and then it goes back to the screen of before.
+    func testAnAnswerToAScreenTheFenceDidNotKeepIsRefused() async {
+        for sinkEndsItsHold in [false, true] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, log) = await current(link)
+            s.wake()
+            await settle()
+            if sinkEndsItsHold { s.screenFollows() } else { log.release(.seconds(1)) }
+            await settle()
+            sink.screenItHeld = false
+            link.sockets[0].push([0x3f])
+            await settle()
+            XCTAssertEqual(notices, [], "nothing was typed")
+            s.send(text: "y")
+            XCTAssertEqual(notices, [.paneChanged])
+            s.send(text: "\r")
+            sink.screenItHeld = true
+            link.sockets[0].push([0x61])
+            await settle()
+            link.sockets[0].pong()
+            let down = await isDown(s)
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(link.written, [])
+            XCTAssertEqual(notices, [.paneChanged], "one notice")
+            s.send(text: "z")
+            XCTAssertEqual(link.written, ["z"])
+        }
+    }
+
+    /// What changed the screen had come before the key, and was parsed after it.
+    func testAScreenThatChangesByWhatCameBeforeTheKeyEndsItToo() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        await reconnect(link)
+        sink.parsesLate = true
+        link.sockets[0].push([0x3f])
+        await settle()
+        s.send(text: "y")
+        sink.parsesLate = false
+        sink.finishParsing()
+        await settle()
+        XCTAssertEqual(notices, [], "the screen keeps still for a second")
+        log.release(.seconds(1))
+        let told = await eventually { self.notices == [.paneChanged] }
+        XCTAssertTrue(told, "nothing more came")
+    }
+
+    // MARK: The check
+
+    /// The old route's round trip says nothing of the new one's.
+    func testAPongFromBeforeTheRouteChangedMeasuresNothing() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.sockets[0].drop()
+        let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].pings == 1 }
+        XCTAssertTrue(resumed)
+        let socket = link.sockets[1]
+        s.control.pathChanged(satisfied: true, expensive: false, interfaceChanged: true)
+        pass(.milliseconds(1400), s)
+        socket.pong()
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+        s.wake()
+        await settle()
+        let asked = socket.pings
+        socket.push([0x61])
+        await settle()
+        pass(.milliseconds(450), s)
+        socket.pong()
+        await settle()
+        XCTAssertEqual(socket.pings, asked + 1, "it is old on a fast route")
+    }
+
+    /// Ctrl-C went, and took its deadline with it. What is typed next has its own.
+    func testWhatIsTypedAfterACtrlCThatPassedHasADeadline() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        s.wake()
+        link.sockets[0].push([0x61])
+        await settle()
+        s.send(text: "\u{3}")
+        await settle()
+        XCTAssertEqual(link.written, [], "not a second old")
+        pass(.milliseconds(1100), s)
+        s.send(text: "\u{3}")
+        await settle()
+        XCTAssertEqual(link.written, ["\u{3}\u{3}"])
+        let asked = log.asked.filter { $0 == Self.deadline }.count
+        s.send(text: "x")
+        await settle()
+        XCTAssertEqual(log.asked.filter { $0 == Self.deadline }.count, asked + 1)
+        log.release(Self.deadline)
+        let told = await eventually { !self.notices.isEmpty }
+        XCTAssertTrue(told)
+    }
+
+    /// A new client took the return. The next loss is an ordinary one, with the long patience.
+    func testAReturnEndsWithANewClientToo() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        s.control.enteredBackground()
+        link.disconnect()
+        s.control.wake()
+        link.clientGeneration += 1
+        link.connect()
+        let open = await eventually { link.sockets.count == 2 }
+        XCTAssertTrue(open)
+        link.sockets[1].push(Wire.opening)
+        let back = await eventually {
+            while link.sockets[1].waitingPings > 0 { link.sockets[1].pong() }
+            return s.isCurrent
+        }
+        XCTAssertTrue(back)
+        await reconnect(link)
+        log.release(s.wakeTimeout)
+        log.release(s.wakeGrace)
+        await settle()
+        XCTAssertFalse(link.sockets[1].aborted)
+    }
+
+    // MARK: What Ctrl-C may pass
+
+    /// A key let go offline, long after its press went through the last fence.
+    func testAReleaseThatRaisesTheNextFenceWaitsBehindIt() async {
+        let link = FakeLink()
+        let s = await flooded(link)
+        s.send(text: Self.press)
+        await settle()
+        let down = await eventually {
+            while link.sockets[0].waitingPings > 0 { link.sockets[0].pong() }
+            return s.isCurrent
+        }
+        XCTAssertTrue(down)
+        link.disconnect()
+        s.send(text: Self.release)
+        link.connect()
+        await settle()
+        XCTAssertEqual(link.written, [Self.press], "its pong is still to come")
+    }
+
+    /// A Ctrl-C that may pass waits behind a write that is out. Its permission goes with the client, the
+    /// screen, the stream and the pane, and the Ctrl-C with it, and its release is a key like any other.
+    func testAPermittedCtrlCDoesNotOutliveWhatItWasFor() async {
+        for end in ["client", "cover", "restart", "closed", "drop"] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            link.held = [Self.write]
+            s.send(text: "a")
+            s.wake()
+            link.sockets[0].push([0x61])
+            await settle()
+            pass(.seconds(2), s)
+            s.send(text: Self.press)
+            XCTAssertEqual(notices, [])
+            switch end {
+            case "client":
+                link.clientGeneration += 1
+                link.connect()
+            case "cover": s.screenCovered()
+            case "restart": s.restart()
+            case "closed": link.sockets[0].drop(code: 4000)
+            default: link.sockets[0].drop()
+            }
+            s.send(text: Self.release)
+            await settle()
+            link.held = []
+            link.release()
+            await settle()
+            XCTAssertEqual(link.written, ["a"], end)
+            if end != "drop" { XCTAssertEqual(notices.count, 1, end) }
+            if end == "closed" {
+                XCTAssertEqual(sink.statuses.last, .ended("pane closed"))
+                continue
+            }
+            // The screen that comes is another one.
+            let back = await eventually {
+                let socket = link.sockets.last!
+                if link.sockets.count > 1, socket.isHello, sink.statuses.last == .live, !s.isCurrent, socket.waitingPings == 0, socket.pings == 0 {
+                    socket.push(Wire.opening)
+                }
+                while socket.waitingPings > 0 { socket.pong() }
+                return s.isCurrent
+            }
+            XCTAssertTrue(back, end)
+            await settle()
+            XCTAssertEqual(link.written, ["a"], end)
+            XCTAssertEqual(notices.count, 1, end)
+        }
+    }
 }

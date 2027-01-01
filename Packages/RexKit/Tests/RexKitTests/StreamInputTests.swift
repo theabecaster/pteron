@@ -357,16 +357,20 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(link.written, ["message"])
     }
 
-    /// The pane's tab moves in the turn after a key's: the key goes where it was typed.
-    func testAWriteThatWaitsForItsTaskNamesTheSessionItWasTypedIn() async {
+    /// The pane's tab moves in the turn after a key's, which hasn't left yet: it goes nowhere.
+    func testAWriteThatWaitsForItsTaskDoesNotOutliveAMove() async {
         let link = FakeLink()
         link.startsNow = false
         let (s, _) = stream(link)
         s.send(text: "a")
+        var lost = 0
+        s.onInputDropped = { lost += 1 }
         s.moved(to: "session:other")
-        let sent = await eventually { link.written == ["a"] }
-        XCTAssertTrue(sent)
-        XCTAssertEqual(link.calls.first { $0.text == "a" }?.payload.str("session_id"), "session:test")
+        XCTAssertEqual(lost, 1)
+        let back = await eventually { s.isCurrent }
+        XCTAssertTrue(back)
+        await settle()
+        XCTAssertEqual(link.written, [])
     }
 
     /// Asked as its turn comes, not as it was queued: a message nobody wants sent any more goes
