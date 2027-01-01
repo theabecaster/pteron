@@ -59,6 +59,7 @@ extension AppModel {
     /// the computer may still have to say the name it is known by. `scene`: the one the system brought to the front
     /// for the tap.
     func open(_ route: RootRoute, scene: String? = nil, timeout: Duration = .seconds(30)) async {
+        if route.isTapped { leavesLaunchTab() }
         let end = ContinuousClock.now + timeout, push = PushRoute(server: route.server, sessionID: "")
         while true {
             let all = servers.filter { push.matches(id: $0.id.uuidString, serverURL: $0.config.url, hostName: $0.hostName) }

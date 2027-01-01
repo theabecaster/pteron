@@ -17,6 +17,8 @@ final class WindowModel {
         self.app = app
         self.later = later
         owedKeyboard.onSettled = { [weak self] in self?.palette.padHold.release() }
+        // Now: it goes by whether the app starts locked.
+        launchLive = LaunchLive(appWindow: self)
     }
 
     /// The window its root is in. Written by the root (`WindowReader`).
@@ -204,7 +206,7 @@ final class WindowModel {
     }
     @ObservationIgnored private(set) lazy var savedTabs = SavedTabs(appWindow: self)
     /// For the launch's splash over it.
-    @ObservationIgnored private(set) lazy var launchLive = LaunchLive(appWindow: self)
+    @ObservationIgnored private(set) var launchLive: LaunchLive!
     /// The area the panes of the tab on screen have. Written by `WindowScreen`, read as they are saved.
     @ObservationIgnored var paneArea: PaneArea?
 
@@ -213,8 +215,8 @@ final class WindowModel {
     /// The tab on screen. The app remembers it (`AppModel.showed`).
     var selection: Selection? {
         didSet {
+            if oldValue != nil, selection != oldValue { launchLive.end() }
             guard let selection, selection != oldValue else { return }
-            if oldValue != nil { launchLive.end() }
             // Whatever tab shows now, it is no longer on its way from Navigate Back.
             arriving = nil
             noteVisit()
@@ -282,6 +284,7 @@ final class WindowModel {
     @discardableResult
     func openPane(_ s: ServerConnection, session sid: String, window wid: String?, block bid: String?, compose: Bool = false) -> Bool {
         guard !closed else { return false }
+        launchLive.end()
         app.startNow(s.id)
         // A place named before its tab moved to another session, or its pane to another tab (a
         // notification, a widget, a recent): the tab and its panes keep their IDs, so the session and
@@ -608,6 +611,8 @@ final class WindowModel {
     /// A full-screen cover of the root's is up: pairing or an install. The panes under it get no
     /// sign of it from UIKit (`TerminalHost.underCover`), so a new cover there goes in here.
     var coverShown: Bool { showPairing || installShown }
+    /// Something of the app's lies over the tab's panes, or over some of them.
+    var isCovered: Bool { sheetUp || screenTaken || guide != nil || drawerUp || boardShown }
     /// An install's sheet is up, in this window.
     var installShown: Bool { app.helperSetup.active != nil && app.setupWindow === self }
     /// A computer picked from the sidebar's known hosts: the scanner opens straight at its check.

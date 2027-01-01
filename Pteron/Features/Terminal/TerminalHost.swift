@@ -410,6 +410,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private(set) var appLocked = false
     /// The tab's saved text lies over the pane.
     private(set) var underSaved = false
+    /// What came of the frame that the fence's fall draws, for those who wait to see the live screen
+    /// (`WindowPanes.awaitsLiveFrame`): nobody asked, it is due, or it has been on the display.
+    enum LiveFrame { case none, due, shown }
+    private(set) var liveFrame = LiveFrame.none
+    /// Ends the catch-up's hold and calls back once the live screen is on the display. Tests put their own here.
+    lazy var drawLive: (@escaping @MainActor () -> Void) -> Void = { [unowned self] in self.term.setCatchingUp(false, hold: false, shown: $0) }
     /// The grid the pane keeps while the saved text takes the keyboard from it, and the width it is for.
     private var savedHold: (grid: (cols: Int, rows: Int), width: CGFloat)?
     private var savedHoldEnd: DispatchWorkItem?
@@ -2055,6 +2061,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The kept frame stays while the stream catches up behind its fence, and goes now if
         // there is nothing to catch up.
         if away.returned(catchingUp: holdsForCatchUp) { endAway() }
+        // The one from before may never have come to the display.
+        if liveFrame == .due { askForLiveFrame() }
         // A "Reconnecting…" from while the app was away waits out the grace like a new one.
         if let s = transientStatus {
             statusWork?.cancel()
@@ -3177,7 +3185,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Back from the background with another client's size in place, taken while the app was
         // away: a report that fits is our resize's echo, with the program's redraw behind it.
         otherSizeUnderHold = up && fitted && away.grid.map { localGrid != ($0.cols, $0.rows) } ?? false
-        term.setCatchingUp(up, hold: up)
+        // Not of a frame that is kept from before the app left.
+        liveFrame = !up && !stoppingStream && !term.awayHold && windowPanes?.awaitsLiveFrame == true ? .due : .none
+        if liveFrame == .due { drawLive(liveFrameShown()) } else { term.setCatchingUp(up, hold: up) }
         if !up, hasScreen { endLoader() }
         if !up, away.caughtUp(inBackground: backgroundedAt != nil) { endAway() }
         if up {
@@ -3198,6 +3208,27 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 LinkMarks.mark("current", stream.blockID)  // PERF
                 visitEnds()
             }
+        }
+    }
+
+    /// Tells the window when a frame of the live screen was on the display, if the screen was current all along.
+    private func liveFrameShown() -> @MainActor () -> Void {
+        { [weak self, fences = fencesRaised] in
+            guard let self, self.liveFrame == .due, self.fencesRaised == fences else { return }
+            // A fence went up that nobody sees.
+            guard self.stream.isCurrent else { return self.askForLiveFrame() }
+            self.liveFrame = .shown
+            LinkMarks.mark("shown", self.stream.blockID)  // PERF
+            self.windowPanes?.screenNews()
+        }
+    }
+
+    /// Draws the live screen once more for somebody who waits to see it, as soon as it is current.
+    func askForLiveFrame() {
+        liveFrame = .due
+        stream.whenCurrent { [weak self, fences = fencesRaised] in
+            guard let self, self.liveFrame == .due, self.fencesRaised == fences, !self.stream.isFenced else { return }
+            self.drawLive(self.liveFrameShown())
         }
     }
 

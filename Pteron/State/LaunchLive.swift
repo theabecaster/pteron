@@ -1,71 +1,65 @@
 import Foundation
 
 /// Whether the tab under the launch's splash is live, for the splash, which then opens sooner
-/// (docs/architecture.md, The opening). Live is a frame of the active pane, drawn while that pane is current, in
-/// the window the launch opens. An early picture and the tab's saved text are not. It is said once, and never
-/// once the tab on screen was changed for another, the app's cover was up, or the splash has gone.
+/// (docs/architecture.md, The opening). Live is the active pane on the display, in this window and with nothing
+/// of the app's over it, while that pane is current. An early picture and the tab's saved text are not. It is
+/// said once, and never where the splash is to take its time: another tab or pane was shown or asked for
+/// (`AppModel.leavesLaunchTab`), or the app's lock was on.
 @MainActor
 final class LaunchLive {
     /// It owns this.
     private unowned let appWindow: WindowModel
-    private enum State { case waiting, live, over }
-    private var state: State
+    /// Nobody has been told, and somebody may still be.
+    private(set) var isWaiting: Bool
     private var tell: (@MainActor () -> Void)?
-    /// The pane whose frame is waited for.
-    private var asked: TerminalHostPool.Key?
+    /// The pane the launch opened, from when its tab was loaded.
+    private var pane: TerminalHostPool.Key?
+    /// Tests put their own here.
+    lazy var isLive: @MainActor () -> Bool = { [unowned self] in self.paneIsLive() }
 
     init(appWindow: WindowModel) {
         self.appWindow = appWindow
-        state = appWindow.later ? .over : .waiting
+        isWaiting = !appWindow.later && !appWindow.app.lock.hides
     }
-
-    var isWaiting: Bool { state == .waiting }
 
     /// Calls `body` once, now if it is live already: that may be before the splash begins to move.
     func whenLive(_ body: @escaping @MainActor () -> Void) {
-        switch state {
-        case .waiting: tell = body
-        case .live: body()
-        case .over: break
-        }
-    }
-
-    /// The splash has gone, or what is on screen is no longer what the launch opened.
-    func end() {
-        state = .over
-        tell = nil
-    }
-
-    /// A pane has news of its screen, or the saved text over it went.
-    func look() {
-        guard isWaiting, let (key, host) = live(), asked != key else { return }
-        asked = key
-        host.term.afterNextFrame { [weak self, weak host] in
-            guard let self, self.isWaiting, self.asked == key else { return }
-            self.asked = nil
-            // All of it again: the frame may be of a pane that isn't the one on screen any more.
-            guard let now = self.live(), now.key == key, now.host === host else { return }
-            self.came()
-        }
-    }
-
-    /// A frame of the live pane was drawn. (Internal for tests.)
-    func came() {
         guard isWaiting else { return }
-        state = .live
-        tell?()
+        tell = body
+        look()
+    }
+
+    /// The splash takes its time, or has gone.
+    func end() {
+        isWaiting = false
         tell = nil
     }
 
-    private func live() -> (key: TerminalHostPool.Key, host: TerminalHost)? {
-        guard !appWindow.app.lock.hides else {
-            end()
-            return nil
-        }
+    /// A pane has news of its screen, the saved text over it went, or another pane may be the active one.
+    func look() {
+        guard isWaiting, isLive(), let tell else { return }
+        end()
+        tell()
+    }
+
+    private func paneIsLive() -> Bool {
         let f = appWindow.savedTabs.facts
-        guard appWindow.saved == nil, !f.offline, let tab = f.selection, let active = f.active else { return nil }
+        guard let tab = f.selection, let active = f.active else { return false }
         let key = TerminalHostPool.Key(server: tab.serverID, session: tab.sessionID, block: active)
-        guard let host = appWindow.app.pool.host(for: key), host.hasLiveScreen else { return nil }
-        return (key, host)
+        if pane == nil { pane = key }
+        guard pane == key else {
+            end()
+            return false
+        }
+        guard appWindow.saved == nil, !f.offline, !appWindow.isCovered, let host = appWindow.app.pool.host(for: key),
+              host.windowPanes === appWindow.panes, let window = host.window, window === appWindow.uiWindow,
+              host.hasLiveScreen, host.early.view == nil, host.early.leaving == nil else { return false }
+        switch host.liveFrame {
+        // It may have fallen behind since.
+        case .shown where host.stream.isCurrent: return true
+        case .shown, .none: host.askForLiveFrame()
+        case .due: break
+        }
+        return false
     }
 }

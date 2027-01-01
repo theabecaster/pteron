@@ -152,6 +152,8 @@ final class GhosttyRenderer: @unchecked Sendable {
     private var frameWaiters: [FrameWaiter] = []
     private struct FrameWaiter {
         let done: @Sendable () -> Void
+        /// Told when that frame is on the display (`setFenced`), not as the GPU gets it.
+        var onDisplay = false
         /// When the first frame drawn for it still lacked glyphs. Nil: none has.
         var lackingSince: CFTimeInterval?
     }
@@ -284,11 +286,18 @@ final class GhosttyRenderer: @unchecked Sendable {
     }
     /// While the pane's stream catches up its cursor is hollow, as an unfocused pane's: what is
     /// typed now is not sent yet (`CatchUpFence`). Nothing else on the pane changes.
-    func setFenced(_ f: Bool) {
+    ///
+    /// `shown`: called once, on any thread, when the whole frame that is drawn for this is on the display, or
+    /// was passed over there for a newer one.
+    func setFenced(_ f: Bool, shown: (@Sendable () -> Void)? = nil) {
         configLock.lock()
         let same = fenced == f
         configLock.unlock()
-        if !same { configure { fenced = f } }
+        if same, shown == nil { return }
+        configure {
+            fenced = f
+            if let shown { frameWaiters.append(FrameWaiter(done: shown, onDisplay: true)) }
+        }
     }
     var isFenced: Bool {
         configLock.lock()
@@ -404,31 +413,34 @@ final class GhosttyRenderer: @unchecked Sendable {
             return .retry
         }
         commands.addCompletedHandler { [inFlight] _ in inFlight.signal() }
+        let told = waiting > 0 ? takeFrameWaiters(waiting, whole: frame.rowsAwaitingGlyphs == 0, now: start) : []
+        let onDisplay = told.filter(\.onDisplay)
+        if !onDisplay.isEmpty { drawable.addPresentedHandler { _ in for waiter in onDisplay { waiter.done() } } }
         commands.present(drawable)
         commands.commit()
         advanceBuffers()
         lastPresent = CACurrentMediaTime()
         lastEncodeSeconds = lastPresent - start
         frameCount.add(1, ordering: .relaxed)
-        if waiting > 0 { tellFrameWaiters(waiting, whole: frame.rowsAwaitingGlyphs == 0) }
+        for waiter in told where !waiter.onDisplay { waiter.done() }
         PerfProbe.active?.ghosttyPass(self, built: built, presented: true)  // PERF: frame handed to the GPU
         EchoProbe.active?.pass(core: core, built: built, presented: true)  // PERF
         return .presented
     }
 
-    /// A frame for the first `count` waiters was handed over.
-    private func tellFrameWaiters(_ count: Int, whole: Bool) {
+    /// A frame for the first `count` waiters is about to be handed over: those it is good enough for.
+    private func takeFrameWaiters(_ count: Int, whole: Bool, now: CFTimeInterval) -> ArraySlice<FrameWaiter> {
         configLock.lock()
+        defer { configLock.unlock() }
         var ready = count
         if !whole {
-            for i in 0..<count where frameWaiters[i].lackingSince == nil { frameWaiters[i].lackingSince = lastPresent }
+            for i in 0..<count where frameWaiters[i].lackingSince == nil { frameWaiters[i].lackingSince = now }
             // In the order they asked, so whoever has waited long enough is in front.
-            ready = frameWaiters.prefix(count).prefix(while: { lastPresent - ($0.lackingSince ?? lastPresent) >= Self.wholeFrameWait }).count
+            ready = frameWaiters.prefix(count).prefix(while: { now - ($0.lackingSince ?? now) >= Self.wholeFrameWait }).count
         }
         let told = frameWaiters.prefix(ready)
         frameWaiters.removeFirst(ready)
-        configLock.unlock()
-        for waiter in told { waiter.done() }
+        return told
     }
 
     /// Draws the current state into `target` and waits for the GPU. For tests and benchmarks.

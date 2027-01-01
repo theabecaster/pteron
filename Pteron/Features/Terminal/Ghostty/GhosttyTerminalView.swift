@@ -291,14 +291,16 @@ final class GhosttyTerminalView: UIView {
 
     /// The pane's stream is catching up (true) or current again: the cursor is hollow
     /// meanwhile, and `hold` keeps the screen on show until then (`GhosttyCore.setCatchUpHold`).
-    func setCatchingUp(_ on: Bool, hold: Bool) {
+    /// `shown`: called once, on the main thread, when the current screen is on the display.
+    func setCatchingUp(_ on: Bool, hold: Bool, shown: (@MainActor () -> Void)? = nil) {
         catchingUp = on
         // A flick's coast was for the screen before: it never resumes on the one caught up to.
         if on { builtScroller?.stopCoast() }
-        renderer.setFenced(on)
-        // The hold of an app that is away keeps its frame until the host ends it.
-        guard !awayHold else { return }
-        core.setCatchUpHold(on && hold)
+        // The hold of an app that is away keeps its frame until the host ends it. Any other ends before the
+        // renderer is told, so the frame it draws for `shown` is never one of the screen held.
+        if !on, !awayHold { core.setCatchUpHold(false) }
+        renderer.setFenced(on, shown: shown.map { shown in { DispatchQueue.main.async { shown() } } })
+        if on, !awayHold { core.setCatchUpHold(hold) }
     }
 
     /// The app leaves the front with this screen on show: it stays on show, as it was drawn,

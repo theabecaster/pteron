@@ -360,8 +360,10 @@ extension TerminalHost {
     }
 
     private func removeLeaving() {
-        early.leaving?.removeFromSuperview()
+        guard let view = early.leaving else { return }
+        view.removeFromSuperview()
         early.leaving = nil
+        windowPanes?.screenNews()
     }
 
     /// What the person was in the middle of as the picture came or goes was meant for another screen than

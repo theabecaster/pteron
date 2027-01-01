@@ -491,7 +491,10 @@ final class AppModel {
     /// The pane shown when only one pane fits (compact width), per window.
     var focusedPane: [String: String] = [:] {
         didSet {
-            for w in windows { w.noteVisit() }
+            for w in windows {
+                w.noteVisit()
+                w.launchLive.look()
+            }
             awake.chose()
         }
     }
@@ -1517,6 +1520,7 @@ final class AppModel {
     /// the system brought to the front for the tap (`AppWindows.window(for:asked:)`).
     @discardableResult
     func open(_ route: PushRoute, scene: String? = nil, timeout: Double = 30) async -> Bool {
+        leavesLaunchTab()
         let end = Date().addingTimeInterval(timeout)
         while true {
             if let s = source(of: route) {
@@ -1532,6 +1536,10 @@ final class AppModel {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }
+
+    /// Something else than the tab a launch opens is asked for, and may take a while to come: the splash doesn't
+    /// hurry for that tab.
+    func leavesLaunchTab() { for w in windows { w.launchLive.end() } }
 
     /// The computer a push came from. A Beacon from before 0.13.0 calls a server without Tailscale by the
     /// path of its socket, which names no computer: then it is the one computer added with SSH that has the
@@ -1565,6 +1573,7 @@ final class AppModel {
         // To check on a simulator that a link reached the app: `eventMessage CONTAINS "OPEN_LINK"`.
         NSLog("OPEN_LINK %@ %@", link.name, linksReleased ? "run" : "queued")
         #endif
+        if link != .plain(.open) { leavesLaunchTab() }
         // What the link asks for does not wait a turn at a launch: its computer starts now, or
         // every one for a link to whoever waits.
         switch link {

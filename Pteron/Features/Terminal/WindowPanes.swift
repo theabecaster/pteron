@@ -98,10 +98,12 @@ final class WindowPanes {
         for host in all { host.setUnderSaved(on, keyboard: keyboard) }
     }
 
-    /// A pane has news of its screen: it is current, shows an early picture, or closed. The saved text
-    /// over it may go, and a launch's splash sooner.
+    /// Something waits to see a live pane: the saved text to go, or a launch's splash to open sooner.
+    var awaitsLiveFrame: Bool { underSaved || appWindow?.launchLive.isWaiting == true }
+
+    /// A pane has news of its screen: it is current or on the display, shows an early picture or no longer, or closed.
     func screenNews() {
-        guard underSaved || appWindow?.launchLive.isWaiting == true else { return }
+        guard awaitsLiveFrame else { return }
         // Not in the stream's own turn.
         Task { [weak self] in
             guard let self, let appWindow = self.appWindow else { return }
