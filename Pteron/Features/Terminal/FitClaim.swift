@@ -417,7 +417,9 @@ enum FitCheck: Equatable {
 /// when it came before the app's `session.bootstrap`, and a plain `bad_request` when it came
 /// between that and the attach. The second reads as a real no: the claim ended, and the pane
 /// stayed at another client's size with the chip up, its last rows under the keyboard. So no
-/// call leaves before the attach is answered (`RexControl.mayCall`).
+/// call leaves before the attach is answered (`RexControl.call(attachedTo:)`). A client that was gone on with after a
+/// gap was attached before it, so its calls leave at once; one that is refused then waits for the attach all the
+/// same and is made once more, which a take and a resize may be.
 ///
 /// A wait that ends without the attach (the connection dropped, the app went to the
 /// background, or the cap passed) answers `notYet`: the claim asks again after its pause and
@@ -426,35 +428,36 @@ enum FitCheck: Equatable {
 @MainActor
 final class AttachGatedFitTransport: FitClaimTransport {
     private let inner: any FitClaimTransport
-    /// Whether a call may leave now; waits for the session's attach when it may not yet.
-    private let mayCall: @MainActor () async -> Bool
+    typealias Call = @MainActor () async -> FitClaimAnswer
+    /// Makes a call once it may leave; waits for the session's attach when it may not yet. Nil: it never left.
+    private let gate: @MainActor (_ call: Call) async -> FitClaimAnswer?
 
-    init(_ inner: any FitClaimTransport, mayCall: @escaping @MainActor () async -> Bool) {
+    init(_ inner: any FitClaimTransport, gate: @escaping @MainActor (_ call: Call) async -> FitClaimAnswer?) {
         self.inner = inner
-        self.mayCall = mayCall
+        self.gate = gate
     }
 
     /// The gate of a pane's stream: its session on its control connection.
     convenience init(stream: TerminalStream) {
-        self.init(StreamFitTransport(stream: stream)) { [weak stream] in
-            guard let stream else { return false }
-            return await stream.control.mayCall(attachedTo: stream.sessionID)
+        self.init(StreamFitTransport(stream: stream)) { [weak stream] call in
+            guard let stream else { return nil }
+            return await stream.control.call(attachedTo: stream.sessionID, refused: { $0 == .refused || $0 == .notYet }, call)
         }
     }
 
     func own() async -> FitClaimAnswer {
-        guard await mayCall() else { return .notYet }
-        return await inner.own()
+        await gate { await self.inner.own() } ?? .notYet
     }
 
     func resize(cols: Int, rows: Int) async -> FitClaimAnswer {
-        guard await mayCall() else { return .notYet }
-        return await inner.resize(cols: cols, rows: rows)
+        await gate { await self.inner.resize(cols: cols, rows: rows) } ?? .notYet
     }
 
     func disown() async {
-        guard await mayCall() else { return }
-        await inner.disown()
+        _ = await gate {
+            await self.inner.disown()
+            return .done
+        }
     }
 
     func whenConnected(_ body: @escaping @MainActor () -> Void) { inner.whenConnected(body) }

@@ -2,7 +2,7 @@ import RexKit
 import XCTest
 @testable import Pteron
 
-/// What `RexControl.mayCall(attachedTo:)` does for one session, moved by the test: a call waits
+/// What `RexControl.call(attachedTo:)` does for one session, moved by the test: a call waits
 /// for the attach, a wait ends with the attach, a cancel or the cap, and after a cap the next
 /// call goes.
 @MainActor
@@ -24,6 +24,8 @@ final class FakeAttachGate {
         waits += 1
         return await withCheckedContinuation { waiters.append($0) }
     }
+
+    func call(_ call: AttachGatedFitTransport.Call) async -> FitClaimAnswer? { await mayCall() ? await call() : nil }
 
     private func end(_ answer: Bool) {
         let all = waiters
@@ -64,7 +66,7 @@ final class AttachGatedFitTests: XCTestCase {
     private var refused = 0
 
     private func makeClaim(_ gate: FakeAttachGate) -> FitClaim {
-        let claim = FitClaim(transport: AttachGatedFitTransport(inner) { await gate.mayCall() }, settle: {}, notYetPause: {})
+        let claim = FitClaim(transport: AttachGatedFitTransport(inner) { await gate.call($0) }, settle: {}, notYetPause: {})
         claim.onClaimed = { [unowned self] cols, rows in self.claimed.append("\(cols)x\(rows)") }
         claim.onRefused = { [unowned self] in self.refused += 1 }
         return claim
@@ -215,7 +217,7 @@ final class AttachGatedFitTests: XCTestCase {
         // sent, then or later, and the claim goes.
         let other = FakeFitTransport()
         let closed = FakeAttachGate(attached: true)
-        var second: FitClaim? = FitClaim(transport: AttachGatedFitTransport(other) { await closed.mayCall() }, settle: {}, notYetPause: {})
+        var second: FitClaim? = FitClaim(transport: AttachGatedFitTransport(other) { await closed.call($0) }, settle: {}, notYetPause: {})
         second?.request(cols: 80, rows: 24)
         await settleMainActor()
         closed.newClient()
@@ -250,7 +252,7 @@ final class AttachGatedFitTests: XCTestCase {
         // The wait ends without the attach: nothing is sent, and nothing is asked again.
         let other = FakeFitTransport()
         let closed = FakeAttachGate(attached: true)
-        let second = FitClaim(transport: AttachGatedFitTransport(other) { await closed.mayCall() }, settle: {}, notYetPause: {})
+        let second = FitClaim(transport: AttachGatedFitTransport(other) { await closed.call($0) }, settle: {}, notYetPause: {})
         second.request(cols: 80, rows: 24)
         await settleMainActor()
         closed.newClient()

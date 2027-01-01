@@ -343,6 +343,86 @@ final class ControlClientTests: XCTestCase {
         XCTAssertEqual(control.attachWaits.waiting, 1)
     }
 
+    /// A client that is gone on with had its sessions attached before the gap. Its calls go at once by that, but it is
+    /// no proof: another client may have closed the session meanwhile and brought it back, attached to nobody. So a
+    /// ticket that is refused waits for this connection's own attach. What a wait gave up on is asked anew.
+    func testAnAttachmentFromBeforeTheGapLetsCallsGoAndIsNoProof() async throws {
+        let control = control!
+        let cap = Cap()
+        await connect()
+        control.attachWaits.attach(["session:a"])
+        let waited = Task { @MainActor in await control.mayCall(attachedTo: "session:b", sleep: { await cap.sleep($0) }) }
+        await pump()
+        cap.pass()
+        let gaveUp = await waited.value
+        XCTAssertFalse(gaveUp)
+        for _ in 0..<2 {
+            await dropAndDial()
+            welcome(id: "client:1", resumed: true)
+            await pump()
+            XCTAssertTrue(control.attachWaits.mayCall("session:a"), "also after two gaps")
+            XCTAssertFalse(control.attachWaits.mayCall("session:b"))
+            var heard: [Bool] = []
+            XCTAssertNotNil(control.whenAttached("session:a") { heard.append($0) }, "a refused ticket waits")
+            XCTAssertEqual(heard, [])
+        }
+        control.attachWaits.attach(["session:a"])
+        XCTAssertNil(control.whenAttached("session:a") { _ in }, "this connection's own")
+    }
+
+    /// A call that left by such an attachment and is refused for want of one is made once more, after this
+    /// connection's own attach. Nothing else is made twice.
+    func testACallRefusedForAnAttachmentFromBeforeTheGapGoesOnceMoreAfterTheAttach() async throws {
+        struct Case { var resumed = true, refuses = 1, attaches = true, made: Int, answer: String? }
+        for c in [Case(made: 2, answer: "done"), Case(refuses: 9, made: 2, answer: "refused"), Case(refuses: 0, made: 1, answer: "done"),
+                  Case(attaches: false, made: 1, answer: nil), Case(resumed: false, refuses: 9, made: 1, answer: "refused")] {
+            control.disconnect()
+            let control = control!, cap = Cap()
+            await connect()
+            control.attachWaits.attach(["session:a"])
+            if c.resumed {
+                await dropAndDial()
+                welcome(id: "client:1", resumed: true)
+                await pump()
+            }
+            var made = 0
+            let call = Task { @MainActor in
+                await control.call(attachedTo: "session:a", sleep: { await cap.sleep($0) }, refused: { $0 == "refused" }) {
+                    made += 1
+                    return made <= c.refuses ? "refused" : "done"
+                }
+            }
+            await pump()
+            XCTAssertEqual(made, 1, "it waits for nothing: \(c)")
+            if c.attaches { control.attachWaits.attach(["session:a"]) } else { cap.pass() }
+            let answer = await call.value
+            XCTAssertEqual(answer, c.answer, "\(c)")
+            XCTAssertEqual(made, c.made, "\(c)")
+            cap.pass()
+            await pump()
+        }
+    }
+
+    /// The server detaches everyone from a session that is closed, and Undo brings it back attached to nobody.
+    func testAnAttachmentEndsWithItsSession() async {
+        let control = control!
+        await connect()
+        control.attachWaits.attach(["session:a", "session:b"])
+        func closed(_ id: String) -> String {
+            #"{"type":"event","seq":1,"payload":{"type":"session_destroyed","payload":{"session_id":"\#(id)"}}}"#
+        }
+        sockets.last.deliver(closed("session:a"))
+        await pump()
+        XCTAssertFalse(control.attachWaits.mayCall("session:a"))
+        XCTAssertTrue(control.attachWaits.mayCall("session:b"))
+        await dropAndDial()
+        welcome(id: "client:1", resumed: true)
+        await pump()
+        sockets.last.deliver(closed("session:b"))
+        await pump()
+        XCTAssertFalse(control.attachWaits.mayCall("session:b"), "one from before the gap too")
+    }
+
     func testTheBackgroundAndAStopEndEveryWait() async {
         let control = control!
         Task { @MainActor in try? await control.connect() }

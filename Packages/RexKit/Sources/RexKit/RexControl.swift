@@ -1382,6 +1382,7 @@ public final class RexControl {
                 attachWaits.newClient()
                 onNote?(.client(continued: false))
             } else if continuesClient {
+                attachWaits.sameClient()
                 onNote?(.client(continued: true))
             } else {
                 // A first welcome, or a server that doesn't say: what was attached is not known.
@@ -1423,7 +1424,9 @@ public final class RexControl {
                 c(.success(DecodedJSON(m["payload"] ?? NSNull())))
             }
         case "event":
-            onEvent?(m.int("seq") ?? 0, m.obj("payload") ?? [:])
+            let event = m.obj("payload") ?? [:]
+            if event.str("type") == "session_destroyed", let id = event.obj("payload")?.str("session_id") { attachWaits.ended(id) }
+            onEvent?(m.int("seq") ?? 0, event)
         default:
             break
         }
@@ -1547,6 +1550,25 @@ public final class RexControl {
                 attachWaits.giveUp(id)
             }
         }
+    }
+
+    /// Makes a call that the server refuses until `session` is attached on this connection, as soon as it may leave
+    /// (`mayCall`). Nil when it may not.
+    ///
+    /// `call` must be one that may be made twice, never typed input: where it left by an attachment from before the
+    /// connection was lost and `refused` says so of its answer, that attachment is gone. Then it waits for this
+    /// connection's own attach, and is made once more.
+    public func call<Answer>(attachedTo session: String, cap: Duration = TerminalStream.attachWaitCap,
+                             sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                             refused: (Answer) -> Bool, _ call: @MainActor () async -> Answer) async -> Answer? {
+        guard await mayCall(attachedTo: session, cap: cap, sleep: sleep) else { return nil }
+        let isOld = attachWaits.before.contains(session), gen = generation
+        let answer = await call()
+        guard isOld, gen == generation, refused(answer) else { return answer }
+        // Unless this connection's own attach is in by now.
+        if attachWaits.before.contains(session) { attachWaits.ended(session) }
+        guard await mayCall(attachedTo: session, cap: cap, sleep: sleep) else { return nil }
+        return await call()
     }
 
     /// `callAny` would wait for or refuse before the send is left to it.

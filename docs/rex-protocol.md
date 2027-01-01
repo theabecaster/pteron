@@ -129,7 +129,10 @@ and 19 connect at their own revision and have no `program_resume_records` at all
 - `own_block` and `disown_block` need the caller attached to the session. Before the client's
   `session.bootstrap` the answer is `conflict` (409, "stream is not attached to session …");
   after it and before `session.attach` is answered it is `bad_request` (400, "the caller must be
-  a client attached to the session"). The app sends neither before the attach is answered.
+  a client attached to the session"). The app sends neither before the attach is answered, except
+  for a client that was continued: its attachments go on, save those of a session that was
+  destroyed meanwhile. `session_destroyed {session_id}` detaches every client, and a session that is
+  brought back has the same IDs and nobody attached.
   - `reason` says why the owner changed (`BlockOwnerChange.Reason`): `create` (the new owner
     made the block), `take` or `request` (the new owner called `own_block` with that mode),
     `disown` (the previous owner called `disown_block`), `lost` (the previous owner's
