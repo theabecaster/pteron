@@ -493,6 +493,7 @@ final class PortsPlaceServerTests: XCTestCase {
     func testARestartLooksAgainAsItsCommandsTurnComes() async throws {
         for holds in [true, false] {
             let r = try await rig()
+            _ = try await ready(r)
             let ports = actions(Said())
             let stream = TerminalStream(control: r.server.control, sessionID: "session:1", blockID: "block:1a")
             stream.start()

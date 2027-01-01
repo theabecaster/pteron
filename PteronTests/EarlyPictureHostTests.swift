@@ -89,6 +89,8 @@ final class EarlyPictureHostTests: XCTestCase {
             stamp.connected = true
             return stamp
         }
+        // Nor has the stream a control connection here.
+        host.isCurrent = { stream.isLive && !stream.isFenced }
         host.early.linkIsSlow = { false }
         host.early.chipDelay = 0.05
         host.early.make = { maker.asked.append(($0, $1, $2)) }
@@ -1127,7 +1129,9 @@ final class EarlyPictureHostTests: XCTestCase {
             let parsed = await eventually { p.host.hasScreen }
             XCTAssertTrue(parsed)
             var atTheFall = false
-            p.stream.whenCurrent {
+            let falls = p.stream.fence.onDown
+            p.stream.fence.onDown = { shown in
+                falls?(shown)
                 atTheFall = true
                 XCTAssertFalse(p.host.showsPicture)
                 XCTAssertTrue(image.superview === p.host, "nothing is drawn under it yet")
@@ -1137,6 +1141,7 @@ final class EarlyPictureHostTests: XCTestCase {
             p.stream.fence.arrived()
             let drawn = await eventually { atTheFall && frames.count == 1 }
             XCTAssertTrue(drawn)
+            p.stream.fence.onDown = falls
             frames[0]()
             XCTAssertTrue(image.superview === p.host, "the first frame is with the GPU, and on the glass by the next")
             XCTAssertEqual(frames.count, 2)
