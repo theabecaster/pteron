@@ -166,6 +166,25 @@ final class StreamSnapshotArrivalTests: XCTestCase {
         }
     }
 
+    /// A pane that comes on screen claims its size while its socket still opens: the server had the new size before the
+    /// HELLO reached it, so the snapshot has it too.
+    func testAClaimAnsweredBeforeTheHelloLeftDoesNotCount() async {
+        let (s, socket, _, link) = await starting()
+        s.setClaimPending(true)
+        pass(.milliseconds(300), s)
+        s.setClaimPending(false)
+        pass(.milliseconds(300), s)
+        socket.firstLeft = s.now()
+        pass(.milliseconds(210), s)
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        let down = await settled(s)
+        XCTAssertTrue(down)
+        XCTAssertEqual(socket.pings, 0)
+        await settle()
+        XCTAssertEqual(link.written, ["x"])
+    }
+
     /// What the program wrote behind the snapshot comes in the same message or right after it.
     func testOutputRightBehindTheEndStartsTheQuietOver() async {
         let (s, socket, log, link) = await starting()

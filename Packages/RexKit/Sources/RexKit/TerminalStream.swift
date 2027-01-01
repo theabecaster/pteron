@@ -842,7 +842,7 @@ public final class TerminalStream {
     /// was resized, the claim was given up, or another client took it. While one is on its way
     /// a raised fence stays up: the resize changes the screen.
     public func setClaimPending(_ pending: Bool) {
-        if fence.claimPending, !pending { askedForScreen = nil }
+        if fence.claimPending, !pending { claimEnded = now() }
         fence.setClaimPending(pending)
     }
     public var isClaimPending: Bool { fence.claimPending }
@@ -850,7 +850,7 @@ public final class TerminalStream {
     /// The host's resize was answered while the fence is up: the program may redraw for it, and
     /// the fence waits for that (`CatchUpFence.expectRedraw`), until the stream shows that no size changed.
     public func resizedBehindFence() {
-        askedForScreen = nil
+        claimEnded = now()
         fence.expectRedraw()
         askAfterResize()
     }
@@ -1066,9 +1066,11 @@ public final class TerminalStream {
         askAfterResize()
     }
 
-    /// When this fresh stream's HELLO was handed to its socket, as long as the snapshot can be the answer to it. Nil for
-    /// a RESUME and a second HELLO of one start, and from a claim's answer on: the pane may have changed its size since.
+    /// When this fresh stream's HELLO was handed to its socket. Nil for a RESUME and a second HELLO of one start.
     private var askedForScreen: ContinuousClock.Instant?
+    /// When the last claim was answered or given up. One answered before the HELLO left is in the snapshot; after that
+    /// the pane may have changed its size behind it.
+    private var claimEnded: ContinuousClock.Instant?
     /// The snapshot ended in the message that is being taken apart.
     private var snapshotEnded = false
 
@@ -1079,7 +1081,7 @@ public final class TerminalStream {
     private func arriveWithSnapshot() {
         guard owesNothing else { return }
         guard let asked = askedForScreen, let trip = control.shortestTrip, now() - asked <= trip + Self.latePong,
-              control.serverRevision >= RexAPI.snapshotAtHello, fence.isUp, !fence.claimPending, check == nil, !inFlight, !keptFrame,
+              claimEnded.map({ $0 < asked }) ?? true, control.serverRevision >= RexAPI.snapshotAtHello, fence.isUp, !fence.claimPending, check == nil, !inFlight, !keptFrame,
               !control.suspended || control.policy.worksInBackground else { return arriveIfCurrent() }
         // What a first pong would have told of this socket.
         shortest = trip
