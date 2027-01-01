@@ -652,6 +652,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         clipsToBounds = true
         applyTheme(theme)
         stream.sink = self
+        term.markedPane = stream.blockID  // PERF
         followEchoGate()
         // The data socket isn't read while megabytes wait to be parsed (`applyBackpressure`).
         // The core calls from the thread that crossed a mark, so the state is read on arrival.

@@ -7,12 +7,16 @@ export const clusters = (v) => { const s = [...v].sort((x, y) => x - y), g = [[s
 export const groupsText = (v) => { const g = v.length ? clusters(v) : []; return g.length > 1 ? g.map((c) => `${Math.round(median(c))} ×${c.length}`).join(', ') : ''; };
 /// Where an app result's times begin: the process's start for a launch, else what the scenario did.
 export const appStart = (r) => (/app-(first|saved|keys)/.test(r.scenario) && r.app.findLast((m) => m.m === 'process')?.t) || r.asked;
-/// The first of each mark in one of app.mjs's results, from its start.
+/// The panes that came on screen at or after `begin`: a pane's mount names its kind and its block.
+export const shownPanes = (marks, begin) => new Set(marks.filter((m) => m.m === 'mount' && m.t >= begin).map((m) => m.d.split(' ')[1]));
+/// The first of each mark in one of app.mjs's results, from its start. Of the marks that name a pane only those of a
+/// pane on screen count: others load and come up beside it.
 /// The saved text's mark names its state, a pane's mount its kind.
 export function appMoments(r) {
   if (r.error) return {};
-  const begin = appStart(r), o = {};
-  for (const m of r.app) if (m.t >= begin && m.m !== 'process') { const n = ['saved', 'mount'].includes(m.m) ? `${m.m} ${m.d.split(' ')[0]}` : m.m; o[n] ??= m.t - begin; }
+  const begin = appStart(r), shown = shownPanes(r.app, begin), o = {};
+  const elsewhere = (m) => m.d && ['picture', 'restored', 'current', 'ready'].includes(m.m) && !shown.has(m.d);
+  for (const m of r.app) if (m.t >= begin && m.m !== 'process' && !elsewhere(m)) { const n = ['saved', 'mount'].includes(m.m) ? `${m.m} ${m.d.split(' ')[0]}` : m.m; o[n] ??= m.t - begin; }
   // What the user can read that is not from before: the early picture, or the live screen under none.
   // The tab's saved text (`saved on`) is older than the scenario, so it doesn't count.
   const now = [o.picture, o.restored].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);

@@ -98,7 +98,7 @@ const SCENARIOS = {
   },
   async return(seconds) {
     fresh(true); await settled(); away(); await sleep(Number(seconds) * 1000);
-    const t = clock(); sim('launch', o.sim, BUNDLE); await mark('mount', t, 'resumed'); await mark('current', t); await sleep(5000); return t;
+    const t = clock(); sim('launch', o.sim, BUNDLE); const on = (await mark('mount', t, 'resumed')).d.split(' ')[1]; await mark('current', t, on); await sleep(5000); return t;
   },
   async sample() {
     fresh(true); await settled(); quietly('terminate', o.sim, BUNDLE); await sleep(1500);

@@ -326,6 +326,9 @@ final class GhosttyTerminalView: UIView {
         t.withUTF8 { core.feed(UnsafeRawBufferPointer($0)) }
     }
 
+    /// The pane this is the terminal of, for the slow link benchmark's marks.
+    var markedPane = ""
+
     /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; else `done` runs once on the
     /// main thread: true when the restored terminal is in place, false when decoding failed.
     func restoreSnapshot(_ bytes: [UInt8], done: @escaping @MainActor (Bool) -> Void) -> Bool {
@@ -340,10 +343,11 @@ final class GhosttyTerminalView: UIView {
         guard GhosttyCore.isSnapshot(bytes) else { return false }
         builtScroller?.stopCoast()
         restoreEpoch = gridEpoch
+        let pane = markedPane
         core.restore(snapshot: bytes, trailing: trailing) { [weak self, core] used in
             if used != nil {
                 PerfProbe.active?.ghosttyRestored(core)  // PERF: the restored terminal is in place
-                LinkMarks.mark("restored")  // PERF
+                LinkMarks.mark("restored", pane)  // PERF
                 DispatchQueue.main.async { [weak self] in
                     self?.terminalRestored()
                     done(true)
