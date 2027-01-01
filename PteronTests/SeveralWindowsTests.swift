@@ -115,6 +115,78 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertFalse(app.windowList.take() === one)
     }
 
+    // MARK: A load on a slow link, of a pane that is off screen
+
+    /// The pane of w1, loading on a link measured slow in the window of `one`.
+    private func loading(_ app: AppModel, _ s: ServerConnection, in one: WindowModel) async throws -> (TerminalHost, UIWindow) {
+        s.control.measureForTesting(0.3)
+        app.pool.power = { (lowPower: false, hot: false) }
+        let screen = show(app, one)
+        await eventually { self.host(app, s, "w1")?.window === screen }
+        let pane = try XCTUnwrap(host(app, s, "w1"))
+        XCTAssertTrue(pane.stream.loadsHistory)
+        return (pane, screen)
+    }
+
+    /// The pane of w2 is in `screen` and dials for its first screen.
+    private func opens(_ app: AppModel, _ s: ServerConnection, in screen: UIWindow) async throws -> TerminalHost {
+        await eventually { self.host(app, s, "w2")?.window === screen }
+        let pane = try XCTUnwrap(host(app, s, "w2"))
+        XCTAssertTrue(pane.window === screen)
+        pane.stream.onOpening?()
+        return pane
+    }
+
+    /// Whichever window draws first: the old one with its next tab, or the new one with the tab that moves.
+    func testATabThatMovesToAnotherWindowGoesOnLoading() async throws {
+        for oldFirst in [true, false] {
+            let (app, s) = try app()
+            let one = app.front, tab = try XCTUnwrap(one.selection)
+            let (moves, a) = try await loading(app, s, in: one)
+            moves.leaveTiming.settle = 30
+            let two = second(app)
+            let early = oldFirst ? nil : show(app, two)
+            two.select(s, session: "work", window: "w1")
+            if let early { await eventually { moves.window === early } }
+            one.movedOut(tab)
+            XCTAssertEqual(one.selection?.windowID, "w2")
+            _ = try await opens(app, s, in: a)
+            XCTAssertEqual(moves.window == nil, oldFirst)
+            XCTAssertFalse(moves.isParked, "old window first: \(oldFirst)")
+            let b = early ?? show(app, two)
+            await eventually { moves.window === b }
+            XCTAssertTrue(moves.window === b && moves.stream.loadsHistory)
+            moves.leaveTiming.settle = 0.5
+            await finish(app)
+        }
+    }
+
+    /// Under a full-screen sheet or the agent board a tab was not left, until its window goes to another one.
+    func testACoveredTabGoesOnLoading() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        let (covered, a) = try await loading(app, s, in: one)
+        one.panes?.setCovered(true)
+        two.select(s, session: "work", window: "w2")
+        let opened = try await opens(app, s, in: show(app, two))
+        XCTAssertFalse(covered.isParked, "the board")
+        one.panes?.setCovered(false)
+        let sheet = UIViewController()
+        sheet.modalPresentationStyle = .fullScreen
+        a.rootViewController?.present(sheet, animated: false)
+        await eventually { covered.window == nil }
+        XCTAssertNil(covered.window)
+        await eventually { covered.isWarm || covered.isParked }
+        opened.stream.onOpening?()
+        XCTAssertTrue(covered.isWarm && covered.stream.loadsHistory, "the sheet")
+        one.select(s, session: "work", window: "w3")
+        opened.stream.onOpening?()
+        XCTAssertNil(host(app, s, "w1"), "left, with no screen to keep")
+        await withCheckedContinuation { done in a.rootViewController?.dismiss(animated: false) { done.resume() } }
+        // Not `finish`: a root that presented is still held a minute later.
+        for t in ["w2", "w3"] { host(app, s, t)?.evict() }
+    }
+
     // MARK: The window in use
 
     func testCommandsGoToTheWindowInUse() throws {

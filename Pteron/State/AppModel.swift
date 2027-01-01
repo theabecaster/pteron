@@ -674,6 +674,11 @@ final class AppModel {
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
         compose.pool = pool
+        pool.isSelected = { [weak self] key in
+            // Where nobody can say which tab the pane is in, it was not left.
+            guard let self, let tab = self.server(key.server)?.views[key.session]?.windowContaining(block: key.block)?.id else { return true }
+            return self.windows.contains { $0.selection == Selection(serverID: key.server, sessionID: key.session, windowID: tab) }
+        }
         compose.owe = { [weak self] key in
             guard let self else { return }
             // The window that shows the pane, or was just asked to.

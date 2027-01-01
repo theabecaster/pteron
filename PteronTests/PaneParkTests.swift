@@ -107,8 +107,7 @@ final class PaneParkTests: XCTestCase {
     }
 
     private func pooledHost(_ pool: TerminalHostPool, _ key: TerminalHostPool.Key, transport: FakeFitTransport? = nil,
-                            sizing: SizingMode = .mirror, trip: Double? = nil, tab: String? = nil,
-                            link: ScriptedEchoLink? = nil) -> TerminalHost {
+                            sizing: SizingMode = .mirror, trip: Double? = nil, link: ScriptedEchoLink? = nil) -> TerminalHost {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         if let trip { control.measureForTesting(trip) }
         let stream = link?.stream(control: control, sessionID: key.session, blockID: key.block, echoGate: nil)
@@ -117,7 +116,6 @@ final class PaneParkTests: XCTestCase {
         let host = TerminalHost(stream: stream, sizing: sizing, fontSize: 12, theme: ThemeStore.fallback, claim: claim)
         host.leaveTiming = TerminalHost.LeaveTiming(settle: 0.02, claimGrace: 0.4, backgroundGrace: 0)
         host.hardwareKeyboard = { false }
-        host.tab = { tab ?? "the tab of \(key.block)" }
         pool.add(host, for: key)
         return host
     }
@@ -918,18 +916,21 @@ final class PaneParkTests: XCTestCase {
     func testEveryPaneOfTheTabThatWasLeftStopsBeforeTheNextOneDials() {
         for shownFirst in [false, true] {
             let pool = warmPool()
-            let active = pooledHost(pool, key(1), trip: 0.3, tab: "left"), other = pooledHost(pool, key(2), trip: 0.3, tab: "left")
-            let opened = pooledHost(pool, key(3), trip: 0.3, tab: "opened")
+            let active = pooledHost(pool, key(1), trip: 0.3), other = pooledHost(pool, key(2), trip: 0.3)
+            let opened = pooledHost(pool, key(3), trip: 0.3)
             for host in [active, other, opened] { host.leaveTiming.settle = 30 }
             for host in [active, other] {
                 show(host)
                 host.appActiveChanged(true)
             }
             active.isActive = true
+            var selected = !shownFirst
+            pool.isSelected = { _ in selected }
             if shownFirst { show(opened) }
             for host in [active, other] { host.removeFromSuperview() }
             if !shownFirst {
                 XCTAssertFalse(active.isParked || other.isParked, "it may be a fold")
+                selected = false
                 show(opened)
             }
             opened.stream.onOpening?()
@@ -937,25 +938,6 @@ final class PaneParkTests: XCTestCase {
             XCTAssertTrue(other.isParked, "shown first: \(shownFirst)")
             for host in [active, other, opened] { host.evict() }
         }
-    }
-
-    /// From one window to another that shows a tab of its own.
-    func testAPaneOnItsWayToAnotherWindowGoesOnLoading() {
-        let pool = warmPool()
-        let moves = pooledHost(pool, key(1), trip: 0.3, tab: "moves"), there = pooledHost(pool, key(2), trip: 0.3, tab: "there")
-        moves.leaveTiming.settle = 30
-        let panes = WindowPanes()
-        panes.take(there, key: key(2))
-        for host in [moves, there] { show(host) }
-        // As its new container takes it (`Container.adopt`).
-        moves.isArriving = true
-        panes.take(moves, key: key(1))
-        moves.removeFromSuperview()
-        there.stream.onOpening?()
-        XCTAssertFalse(moves.isParked)
-        show(moves)
-        XCTAssertFalse(moves.isArriving)
-        for host in [moves, there] { host.evict() }
     }
 
     /// A tab whose history comes anew is left for another in the middle of it and opened again: it shows its old screen
@@ -1014,6 +996,24 @@ final class PaneParkTests: XCTestCase {
     // MARK: A pane that is opened again while its old claim is out
 
     func testAPaneOpenedAgainTakesItOnceTheOldHostGaveItBack() {
+        let pool = warmPool(), transport = FakeFitTransport()
+        let old = claimedHost(pool, transport)
+        transport.held = ["disown"]
+        old.removeFromSuperview()
+        old.evict()
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
+        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+        show(new)
+        pause(0.1)
+        XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "the server tells no claim of this phone from another")
+        XCTAssertTrue(new.stream.isClaimPending)
+        transport.finish("disown")
+        XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending })
+        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"])
+        XCTAssertEqual(transport.mostInFlight, 1)
+        new.evict()
+    }
+
     /// A host in between that is gone before its first call, or while it waits for the first one's release.
     func testTheThirdHostOfAPaneWaitsForTheReleaseOfTheFirst() {
         for waits in [false, true] {
@@ -1041,24 +1041,6 @@ final class PaneParkTests: XCTestCase {
         }
     }
 
-        let pool = warmPool(), transport = FakeFitTransport()
-        let old = claimedHost(pool, transport)
-        transport.held = ["disown"]
-        old.removeFromSuperview()
-        old.evict()
-        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
-        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit)
-        show(new)
-        pause(0.1)
-        XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "the server tells no claim of this phone from another")
-        XCTAssertTrue(new.stream.isClaimPending)
-        transport.finish("disown")
-        XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending })
-        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"])
-        XCTAssertEqual(transport.mostInFlight, 1)
-        new.evict()
-    }
-
     /// The tab's active pane ends its load in the turn another one is in front. Back at once, it is the same pane.
     func testATabThatIsLeftForOneThatOpensStopsLoadingAtOnce() {
         let pool = warmPool()
@@ -1080,10 +1062,41 @@ final class PaneParkTests: XCTestCase {
         for host in [left, opened] { host.evict() }
     }
 
+    /// A fold builds the pane's next container in the same window. Left later, and not the active pane, it was left.
+    func testAPaneThatWasFoldedStopsLoadingAsItIsLeft() {
+        let pool = warmPool(), panes = WindowPanes()
+        let left = pooledHost(pool, key(1), trip: 0.3), opened = pooledHost(pool, key(2), trip: 0.3)
+        func container(_ host: TerminalHost, _ n: Int) -> PaneHostView.Container {
+            let c = PaneHostView.Container(host, key: key(n), pool: pool, windowPanes: panes)
+            c.frame = window.bounds
+            window.addSubview(c)
+            pool.attach(c)
+            XCTAssertTrue(host.superview === c && host.window === window)
+            c.layoutIfNeeded()
+            host.layoutIfNeeded()
+            return c
+        }
+        func remove(_ c: PaneHostView.Container) {
+            c.removeFromSuperview()
+            pool.detach(c)
+        }
+        for host in [left, opened] { host.leaveTiming.settle = 30 }
+        let first = container(left, 1), next = container(left, 1)
+        remove(first)
+        remove(next)
+        XCTAssertTrue(left.window == nil && left.stream.loadsHistory)
+        let shown = container(opened, 2)
+        opened.stream.onOpening?()
+        XCTAssertTrue(left.isParked)
+        remove(shown)
+        for host in [left, opened] { host.evict() }
+    }
+
     /// A fold takes each pane of a split through no window for a moment.
     func testAFoldEndsNoLoad() {
         let pool = warmPool()
-        let active = pooledHost(pool, key(1), trip: 0.3, tab: "one"), other = pooledHost(pool, key(2), trip: 0.3, tab: "one")
+        pool.isSelected = { _ in true }
+        let active = pooledHost(pool, key(1), trip: 0.3), other = pooledHost(pool, key(2), trip: 0.3)
         for host in [active, other] {
             host.leaveTiming.settle = 30
             show(host)

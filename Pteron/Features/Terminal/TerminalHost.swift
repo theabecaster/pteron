@@ -347,10 +347,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var leftScreen = true
     /// Out of its window for less than `leaveTiming.settle`.
     var isSettling: Bool { stopWork != nil }
-    /// A container took the pane, and it is in no window yet.
-    var isArriving = false
-    /// The tab the pane is in, as the session's view says.
-    var tab: (() -> String?)?
     /// Out of its window, whether for good or not.
     var onOutOfWindow: (() -> Void)?
     /// This pane became the front pane. The pool tells the panes that are on their way out.
@@ -2258,7 +2254,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             scheduleStop()
             onOutOfWindow?()
         } else {
-            isArriving = false
             cancelStopWork()
             cancelGraceWork()
             if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)") }  // PERF
@@ -2309,7 +2304,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func settledOffScreen() {
         stopWork = nil
         stopHold = nil
-        isArriving = false
         guard window == nil else { return }
         // Gone for good, not moved by a fold: the program loses the focus, said while the
         // stream can still carry it.
