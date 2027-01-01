@@ -468,11 +468,15 @@ public final class RexControl {
         }
         // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it. A
         // computer that sends no byte gets the plain deadline.
-        let deadline = ProgressWait(seconds: policy.connectDeadline(expensive: pathExpensive),
+        let plain = policy.connectDeadline(expensive: pathExpensive)
+        let deadline = ProgressWait(seconds: plain,
                                     cap: policy.connectDeadlineHeard) { [weak transport] in transport?.heard ?? 0 }
         welcomeDeadline?.cancel()
         welcomeDeadline = Task { @MainActor in
             await deadline.run { await self.clock.sleep(seconds: $0) }
+            // A launch dials before the phone's path is reported: cellular gets its longer deadline all the same.
+            let more = self.policy.connectDeadline(expensive: self.pathExpensive) - plain
+            if more > 0, !Task.isCancelled { await self.clock.sleep(seconds: more) }
             guard !Task.isCancelled else { return }
             if self.state == .connecting, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
         }

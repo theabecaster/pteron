@@ -76,6 +76,20 @@ final class StartConnectingTests: XCTestCase {
         XCTAssertEqual(control.state, .connected)
     }
 
+    /// The path is reported after the dial: the attempt gets that path's deadline, on the socket it has.
+    func testCellularReportedAfterTheDialGivesItsLongerDeadline() async {
+        let plain = control.policy.connectDeadline(expensive: false), long = control.policy.connectDeadline(expensive: true)
+        control.startConnecting()
+        control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+        await clock.advance(by: plain + 0.1)
+        await clock.advance(by: long - plain - 0.2)
+        XCTAssertEqual(control.state, .connecting)
+        XCTAssertFalse(sockets.last.cancelled)
+        await clock.advance(by: 0.2)
+        XCTAssertTrue(sockets.all[0].cancelled)
+        XCTAssertTrue(control.failedNow)
+    }
+
     func testAChangeOfRouteMovesItToANewSocket() async {
         control.startConnecting()
         await clock.advance(by: 2)

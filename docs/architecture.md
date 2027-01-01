@@ -645,7 +645,7 @@ writer.
       before the suspension. A pong within 5 s of its ping counts from the start. An attempt
       after that verdict goes at once, as after 2.5 s.
 
-    The connect deadline is 10 s (15 s). Over SSH it and a data socket's handshake start again
+    The connect deadline is 10 s (15 s), also when the path is reported only after the dial. Over SSH it and a data socket's handshake start again
     while bytes come (`ProgressWait`), up to 30 s and 60 s in all. A computer that is off sends
     none, so an attempt to it ends as early as ever. The hold on a drop after a return
     (`ForegroundWake.grace`) is 5 s (8 s). One watchdog per connection, not a deadline per call
