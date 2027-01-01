@@ -957,8 +957,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     start until READY or the screen as text, also over a RESUME that goes on with that snapshot or still reads
     the text, and not after a RESUME over a screen that is there. A pane that is closed or off screen counts for
     nothing. While no pane is up, as right after the tabs came in, the sync waits half a second for one. A
-    connection's syncs wait 3 s in all, together with those of the attempts before it that brought no tabs. The
-    sample computer's don't wait.
+    connection's syncs wait 3 s in all, together with those of the attempts before it that brought no tabs, and up
+    to 6 s on a link measured slow while such a screen is arriving (`RexControl.firstScreenArrives`): the creators'
+    list would go in front of its last bytes. The sample computer's don't wait.
   - The wait ends early when the person goes for what shows the reads (`ServerConnection.readNow`): the
     palette, the sidebar, the agents, the ports, the tent's board, the session popover, Jump to Waiting, Next Agent and a pull to
     refresh. Asked for before the wait, there is none. Another tab or pane is no reason: it is then the one on

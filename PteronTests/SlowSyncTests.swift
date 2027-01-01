@@ -1,5 +1,5 @@
 import GlanceModel
-import RexKit
+@testable import RexKit
 import SwiftUI
 import XCTest
 @testable import Pteron
@@ -192,6 +192,28 @@ final class SlowSyncTests: XCTestCase {
         await l.steps.pass(60)
         await assertWhole(l.rig, "three seconds")
         XCTAssertEqual(ServerConnection.holdStep * l.steps.taken, .seconds(3))
+    }
+
+    /// On 3G a launch's screen comes about when the three seconds are over. A stream that stalls in it holds nothing for good.
+    func testAScreenThatIsArrivingHoldsTheReadsForSixSecondsAtMost() async throws {
+        for stalls in [true, false] {
+            let l = try await Launch()
+            defer { l.stop() }
+            await l.held()
+            // A WELCOME: a snapshot comes, and nothing of it is here yet.
+            try l.pane.acceptWelcome([0x81] + [UInt8](repeating: 1, count: 19) + [0x60, 0xea, 0, 0] + [UInt8](repeating: 2, count: 8),
+                                     gen: l.pane.gen, fresh: true, collectSnapshot: true)
+            await l.steps.pass(60)
+            let goesOn = await eventually { l.steps.waits }
+            XCTAssertTrue(goesOn, "past three seconds")
+            guard goesOn else { return }
+            await l.steps.pass(stalls ? 59 : 10)
+            await l.steps.reached()
+            XCTAssertEqual(others(l.rig), [])
+            if !stalls { l.pane.stop() }
+            await l.steps.pass()
+            await assertWhole(l.rig, stalls ? "six seconds" : "no screen is owed any more")
+        }
     }
 
     func testWithNoPaneUpItWaitsHalfASecondOnceForEachConnection() async throws {

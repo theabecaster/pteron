@@ -1522,6 +1522,11 @@ public final class RexControl {
         return shown.isEmpty ? nil : shown.contains(where: \.owesFirstScreen)
     }
 
+    /// Whether that screen is on its way: the server has begun to send it.
+    public var firstScreenArrives: Bool {
+        streams.values.contains { $0.stream.map { $0.isOnScreen && $0.isLive && $0.owesFirstScreen } ?? false }
+    }
+
     // MARK: Calls
 
     /// A request that has left, and its answer once that is in.

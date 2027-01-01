@@ -456,7 +456,10 @@ final class ServerConnection: Identifiable {
     /// On a slow link a sync's reads for anything but the panes on screen wait for those panes' first
     /// screens: so much of the wait is left on this connection, or the one being made.
     @ObservationIgnored private(set) var holdLeft = ServerConnection.longestHold
-    static let longestHold: Duration = .seconds(3)
+    /// The hard end of the wait, and how much of it only a first screen that is arriving gets: the reads would go in
+    /// front of its last bytes, and a stream that brings nothing holds them no longer than this.
+    static let longestHold: Duration = .seconds(6)
+    static let arrivingHold: Duration = .seconds(3)
     /// How long of it goes by with no pane up yet, as right after the tabs came in.
     static let mountWait: Duration = .milliseconds(500)
     static let holdStep: Duration = .milliseconds(50)
@@ -487,7 +490,8 @@ final class ServerConnection: Identifiable {
     /// Waits until no pane owes its first screen. False when the sync is to ask for nothing more.
     private func firstScreens(_ sync: Sync) async -> Bool {
         while goesOn(sync), holdLeft > .zero, control.linkIsSlow,
-              control.firstScreenOwed ?? (holdLeft > Self.longestHold - Self.mountWait) {
+              holdLeft > Self.arrivingHold ? control.firstScreenOwed ?? (holdLeft > Self.longestHold - Self.mountWait)
+              : control.linkIsMeasuredSlow && control.firstScreenArrives {
             await holdSleep(Self.holdStep)
             if goesOn(sync) { holdLeft -= Self.holdStep }
         }
