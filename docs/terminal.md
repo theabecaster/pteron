@@ -272,8 +272,8 @@ socket to a host whose control connection has no welcome; it waits on
   being asked already.
 - **A data socket that died while the control connection works** is found by typing. The
   watch begins when the control connection has answered a write of typed text, of any length, and the data
-  socket has brought nothing since the text left. Between the pieces of a long paste it waits for the last answer.
-  A report is nothing typed. The watch ends with any byte, or with the pong of a ping that left after the
+  socket has brought nothing since the text left. Between the pieces of a long paste it waits for the last answer;
+  a next key that is out by then doesn't put it off. A report is nothing typed. The watch ends with any byte, or with the pong of a ping that left after the
   answer, and with nothing else.
   1. Nothing came for 3 s, or for 6 of the link's round trips if that is longer: one ping on the
      data socket, and no fence. Most often the program has nothing to say, as at a password prompt,
