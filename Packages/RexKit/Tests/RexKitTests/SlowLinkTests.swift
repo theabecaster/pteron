@@ -342,6 +342,25 @@ final class SlowLinkTests: XCTestCase {
         XCTAssertTrue(control.linkIsSlow)
     }
 
+    /// The unseen panes that take turns on a slow link go together once it is known to be fast.
+    func testAFastAnswerEndsTheTurnsOfUnseenPanes() async throws {
+        path(cellular: true)
+        await connect(answer: 0.3)
+        let turns = control.snapshotTurns
+        var went = 0
+        for _ in 0..<3 {
+            Task { @MainActor in
+                await turns.take(SnapshotTurns.Turn())
+                went += 1
+            }
+        }
+        await pump()
+        XCTAssertEqual(went, 1)
+        try await call(answeredAfter: 0.03)
+        XCTAssertEqual(went, 3)
+        XCTAssertFalse(turns.isHeld)
+    }
+
     /// What makes one trip long on a fast link: a main thread that was busy for a while, under which a whole sync's
     /// answers wait, and a call or two that take the server long. None is a slow link's spell.
     func testAFastLinkStaysFastThroughWhatMakesSingleTripsLong() {

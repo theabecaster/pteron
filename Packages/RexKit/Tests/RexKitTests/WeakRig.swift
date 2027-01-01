@@ -87,6 +87,7 @@ final class WeakRig {
         control = RexControl(address: "https://desk.example.ts.net", client: ClientInfo(name: "test", version: "0", label: "test"),
                              clock: clock, transport: transport, random: { 0.5 })
         control.snapshotTurns.sleep = { await clock.sleep(seconds: $0) }
+        control.snapshotTurns.holdSleep = { await clock.sleep(seconds: $0) }
         control.pathChanged(satisfied: true, expensive: expensive, interfaceChanged: false)
         control.onAttempt = { [unowned self] _ in attempts.append(time) }
         var up = false

@@ -1,13 +1,12 @@
 import Foundation
 
-/// The starts of a host's panes off screen: none before the panes on screen are current, and one after another. What
-/// such a start brings, a whole history or what was missed, would share the link with the pane the person waits
-/// for, and after a lost connection every live pane wants one in the same turn. Fresh starts and RESUMEs take a
+/// The starts of a host's panes off screen: none before the panes on screen are current, and on a slow link one after
+/// another. What such a start brings, a whole history or what was missed, would share the link with the pane the person
+/// waits for, and after a lost connection every live pane wants one in the same turn. Fresh starts and RESUMEs take a
 /// turn, in the order asked. Only the fresh start of a pane nobody has seen doesn't: who loads it counts those.
 ///
-/// **The hold.** From each welcome of the control connection, and from a start that is asked for while nobody has a
-/// turn, no turn begins until every pane on screen is current (`shownAreCurrent`), for `longestHold` seconds at
-/// most: a pane that can't come back must not keep the others away.
+/// **The hold.** No start goes while a pane on screen isn't current (`shownAreCurrent`), for `longestHold` seconds at
+/// most, once for each connection: a pane that can't come back must not keep the others away.
 ///
 /// A pane on screen never takes a turn and never waits: it starts at once, whoever holds the
 /// turn, and a pane that comes on screen while it waits starts then.
@@ -27,6 +26,8 @@ final class SnapshotTurns {
 
     /// Whether every pane on screen shows what its program shows.
     var shownAreCurrent: @MainActor () -> Bool = { true }
+    /// Whether the link is slow. On any other the starts go together, and nobody holds a turn.
+    var oneByOne: @MainActor () -> Bool = { true }
     /// The longest a turn is held, in seconds.
     var limit: @MainActor () -> Double = { ReconnectPolicy.standard.connectDeadlineExpensive }
     /// The wait of a turn's limit; a test ends it by hand.
@@ -37,31 +38,41 @@ final class SnapshotTurns {
     private var held: Turn?
     private var deadline: Task<Void, Never>?
     private var hold: Task<Void, Never>?
+    /// The panes on screen had their `longestHold` on this connection and are still not current.
+    private var gaveUp = false
     private var waiting: [(turn: Turn, go: CheckedContinuation<Void, Never>)] = []
 
     var isHeld: Bool { held != nil }
     var waitingCount: Int { waiting.count }
     func holds(_ turn: Turn?) -> Bool { turn != nil && held === turn }
     /// Whether who asks now has to wait.
-    var mustWait: Bool { held != nil || hold != nil || !shownAreCurrent() }
+    var mustWait: Bool { (held != nil && oneByOne()) || hold != nil || !(gaveUp || shownAreCurrent()) }
 
-    /// Returns when `turn` may start: at once with nobody holding and the panes on screen current, otherwise after
-    /// them and those ahead of it. It also returns when the turn is given back while it waits (`give`: the stream
+    /// Returns when `turn` may start: at once with the panes on screen current and, on a slow link, nobody holding,
+    /// otherwise after them and those ahead of it. It also returns when the turn is given back while it waits (`give`: the stream
     /// stopped, or its pane came on screen): the caller looks at its own state then, as after
     /// any wait.
     func take(_ turn: Turn) async {
-        if held == nil, hold == nil {
-            if shownAreCurrent() { return grant(turn) }
-            holdBack()
+        await withCheckedContinuation {
+            waiting.append((turn, $0))
+            next()
         }
-        await withCheckedContinuation { waiting.append((turn, $0)) }
     }
 
     /// The control connection has a welcome, and the streams have heard of it.
     func connected() {
         hold?.cancel()
         hold = nil
-        if shownAreCurrent() { next() } else { holdBack() }
+        gaveUp = false
+        next()
+    }
+
+    /// The link is not slow any more: whoever waited only for a turn starts.
+    func openUp() {
+        held = nil
+        deadline?.cancel()
+        deadline = nil
+        next()
     }
 
     private func holdBack() {
@@ -73,6 +84,7 @@ final class SnapshotTurns {
             }
             guard let self else { return }
             self.hold = nil
+            self.gaveUp = true
             self.next()
         }
     }
@@ -92,7 +104,15 @@ final class SnapshotTurns {
     }
 
     private func next() {
-        guard held == nil, hold == nil, !waiting.isEmpty else { return }
+        guard hold == nil, !waiting.isEmpty else { return }
+        if shownAreCurrent() { gaveUp = false } else if !gaveUp { return holdBack() }
+        if !oneByOne() {
+            let all = waiting
+            waiting = []
+            for w in all { w.go.resume() }
+            return
+        }
+        guard held == nil else { return }
         let w = waiting.removeFirst()
         grant(w.turn)
         w.go.resume()

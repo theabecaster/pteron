@@ -2,7 +2,7 @@ import XCTest
 @testable import RexKit
 
 /// After a lost connection the panes on screen come back first: of the live panes off screen none opens a socket before
-/// those are current, or ten seconds have passed, and then one after another (`SnapshotTurns`).
+/// those are current, or ten seconds have passed, and then on a slow link one after another (`SnapshotTurns`).
 @MainActor
 final class ShownFirstTests: XCTestCase {
     typealias PathLink = DownHostSocketCountTests.PathLink
@@ -90,7 +90,9 @@ final class ShownFirstTests: XCTestCase {
     private var dialled: [Int] { unseen.map(\.dialled) }
 
     /// Everything is lost, and the control connection is back. The shown pane's RESUME gets no answer yet.
-    private func loseAll() async {
+    private func loseAll(slow: Bool = true) async {
+        let trip = slow ? 0.4 : 0.03
+        control.tripForTesting = trip
         shown.link.plan = .silent
         for p in unseen { p.link.plan = .silent }
         sockets.last.failReceive()
@@ -98,15 +100,35 @@ final class ShownFirstTests: XCTestCase {
         await settle()
         await clock.advance(by: 1)
         sockets.last.welcome()
+        control.measureForTesting(trip)
         await wait("the shown pane's RESUME") { self.shown.dialled == 1 }
         await settle()
         XCTAssertTrue(shown.link.sockets[1].isResume)
+    }
+
+    /// The person opens a tab while one of those off screen has its turn: the next one waits for that tab too.
+    func testAPaneOpenedBetweenTwoTurnsHoldsTheNext() async {
+        await loseAll()
+        answer(shown)
+        await wait("the shown pane to be current") { self.shown.stream.isCurrent }
+        steps.end()
+        await wait("the first") { self.dialled == [1, 0, 0, 0, 0] }
+        unseen[4].stream.isOnScreen = true
+        await wait("the opened one") { self.dialled == [1, 0, 0, 0, 1] }
+        answer(unseen[0])
+        await settle()
+        XCTAssertEqual(dialled, [1, 0, 0, 0, 1])
+        answer(unseen[4])
+        await wait("it to be current") { self.unseen[4].stream.isCurrent }
+        steps.end()
+        await wait("the next") { self.dialled == [1, 1, 0, 0, 1] }
     }
 
     private func answer(_ pane: Pane) { pane.link.sockets[1].push(FakeLink.welcome(keepMs: 7_200_000)) }
 
     func testOnlyTheShownPaneDialsUntilItIsCurrentAndThenTheOthersOneAfterAnother() async {
         await loseAll()
+        XCTAssertTrue(control.linkIsSlow)
         for _ in 0..<5 {
             await wait("a step of the hold") { self.steps.waits }
             steps.end()
@@ -125,6 +147,18 @@ final class ShownFirstTests: XCTestCase {
             if let next { answer(next) }
         }
         await wait("all of them to run") { self.unseen.allSatisfy(\.stream.isLive) }
+    }
+
+    /// A tab that is opened a moment after a hiccup of a good link finds its pane running.
+    func testOnAGoodLinkTheOthersGoTogetherOnceTheShownPaneIsCurrent() async {
+        await loseAll(slow: false)
+        XCTAssertFalse(control.linkIsSlow)
+        XCTAssertEqual(dialled, [0, 0, 0, 0, 0])
+        answer(shown)
+        await wait("the shown pane to be current") { self.shown.stream.isCurrent }
+        steps.end()
+        await wait("all five, none of them answered") { self.dialled == [1, 1, 1, 1, 1] }
+        XCTAssertFalse(control.snapshotTurns.isHeld)
     }
 
     func testAShownPaneThatNeverComesBackHoldsThemForTenSeconds() async {

@@ -2762,7 +2762,15 @@ public final class TerminalStream {
     private func resume(gen myGen: Int) async {
         guard myGen == gen, !stopped, let tok = token else { return }
         guard mayOpen else { waitForControl(); return }
-        if !isOnScreen { guard await takesTurn(gen: myGen) else { return } }
+        if !isOnScreen {
+            guard await takesTurn(gen: myGen) else { return }
+            // The wait may have been longer than the server keeps the stream.
+            guard resumes else {
+                endSnapshotTurn()
+                if unseenEnds() { return }
+                return await fullStart()
+            }
+        }
         do {
             try await openData(hello: DataFrame.resumeHello(token: tok, received: received), gen: myGen, fresh: false)
             if myGen == gen { endSnapshotTurn() }

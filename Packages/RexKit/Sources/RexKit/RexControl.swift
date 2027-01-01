@@ -251,10 +251,11 @@ public final class RexControl {
         measure { $0.connects(at: 0); $0.answered(sentAt: 0, at: trip) }
     }
     #endif
-    /// The starts of this host's panes off screen, behind those on screen and one at a time (`SnapshotTurns`).
+    /// The starts of this host's panes off screen, behind those on screen and on a slow link one at a time (`SnapshotTurns`).
     private(set) lazy var snapshotTurns: SnapshotTurns = {
         let turns = SnapshotTurns()
         turns.shownAreCurrent = { [weak self] in self?.streams.values.allSatisfy { $0.stream?.isBehindOnScreen != true } ?? true }
+        turns.oneByOne = { [weak self] in self?.linkIsSlow ?? false }
         return turns
     }()
     /// When anything last came in on the socket.
@@ -658,10 +659,12 @@ public final class RexControl {
         measure { $0.answered(sentAt: sent, at: came, bytes: bytes, mayBeLong: mayBeLong || behind, read: read) }
     }
 
-    /// The one way the link's measure changes, so that the gate takes its width in the same turn.
+    /// The one way the link's measure changes, so that what goes by it follows in the same turn: nobody waits a turn
+    /// on a link that is fast now, and the gate takes its width.
     private func measure(_ change: (inout LinkSpeed) -> Void) {
-        let width = callWidth
+        let wasSlow = linkIsSlow, width = callWidth
         change(&link)
+        if wasSlow, !linkIsSlow { snapshotTurns.openUp() }
         if callWidth != width { onCallWidth?(callWidth) }
     }
 
