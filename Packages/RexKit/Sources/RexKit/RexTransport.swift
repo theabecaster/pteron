@@ -80,7 +80,7 @@ final class URLSessionTransport: RexTransport {
     private let session: URLSession
     private let arrivals = ArrivalCount()
 
-    let supportsSpareDataSocket = true
+    var supportsSpareDataSocket: Bool { base.scheme == "wss" }
     var heardElsewhere: UInt64 { arrivals.value }
     var pongsElsewhere: UInt64 { arrivals.freshPongs }
 

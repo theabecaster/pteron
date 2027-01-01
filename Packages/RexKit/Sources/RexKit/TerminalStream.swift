@@ -1304,7 +1304,7 @@ public final class TerminalStream {
         let opened: OpenedSocket
         if let spare = link.takeSpareSocket() {
             opened = spare
-            spare.handOver(to: dials(spare.socket, at: spare.dialledAt, fresh: true))
+            begin(spare)
         } else {
             guard let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return nil }
             opened = opens(socket, fresh: true)
@@ -1317,16 +1317,17 @@ public final class TerminalStream {
     /// A socket as it opens. The one deadline of its handshake starts here, so an early one's covers the wait for
     /// the ticket too: the connect deadline of the path the phone is on (`RexControl.dataHandshakeWait`).
     private func opens(_ socket: any StreamSocket, fresh: Bool) -> OpenedSocket {
-        let at = now()
-        return OpenedSocket(socket, at: at, clock: dials(socket, at: at, fresh: fresh))
+        let opened = OpenedSocket(socket, at: now(), fresh: fresh)
+        begin(opened)
+        return opened
     }
 
-    /// The stream's next socket, dialled at `at`: its times, and its deadline from now.
-    private func dials(_ socket: any StreamSocket, at: ContinuousClock.Instant, fresh: Bool) -> HandshakeClock {
+    /// The stream's next socket: its times, and its deadline from now.
+    private func begin(_ opened: OpenedSocket) {
         let sockets = times.sockets + 1
-        (times, timed) = (SocketTimes(), socket)
-        (times.sockets, times.dialled) = (sockets, at)
-        return HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep)
+        (times, timed) = (SocketTimes(), opened.socket)
+        (times.sockets, times.dialled) = (sockets, opened.dialledAt)
+        opened.clock.start(within: control.dataHandshakeWait, sleep: handshakeSleep)
     }
 
     /// Keeps the early socket through the wait for the session's attach, for `limit` at most.

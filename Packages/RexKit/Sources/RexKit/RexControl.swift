@@ -58,6 +58,8 @@ public final class RexControl {
     public private(set) var state: State = .idle {
         didSet {
             inputActivity.connection(state == .connected)
+            // The launch's wish is for its first attempt.
+            if state != .connecting, state != .connected { opensTab = false }
             if !publishesLater { onStateChange?(state) }
             if state == .connected, oldValue != .connected { notifyConnected() }
         }
@@ -344,7 +346,8 @@ public final class RexControl {
     public var triesOnce = false
 
     /// At a launch: a tab of this computer opens with this connection, so its data socket may open ahead of it
-    /// (`SpareSocket`). True until the first welcome.
+    /// (`SpareSocket`). False again as its first attempt fails, and as the launch shows a tab of another computer
+    /// (`AppModel.launchLeads`), which closes one that is held.
     public var opensTab: Bool {
         get { spare.isWanted }
         set { spare.isWanted = newValue }
@@ -1503,7 +1506,6 @@ public final class RexControl {
             tookTrip(from: taken ?? socketMade, to: came, mayBeLong: taken == nil)
             governor.welcomed(governorID)
             startPings(gen: generation)
-            opensTab = false
             state = .connected
             welcomeWaiter?.resume()
             welcomeWaiter = nil

@@ -96,11 +96,14 @@ final class HandshakeClock {
     /// The deadline has passed, and has ended the socket.
     var expired: Bool { end == .expired }
 
-    /// The deadline starts here. `fresh`: the socket is for a HELLO (`endSocket`).
-    init(_ socket: any StreamSocket, fresh: Bool, within wait: ProgressWait,
-         sleep: @escaping @MainActor (Duration) async -> Void) {
+    /// `fresh`: the socket is for a HELLO (`endSocket`).
+    init(_ socket: any StreamSocket, fresh: Bool) {
         self.socket = socket
         self.fresh = fresh
+    }
+
+    /// The deadline starts here, once.
+    func start(within wait: ProgressWait, sleep: @escaping @MainActor (Duration) async -> Void) {
         // It holds the clock, and so the socket: a deadline ends that also when nobody else is left to.
         deadline = Task { @MainActor in
             await wait.run { await sleep(.milliseconds(Int64(($0 * 1000).rounded()))) }
@@ -151,7 +154,9 @@ extension StreamSocket {
     /// that carries a file's bytes, which has no stream to keep.
     func handshake(_ hello: Data, within wait: ProgressWait,
                    sleep: @escaping @MainActor (Duration) async -> Void) async throws -> Data? {
-        try await HandshakeClock(self, fresh: false, within: wait, sleep: sleep).run {
+        let clock = HandshakeClock(self, fresh: false)
+        clock.start(within: wait, sleep: sleep)
+        return try await clock.run {
             try await self.send(hello)
             return try await self.receive()
         }
@@ -259,8 +264,8 @@ extension RexControl: StreamLink {
     /// beside the welcome. The one data socket before that, so everything `openDataSocket` asks the connection
     /// is asked of the attempt here.
     func openSpareSocket(gen: Int) {
-        guard let transport, transport.supportsSpareDataSocket, spare.isWanted, !triesOnce, isUnderWay(gen) else { return }
-        spare.hold(dataSocket("rex.data.terminal.v1", over: transport), opensWithin: dataHandshakeWait)
+        guard let transport, transport.supportsSpareDataSocket, !triesOnce, isUnderWay(gen), spare.mayDial(attempt: gen) else { return }
+        spare.hold(dataSocket("rex.data.terminal.v1", over: transport)) { [weak self] in self?.dataHandshakeWait.seconds() ?? 0 }
     }
 
     private func dataSocket(_ subprotocol: String, over transport: any RexTransport) -> any StreamSocket {

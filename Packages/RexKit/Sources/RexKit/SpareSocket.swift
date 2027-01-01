@@ -12,33 +12,46 @@ import Foundation
 /// for a HELLO only, and from that turn on it is the stream's early socket: nothing here can close it any more.
 @MainActor
 final class SpareSocket {
-    /// A tab of this computer opens with the connection that is being made.
-    var isWanted = false
+    /// A tab of this computer opens with the connection that is being made. Taken back, it closes the one held.
+    var isWanted = false {
+        didSet { if !isWanted { drop() } }
+    }
     /// The time. Tests set it.
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
     private var held: OpenedSocket?
+    /// How long the one held may take to open, in seconds.
+    private var deadline: @MainActor () -> Double = { 0 }
+    /// The attempt that has had its dial.
+    private var dialled: Int?
     private let clock: any ControlClock
 
     init(clock: any ControlClock) { self.clock = clock }
 
-    /// Takes over a socket that opens. `wait`: how long it may take to open.
-    func hold(_ socket: any StreamSocket, opensWithin wait: ProgressWait) {
+    /// Whether `attempt` dials one now. Yes once: whoever asks dials.
+    func mayDial(attempt: Int) -> Bool {
+        guard isWanted, dialled != attempt else { return false }
+        dialled = attempt
+        return true
+    }
+
+    /// Takes over a socket that opens. `deadline`: how long that may take, asked anew whenever the wait looks.
+    func hold(_ socket: any StreamSocket, opensWithin deadline: @escaping @MainActor () -> Double) {
         drop()
-        let clock = clock
-        let spare = OpenedSocket(socket, at: now(), isSpare: true, clock: HandshakeClock(socket, fresh: true, within: wait) {
-            await clock.sleep(seconds: $0 / .seconds(1))
-        })
+        let spare = OpenedSocket(socket, at: now(), fresh: true, isSpare: true)
         spare.listen()
         held = spare
-        Task { [weak self, weak spare] in
+        self.deadline = deadline
+        Task { [weak self, weak spare, clock] in
             while let left = self?.timeLeft(of: spare) { await clock.sleep(seconds: left / .seconds(1)) }
         }
     }
 
-    /// How long `spare` may still wait for a stream; nil once it is closed or somebody else's.
+    /// How long `spare` is good for at least; nil once it is closed or somebody else's. One that still opens is
+    /// looked at again before it could have been open for too long.
     private func timeLeft(of spare: OpenedSocket?) -> Duration? {
         guard let spare, held === spare else { return nil }
-        let left = EarlySocket.ageLimit - spare.age(at: now())
+        var left = EarlySocket.ageLimit - spare.age(at: now())
+        if spare.socket.opened == nil { left = min(left, .seconds(deadline()) - (now() - spare.dialledAt)) }
         if left > .zero, !spare.ended { return left }
         drop()
         return nil
@@ -46,10 +59,9 @@ final class SpareSocket {
 
     /// Gives it away, once, if a HELLO can still go on it.
     func take() -> OpenedSocket? {
-        guard let spare = held else { return nil }
-        guard !spare.ended, spare.age(at: now()) < EarlySocket.ageLimit else { drop(); return nil }
-        held = nil
-        return spare
+        guard timeLeft(of: held) != nil else { return nil }
+        defer { held = nil }
+        return held
     }
 
     func drop() {
