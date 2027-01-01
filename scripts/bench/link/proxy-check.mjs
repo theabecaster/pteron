@@ -1,6 +1,6 @@
 // Checks proxy.mjs against its own profiles: round trips, both rates, sharing, the standing queue and
 // loss; then every event. `node proxy-check.mjs` prints the numbers and ends with 1 when one is off.
-// About 3 minutes.
+// About 4 minutes.
 import net from 'node:net';
 import { startProxy, PROFILES, clock } from './proxy.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
