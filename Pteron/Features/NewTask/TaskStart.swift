@@ -180,10 +180,11 @@ extension ServerConnection {
     var taskFolders: [String] { prefs.taskFolders[agentsKey] ?? [] }
 
     /// The look for agents on this connection. It finds their programs by name and runs nothing.
-    /// Nil where it can't: no shell pane, Windows, and on cellular once an agent is known.
+    /// Nil where it can't: no shell pane, Windows, and once an agent is known on cellular, where the lists cost
+    /// data, or on a slow link.
     func agentLook() -> AgentLook? {
         if let look = lastAgentLook, look.serial == connectionSerial { return look }
-        guard TaskMessage.isUnix(platform), !gatesSync || knownAgents.isEmpty, !localShells.isEmpty,
+        guard TaskMessage.isUnix(platform), !(control.onExpensivePath || control.linkIsSlow) || knownAgents.isEmpty, !localShells.isEmpty,
               has(.listDir, host: capabilities.hostID) == true else { return nil }
         let look = AgentLook(serial: connectionSerial)
         lastAgentLook = look

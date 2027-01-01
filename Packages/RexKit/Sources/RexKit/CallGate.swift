@@ -2,9 +2,10 @@ import Foundation
 
 /// Lets at most `limit` of a connection's sync calls be under way at once, in the order they
 /// were asked for. A sync sends one call for every session and three for every pane in one
-/// turn: a hundred requests and their answers at once. On cellular that goes through the
-/// phone's tunnel ahead of the pane on screen, so there the app sends them through this gate,
-/// four at a time, the tab on screen first. On Wi-Fi the app does not use it.
+/// turn: a hundred requests and their answers at once. On a slow link those go ahead of the pane on
+/// screen and of what the person types, so there the app sends them through this gate, the tab on
+/// screen first: four at a time, and up to sixteen as the link shows that it can take them
+/// (`RexControl.callWidth`). On a fast link the app does not use it.
 ///
 /// Only the reads of a sync wait here. What the user does (typing, a tap, an action) never does.
 /// A read made for what the user is typing (`Priority.user`) starts at once, however many sync
@@ -16,7 +17,13 @@ import Foundation
 /// the gate needs no timer.
 @MainActor
 public final class CallGate {
-    public let limit: Int
+    /// How many may be under way. Raised, those that wait start in this turn; lowered, those under way end first.
+    public var limit: Int {
+        didSet {
+            limit = max(1, limit)
+            admit()
+        }
+    }
     /// Sync calls under way now, and the most there have been at once.
     public private(set) var inFlight = 0
     public private(set) var peak = 0

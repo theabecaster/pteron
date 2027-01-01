@@ -171,7 +171,7 @@ extension ServerConnection {
     func readPorts(session sid: String, block bid: String) async {
         let serial = connectionSerial
         do {
-            // On cellular the ports' reads share the sync's four (`syncCalls`); on Wi-Fi they
+            // On a slow link the ports' reads share the sync's gate (`syncCalls`); on a fast one they
             // keep their own width.
             let ask: @MainActor () async throws -> JSONObject? = {
                 guard self.mayRead(on: serial) else { return nil }

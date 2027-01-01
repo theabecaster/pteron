@@ -136,6 +136,7 @@ final class EarlyPictureHostTests: XCTestCase {
         host.early.make = { maker.asked.append(($0, $1, $2)) }
         host.early.later = { _, _ in looks += 1 }
 
+        rig.fake.slowDown(to: 0.2)
         server.start()
         control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
         await wait("the stream to ask for its ticket") { rig.fake.count("data.connect") >= 1 && stream.isFenced }
@@ -150,9 +151,14 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertEqual(maker.asked.count, 1)
         XCTAssertEqual(looks, 0)
 
+        // A fast 5G: whether it carries the history fast too shows only as the history comes.
+        rig.fake.slowDown(to: 0)
+        _ = try? await control.call("session.list")
+        await wait("a fast answer") { !control.linkIsSlow }
+        XCTAssertNil(host.early.linkIsSlow())
         control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
         _ = try? await control.call("session.list")
-        await wait("a fast answer") { host.early.linkIsSlow() == false }
+        await wait("Wi-Fi") { host.early.linkIsSlow() == false }
     }
 
     /// The snapshot up to READY.
@@ -221,6 +227,28 @@ final class EarlyPictureHostTests: XCTestCase {
             XCTAssertEqual(clock.looks, 0)
             clock.pass(5)
             XCTAssertEqual(p.maker.asked.count, slow ? 1 : 0)
+            p.host.stop()
+            p.host.removeFromSuperview()
+        }
+    }
+
+    /// The link turns out to be fast while the picture is drawn: it shows only if the history is late after all.
+    func testAPictureMadeForASlowLinkDoesNotShowOnceTheLinkIsFast() async throws {
+        for known in [nil, false] as [Bool?] {
+            let p = try await pane(slow: true), clock = Clock(p.host)
+            begin(p)
+            XCTAssertEqual(p.maker.asked.count, 1)
+            p.host.early.linkIsSlow = { known }
+            p.maker.answer()
+            XCTAssertFalse(p.host.showsPicture)
+            clock.pass(0.4)
+            XCTAssertEqual(p.maker.asked.count, 1)
+            clock.pass(1)
+            XCTAssertEqual(p.maker.asked.count, known == nil ? 2 : 1, "nothing of the history came")
+            if known == nil {
+                p.maker.answer()
+                XCTAssertTrue(p.host.showsPicture)
+            }
             p.host.stop()
             p.host.removeFromSuperview()
         }

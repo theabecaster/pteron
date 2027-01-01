@@ -131,8 +131,10 @@ public struct ReconnectPolicy: Sendable, Equatable {
     /// rate, or a live host looks silent (`BlobChunks`).
     public var slowestRate: Double = 8 * 1024
 
-    /// How many of a sync's reads may be under way at once on one connection (`CallGate`).
+    /// How many of a sync's reads may be under way at once on one slow connection (`CallGate`): until it has shown
+    /// that it can take more, and at most (`RexControl.callWidth`).
     public var syncCalls = 4
+    public var syncCallsMost = 16
 
     /// The values in use.
     public static let standard = ReconnectPolicy()

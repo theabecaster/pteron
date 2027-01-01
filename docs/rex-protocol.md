@@ -16,8 +16,8 @@ app relies on; update it when you use a new method or event.
   (`kind`, `platform`, `name` "Pteron", `version`, `label` = device name) and
   `reconnect_token` when resuming, and no `api_min_revision` (see API revisions). The server
   answers `welcome` with `client.id`, `client.reconnect_token`, `limits.max_message_bytes` and
-  the revisions. A welcome that answers a hello with a token also says `resumed`: true when the
-  server continued the client (same ID, attachments and streams), false or left out when it
+  the revisions. A welcome that answers a hello with a token also has `client.resumed`: true when the
+  server continued the client (same ID, attachments and streams), left out (Rex 1.0.1) or false when it
   started a new one with a new ID (the token was unknown or expired). The app counts the new
   clients (`RexControl.clientGeneration`): a pane's stream opened under an earlier client is not
   resumed (docs/terminal.md, Reconnect). A welcome that doesn't name

@@ -2152,7 +2152,7 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertNil(OfflineAction.secondary(for: .updateServer))
     }
 
-    // MARK: A sync's reads: all at once on Wi-Fi, four at a time on cellular
+    // MARK: A sync's reads: all at once on a fast link, in turns on a slow one
 
     private static let metaReads = ["program_status", "title", "process"]
 
@@ -2175,8 +2175,10 @@ final class ServerEventsTests: XCTestCase {
         return rig
     }
 
-    /// The phone moves to cellular, as `NetworkWatch` tells the connection.
-    private func cellular(_ rig: Rig, _ on: Bool = true) {
+    /// The phone moves to cellular, as `NetworkWatch` tells the connection: 3G, whose every answer takes a fifth
+    /// of a second.
+    private func on3G(_ rig: Rig, _ on: Bool = true) {
+        rig.fake.slowDown(to: on ? 0.2 : 0)
         rig.server.control.pathChanged(satisfied: true, expensive: on, interfaceChanged: false)
     }
 
@@ -2193,17 +2195,19 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(rig.server.views.count, 8)
     }
 
-    /// On cellular at most four are under way, the session on screen first, and every read is
+    /// On a slow link the reads take turns, sixteen at most, the session on screen first, and every read is
     /// still made.
-    func testOnCellularASyncKeepsAtMostFourReadsUnderWayAndReadsTheSessionOnScreenFirst() async throws {
+    func testOnASlowLinkASyncsReadsTakeTurnsAndTheSessionOnScreenComesFirst() async throws {
         let rig = try await eightSessions()
         defer { rig.stop() }
-        cellular(rig)
+        on3G(rig)
+        XCTAssertEqual(rig.server.syncCalls.limit, 4, "the link has shown nothing yet")
         XCTAssertTrue(rig.server.gatesSync)
         rig.fake.forget()
         await rig.server.bootstrap()
-        XCTAssertEqual(rig.server.syncCalls.limit, 4)
-        XCTAssertEqual(rig.server.syncCalls.peak, 4, "four at a time, never more")
+        XCTAssertEqual(rig.server.syncCalls.limit, rig.server.control.callWidth)
+        XCTAssertGreaterThanOrEqual(rig.server.syncCalls.peak, 4)
+        XCTAssertLessThanOrEqual(rig.server.syncCalls.peak, 16, "never more")
         XCTAssertEqual(rig.server.syncCalls.total, 8 + 48)
         XCTAssertEqual(rig.server.syncCalls.inFlight, 0)
         XCTAssertEqual(rig.fake.count("session.attach"), 8)
@@ -2219,22 +2223,22 @@ final class ServerEventsTests: XCTestCase {
     func testAChangeOfPathInTheMiddleOfASyncStrandsNoRead() async throws {
         let rig = try await eightSessions()
         defer { rig.stop() }
-        cellular(rig)
+        on3G(rig)
         rig.fake.forget()
         let server = rig.server
         let sync = Task { @MainActor in await server.bootstrap() }
         _ = await eventually { self.metaCount(rig) >= 6 }
         XCTAssertLessThan(metaCount(rig), 48, "reads still wait")
-        cellular(rig, false)
+        on3G(rig, false)
         await sync.value
         XCTAssertEqual(metaCount(rig), 48, "every one was made")
         XCTAssertEqual(rig.server.syncCalls.inFlight, 0)
-        XCTAssertEqual(rig.server.syncCalls.peak, 4)
+        XCTAssertLessThanOrEqual(rig.server.syncCalls.peak, 16)
         // And back on cellular in the middle of a Wi-Fi sync: that one is not gated either way.
         rig.fake.forget()
         let wifi = Task { @MainActor in await server.bootstrap() }
         _ = await eventually { rig.fake.count("session.attach") >= 1 }
-        cellular(rig)
+        on3G(rig)
         await wifi.value
         XCTAssertEqual(rig.fake.count("session.attach"), 8)
         XCTAssertEqual(rig.server.syncCalls.inFlight, 0)
@@ -2245,7 +2249,7 @@ final class ServerEventsTests: XCTestCase {
     func testReadsThatWaitedOnALostConnectionAreNotSentOnTheNextOne() async throws {
         let rig = try await eightSessions()
         defer { rig.stop() }
-        cellular(rig)
+        on3G(rig)
         rig.fake.forget()
         let server = rig.server
         let sync = Task { @MainActor in await server.bootstrap() }
@@ -2266,7 +2270,7 @@ final class ServerEventsTests: XCTestCase {
         // Each sync on the new connection makes 8 attaches and 48 reads of its own.
         let syncs = (rig.fake.count("session.attach") - 8) / 8
         XCTAssertGreaterThanOrEqual(syncs, 1)
-        XCTAssertLessThanOrEqual(metaCount(rig), before + 4 + 48 * syncs,
+        XCTAssertLessThanOrEqual(metaCount(rig), before + 16 + 48 * syncs,
                                  "the lost sync's waiting reads were dropped, not sent")
     }
 

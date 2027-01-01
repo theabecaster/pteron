@@ -130,7 +130,15 @@ public final class RexControl {
     private var pending: [String: (Result<DecodedJSON, Error>) -> Void] = [:]
     /// When each of those calls was sent, by request id: the watchdog waits on the oldest. And
     /// whether it can answer at length (`BlockCall.answersAtLength`): a ping then waits longer.
-    private var sentAt: [String: (at: Date, long: Bool)] = [:]
+    private var sentAt: [String: Sent] = [:]
+    private struct Sent {
+        var at: Date
+        var long: Bool
+        /// For the link's speed: when it left, how many calls were out with it, and whether its time is a program's.
+        var left: Double
+        var out: Int
+        var asksProgram: Bool
+    }
     private var nextID = 0
     private var reconnectToken: String?
     private var welcomeWaiter: CheckedContinuation<Void, Error>?
@@ -210,22 +218,27 @@ public final class RexControl {
     private struct BeforeAttempt {
         var lastAttempt: Date?
     }
-    /// The path the phone is on is cellular or a hotspot, as last told (`pathChanged`): the
-    /// longer deadlines apply.
+    /// The path the phone is on is cellular or a hotspot, as last told (`pathChanged`). For what costs money or data,
+    /// and for the longer deadlines: how fast such a path answers now says nothing about a hole in it a moment later.
+    /// What is only held back for the sake of speed asks `linkIsSlow`.
     public var onExpensivePath: Bool { pathExpensive }
-    /// Every round trip shows on this link: the path is cellular or a hotspot, or the server took
-    /// `slowAnswer` or longer to answer this socket's hello, or the ping after a change of route. The first
-    /// call that is answered faster clears the second, so one late packet at the start doesn't slow a
-    /// fast link down. The one place that says so.
-    public var linkIsSlow: Bool { pathExpensive || answeredSlowly }
-    static let slowAnswer: TimeInterval = 0.1
+    /// Every round trip shows on this link, by the ones measured on it (`LinkSpeed`); until one was, by its path:
+    /// cellular and a hotspot count as slow. The one place that says so.
+    public var linkIsSlow: Bool { link.isSlow ?? pathExpensive }
+    /// How many reads of a sync this connection takes at once (`CallGate.limit`). On a slow link twice as many as came
+    /// back together without waiting for each other, so a thin one stays narrow and 3G is at its most after two round trips.
+    public var callWidth: Int {
+        linkIsSlow ? min(max(policy.syncCalls, 2 * link.together), policy.syncCallsMost) : policy.syncCallsMost
+    }
+    /// `callWidth` is another one now.
+    public var onCallWidth: ((Int) -> Void)?
     nonisolated static let protocolName = "rex.control.v1"
-    private var answeredSlowly = false
-    /// When the route changed, until a ping sent since then has said whether the new one is slow.
-    private var routeChangedAt: Date?
+    private var link = LinkSpeed()
+    /// The route changed, and no ping sent since then was answered.
+    private var routeIsNew = false
     /// When the socket had taken the hello: it does once it is open, so its setup doesn't count.
-    private var helloTaken: Date?
-    /// One fresh snapshot at a time for this host while the path is expensive (`SnapshotTurns`).
+    private var helloTaken = Moment()
+    /// One fresh snapshot at a time for this host while the link is slow (`SnapshotTurns`).
     let snapshotTurns = SnapshotTurns()
     /// When anything last came in on the socket.
     private var lastInbound = Date.distantPast
@@ -457,14 +470,13 @@ public final class RexControl {
             clientGeneration += 1
         }
         let helloText = JSONCodec.encode(Self.hello(client: client, reconnectToken: reconnectToken))
-        helloTaken = nil
-        answeredSlowly = false
-        routeChangedAt = nil
+        let taken = Moment(), clock = clock
+        helloTaken = taken
+        routeIsNew = false
+        measure { $0.connects(at: clock.uptime) }
         t.send(.string(helloText)) { err in
-            Task { @MainActor in
-                if let err { return self.handleDrop(gen: gen, failure: self.failure(err, t)) }
-                if gen == self.generation { self.helloTaken = self.clock.now }
-            }
+            guard let err else { return taken.came(at: clock.uptime) }
+            Task { @MainActor in self.handleDrop(gen: gen, failure: self.failure(err, t)) }
         }
         // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it. A
         // computer that sends no byte gets the plain deadline. A launch dials before the phone's path is
@@ -560,9 +572,10 @@ public final class RexControl {
         let shared = transport?.heard ?? 0 > 0
         let heard = arrived(shared: shared)
         pingSerial += 1
-        let id = pingSerial, asked = clock.now
+        let id = pingSerial, asked = clock.uptime, clock = clock
         pingOut = id
         t.sendPing { [weak self] err in
+            let came = clock.uptime
             Task { @MainActor in
                 guard let self, self.pingOut == id else { return }
                 self.pingOut = nil
@@ -572,11 +585,14 @@ public final class RexControl {
                     self.lastInbound = self.clock.now
                     onPong?()
                     self.endPongWaits()
-                    self.measureRoute(asked: asked)
+                    self.measure { $0.answered(sentAt: asked, at: came) }
+                    guard self.routeIsNew else { return }
+                    // One from before the route changed says nothing about the new route.
+                    if self.link.counts(sentAt: asked) { self.routeIsNew = false } else { self.checkLiveness() }
                 }
             }
         }
-        Task { @MainActor [weak self, clock, policy] in
+        Task { @MainActor [weak self, policy] in
             var heard = heard, toldStreams = false
             var wait = PongWait(shared ? .shared : atReturn ? .atReturn : .ordinary, deadline: deadline, policy: policy)
             while let step = wait.next(longCall: self?.sentAt.values.contains { $0.long } ?? false) {
@@ -599,12 +615,13 @@ public final class RexControl {
         }
     }
 
-    /// The pong of a ping sent at `asked` came. One from before the route changed says nothing about the new route.
-    private func measureRoute(asked: Date) {
-        guard let changed = routeChangedAt else { return }
-        guard asked >= changed else { return checkLiveness() }
-        routeChangedAt = nil
-        answeredSlowly = clock.now.timeIntervalSince(asked) >= Self.slowAnswer
+    /// The one way the link's measure changes, so that what goes by it follows in the same turn: nobody waits a turn
+    /// on a link that is fast now, and the gate takes its width.
+    private func measure(_ change: (inout LinkSpeed) -> Void) {
+        let wasSlow = linkIsSlow, width = callWidth
+        change(&link)
+        if wasSlow, !linkIsSlow { snapshotTurns.openUp() }
+        if callWidth != width { onCallWidth?(callWidth) }
     }
 
     /// A ping has no pong by its deadline and waits on. One busy socket may be all that keeps it
@@ -688,23 +705,29 @@ public final class RexControl {
     }
 
     private func receiveLoop(_ t: any ControlSocket, gen: Int) {
-        t.receive { [weak self] result in
+        t.receive { [weak self, clock] result in
+            let came = clock.uptime
+            var size = 0
             // Decode here, on URLSession's queue: a screen-read reply is up to ~1 MB and takes
             // milliseconds to parse. Order is kept because the next receive starts only after this
             // message is handled on the main actor.
             let parsed = result.map { msg -> DecodedJSON? in
                 switch msg {
-                case .string(let s): return JSONCodec.decode(s).map(DecodedJSON.init)
-                case .data(let d): return JSONCodec.decode(d).map(DecodedJSON.init)
+                case .string(let s):
+                    size = s.utf8.count
+                    return JSONCodec.decode(s).map(DecodedJSON.init)
+                case .data(let d):
+                    size = d.count
+                    return JSONCodec.decode(d).map(DecodedJSON.init)
                 @unknown default: return nil
                 }
             }
-            Task { @MainActor in
+            Task { @MainActor [size] in
                 guard let self, gen == self.generation else { return }
                 switch parsed {
                 case .success(let m):
                     self.lastInbound = self.clock.now
-                    if let m = m?.value as? JSONObject { self.handle(m) }
+                    if let m = m?.value as? JSONObject { self.handle(m, cameAt: came, size: size) }
                     self.receiveLoop(t, gen: gen)
                 case .failure(let err):
                     self.handleDrop(gen: gen, failure: self.failure(err, t))
@@ -1100,16 +1123,17 @@ public final class RexControl {
         // cellular.
         let moved = interfaceChanged || expensive != pathExpensive
         pathSatisfied = satisfied
-        pathExpensive = expensive
+        measure {
+            if moved { $0.rerouted(at: clock.uptime, kindChanged: expensive != pathExpensive) }
+            pathExpensive = expensive
+        }
         if satisfied { beganWithoutPath = nil }
         if moved { notifyRoute() }
-        // Off cellular: panes start together again, and none is left waiting a turn.
-        if !expensive { snapshotTurns.openUp() }
         guard wantConnected else { return }
         guard satisfied else { cancelRetry(); return }
         if state == .connected {
             if interfaceChanged {
-                routeChangedAt = clock.now
+                routeIsNew = true
                 checkLiveness()
             }
         } else if interfaceChanged {
@@ -1335,7 +1359,7 @@ public final class RexControl {
         for (_, c) in p { c(.failure(err)) }
     }
 
-    private func handle(_ m: JSONObject) {
+    private func handle(_ m: JSONObject, cameAt came: Double, size: Int) {
         guard let type = m.str("type") else { return }
         // Nothing counts before the welcome, and there is one.
         guard (state == .connected) != (type == "welcome") else { return }
@@ -1380,7 +1404,7 @@ public final class RexControl {
             awaitsVerdict = false
             lastGood = clock.now
             lastInbound = clock.now
-            answeredSlowly = helloTaken.map { clock.now.timeIntervalSince($0) >= Self.slowAnswer } ?? false
+            if let taken = helloTaken.at { measure { $0.answered(sentAt: taken, at: came) } }
             governor.welcomed(governorID)
             startPings(gen: generation)
             state = .connected
@@ -1388,7 +1412,11 @@ public final class RexControl {
             welcomeWaiter = nil
         case "response":
             guard let id = m.str("id"), let c = pending.removeValue(forKey: id) else { return }
-            if let sent = sentAt.removeValue(forKey: id), clock.now.timeIntervalSince(sent.at) < Self.slowAnswer { answeredSlowly = false }
+            if let sent = sentAt.removeValue(forKey: id) {
+                measure {
+                    $0.answered(sentAt: sent.left, at: came, out: sent.out, mayBeLong: sent.asksProgram || size >= LinkSpeed.shortAnswer)
+                }
+            }
             if let e = m.obj("error") {
                 c(.failure(RexError(code: e.str("code") ?? "internal", message: e.str("message") ?? "error", status: e.int("status") ?? 500)))
             } else {
@@ -1601,7 +1629,8 @@ public final class RexControl {
             return
         }
         pending[id] = answer
-        sentAt[id] = (clock.now, BlockCall.answersAtLength(method, payload))
+        sentAt[id] = Sent(at: clock.now, long: BlockCall.answersAtLength(method, payload), left: clock.uptime, out: pending.count,
+                          asksProgram: method == "client.perform")
         armWatchdog()
         t.send(.string(text)) { err in
             guard let err else { return }
