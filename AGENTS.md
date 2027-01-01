@@ -85,7 +85,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   launch starts first), `ComputerOrder` (moving a computer in the list), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
-  `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
+  `TabsAhead` (loads the tabs of the open session before they are opened, by `AheadPolicy`; docs/terminal.md, Parking), `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
   watch), `GlanceActions` (answers the watch's Enter and Interrupt: status read, guard, one
   write), `AgentReport` (what an agent's row showed, which its swipe's Enter and Interrupt are
   held to), `SeenResults` (which finished agents the person has looked at; docs/architecture.md,

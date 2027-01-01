@@ -41,7 +41,7 @@ public enum RexAPI {
 
     /// The server's own revision from which a terminal's snapshot is known to be taken as the HELLO arrives, not
     /// before (docs/rex-protocol.md, The snapshot's moment).
-    static let snapshotAtHello = 24
+    public static let snapshotAtHello = 24
 
     /// The revision that split a window's zoom in two (`tiled_zoomed_block_id`).
     public static let zoomsApart = 21

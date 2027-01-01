@@ -667,6 +667,15 @@ struct ParkWatcher: View {
         var synced: Set<UUID>
     }
 
+    /// What decides which panes are loaded ahead, as far as no pane says it itself (`TabsAhead`).
+    private struct Ahead: Equatable {
+        var selection: Selection?
+        var tabs: [String: String]
+        var hides: Bool
+        var lowData: Bool
+        var online: Set<UUID>
+    }
+
     var body: some View {
         let facts = Facts(selected: Set(model.windows.compactMap { $0.selection?.serverID }), servers: Set(model.servers.map(\.id)),
                           sessions: Dictionary(model.servers.filter { $0.phase == .online }.map { ($0.id, Set($0.sessions.map(\.id))) },
@@ -689,6 +698,9 @@ struct ParkWatcher: View {
                 model.pool.expensiveNetwork = { expensive }
                 model.pool.settleWarm()
             }
+            .onChange(of: model.ahead.map { Ahead(selection: model.front.selection, tabs: $0.tabs(), hides: model.lock.hides,
+                                                  lowData: model.network?.snapshot.constrained ?? false, online: Set(facts.sessions.keys)) },
+                      initial: true) { model.ahead?.lookSoon() }
     }
 }
 

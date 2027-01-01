@@ -561,6 +561,8 @@ final class AppModel {
     /// The panes' terminals, one host for each pane, whatever root shows it.
     @ObservationIgnored let pool: TerminalHostPool
     @ObservationIgnored let fonts: TerminalFonts
+    /// Loads the tabs of the open session before they are opened. Nil in an app that connects to nothing.
+    @ObservationIgnored private(set) var ahead: TabsAhead?
     /// The messages sent to agents, to use again.
     @ObservationIgnored let messages: RecentMessages
     /// What other apps share to an agent, on its way to the agent's draft.
@@ -696,7 +698,10 @@ final class AppModel {
         self.glance.anyLive = { [weak self] in self?.servers.contains { GlanceSource.link($0) == .live } ?? false }
         connectActions(mode)
         connectLock()
-        if connect { rebuildServers() }
+        if connect {
+            ahead = TabsAhead(model: self)
+            rebuildServers()
+        }
         if connect, prefs.navigation == .sidebar {
             front.launchHold = Self.launchHasTab(last: prefs.lastSelection, servers: servers.map(\.id), autoOpen: Self.isTestLaunch)
         }
@@ -867,6 +872,10 @@ final class AppModel {
         s.shownSession = { [weak self, weak s] in
             guard let self, let sel = self.front.selection ?? self.prefs.lastSelection, sel.serverID == s?.id else { return nil }
             return sel.sessionID
+        }
+        s.loadsAhead = { [weak self, weak s] in s.flatMap { self?.ahead?.wantsLink(of: $0) } ?? false }
+        s.control.inputActivity.onTyped = { [weak self, weak s] in
+            if let s { self?.ahead?.typed(on: s) }
         }
         s.savedSessions = { [weak self, weak s] in s.flatMap { self?.lastTab.sessions(of: $0).map(\.id) } ?? [] }
         s.keymap.actionsRead = { [weak self] in self?.actionList.changed() }

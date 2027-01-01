@@ -109,6 +109,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   root's pane takes it in time, else it runs out and the palette's hold ends.
 - `HostFactory` makes a pane's terminal with what it needs of the app, for a view or before there is one. Its closures
   look up the window that shows the pane when they run.
+- `TabsAhead` loads the tabs of the open session into the pool before a view asks for them. `ParkWatcher` in the root tells it
+  which they are, the pool what becomes of them, and `AppWindows` and the streams what the person does.
 - The pool outlives every root, so a terminal kept off screen holds no view: it gives up the view's
   callbacks when it has settled, and the container that shows it next gives its own
   (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's
