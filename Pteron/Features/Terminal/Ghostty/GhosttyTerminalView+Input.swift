@@ -213,7 +213,7 @@ extension GhosttyTerminalView {
         }
         guard let engineDelegate else { return }
         guard gained else {
-            if engineDelegate.engineSendReport(report) { programFocus.told(false) }
+            if engineDelegate.engineSendReport(report) { programFocus.toldLoss() }
             return
         }
         // A write of its own, never joined with a click, and timed from the moment it leaves:

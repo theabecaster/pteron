@@ -483,7 +483,11 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     told nothing.
   - A pane whose `CSI I` never left, as one that was dropped, never says `CSI O` (`ProgramFocus.tellsLoss`), also as its fence comes
     down or its stream is back after a drop: its program may be in use at the computer. Such a pane is one of
-    a split that was never the active one, or one left before its stream was current.
+    a split that was never the active one, or one left before its stream was current. A `CSI O` that was handed on
+    once is said again each time the fence comes down, as it may have been lost with the connection; also where the
+    `CSI I` before it was lost with it.
+  - Not built: a `CSI I` counts as sent when it is handed on. One that the connection then refuses, or a quiet fence
+    drops from the queue, still lets its `CSI O` go.
   - The right to write the pasteboard (OSC 52) asks the same question, so a covered pane has
     neither.
 - **A file send** waits for the fence, then goes: the user picked a file, not a place on screen
