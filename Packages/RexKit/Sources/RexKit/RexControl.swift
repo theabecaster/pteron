@@ -467,16 +467,13 @@ public final class RexControl {
             }
         }
         // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it. A
-        // computer that sends no byte gets the plain deadline.
-        let plain = policy.connectDeadline(expensive: pathExpensive)
-        let deadline = ProgressWait(seconds: plain,
+        // computer that sends no byte gets the plain deadline. A launch dials before the phone's path is
+        // reported: cellular gets its longer one all the same.
+        let deadline = ProgressWait(seconds: { self.policy.connectDeadline(expensive: self.pathExpensive) },
                                     cap: policy.connectDeadlineHeard) { [weak transport] in transport?.heard ?? 0 }
         welcomeDeadline?.cancel()
         welcomeDeadline = Task { @MainActor in
             await deadline.run { await self.clock.sleep(seconds: $0) }
-            // A launch dials before the phone's path is reported: cellular gets its longer deadline all the same.
-            let more = self.policy.connectDeadline(expensive: self.pathExpensive) - plain
-            if more > 0, !Task.isCancelled { await self.clock.sleep(seconds: more) }
             guard !Task.isCancelled else { return }
             if self.state == .connecting, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
         }
@@ -496,9 +493,12 @@ public final class RexControl {
         onAttempt?(trigger)
         old.cancel()
         generation += 1
+        let gen = generation
         // Said again, so the connection log gets this socket as its own line.
         state = .connecting
-        startSocket(transport, gen: generation)
+        // Whoever heard of it may have ended the attempt.
+        guard gen == generation else { return }
+        startSocket(transport, gen: gen)
     }
 
     /// The hello: the newest revision this client speaks and no minimum, so the server picks the
@@ -838,7 +838,7 @@ public final class RexControl {
             if delay > 0 { await clock.sleep(seconds: delay) }
             guard let self, !Task.isCancelled else { return }
             self.retryTask = nil
-            await self.scheduled(trigger)
+            self.scheduled(trigger)
         }
     }
 
@@ -861,11 +861,11 @@ public final class RexControl {
 
     /// A wait ended, or a trigger asked within the budget: the governor says whether the attempt
     /// goes now, later, or not while the breaker is open.
-    private func scheduled(_ trigger: AttemptTrigger) async {
+    private func scheduled(_ trigger: AttemptTrigger) {
         guard task == nil, !starting else { return }
         if trigger == .user {
             starting = true
-            await tapped()
+            tapped()
             return
         }
         guard mayRetry else { return }
@@ -882,7 +882,7 @@ public final class RexControl {
         switch governor.request(governorID, exempt: exempt, now: clock.now.timeIntervalSinceReferenceDate) {
         case .go:
             starting = true
-            await attempt(trigger)
+            attempt(trigger)
         case .wait(let seconds):
             plan(after: seconds, trigger)
         case .held:
@@ -897,12 +897,12 @@ public final class RexControl {
     func slotFreed() {
         guard let trigger = queuedTrigger else { return }
         queuedTrigger = nil
-        Task { @MainActor in await self.scheduled(trigger) }
+        Task { @MainActor in self.scheduled(trigger) }
     }
 
     /// The user's attempt: past the breaker, the budget, the floor and the path monitor, but not
     /// past the count of attempts under way. With that full it waits for room.
-    private func tapped() async {
+    private func tapped() {
         guard wantConnected, state != .connected, task == nil, !suspended || policy.worksInBackground else {
             starting = false
             return
@@ -910,7 +910,7 @@ public final class RexControl {
         switch governor.requestTap(governorID) {
         case .go:
             isHeld = false
-            await attempt(.user)
+            attempt(.user)
         case .queued:
             starting = false
             queuedTrigger = .user
@@ -920,7 +920,7 @@ public final class RexControl {
     }
 
     /// One attempt that is not `connect()`'s. Not private: a test runs it at the moment it wants.
-    func attempt(_ trigger: AttemptTrigger) async {
+    func attempt(_ trigger: AttemptTrigger) {
         // Nothing opens in the background, an attempt that was let through a moment ago included.
         guard !suspended || policy.worksInBackground else {
             starting = false
@@ -928,12 +928,8 @@ public final class RexControl {
             return
         }
         starting = true
-        do {
-            try openSocket(trigger)
-            try await welcome()
-        } catch {
-            // Already handled: `handleDrop` recorded it and planned the next try, if any.
-        }
+        // A failure is handled already: `handleDrop` recorded it and planned the next try, if any.
+        try? openSocket(trigger)
     }
 
     /// The episode is over: the welcome arrived, or the connection is not wanted.
@@ -981,10 +977,10 @@ public final class RexControl {
             cancelRetry()
             isHeld = false
             starting = true
-            Task { @MainActor in await self.tapped() }
+            Task { @MainActor in self.tapped() }
         case .budgeted:
             cancelRetry()
-            Task { @MainActor in await self.scheduled(trigger) }
+            Task { @MainActor in self.scheduled(trigger) }
         case .after(let left):
             // A wait that ends sooner is left to make the attempt.
             if retryTask != nil, let at = nextAttemptAt, at <= clock.now.addingTimeInterval(left) { return }
@@ -1047,7 +1043,7 @@ public final class RexControl {
     /// when the control socket dies. Nil when the address is invalid, and on the sample computer.
     public func makeTunnelSession() -> TunnelSession? {
         let made = transport?.tunnelSession(handshakeDeadline: { [weak self] in
-            self?.dataHandshakeWait.seconds ?? ReconnectPolicy.standard.connectDeadline
+            self?.dataHandshakeWait.seconds() ?? ReconnectPolicy.standard.connectDeadline
         }, gate: { [weak self] in
             guard let self else { return false }
             return self.state == .connected && !self.holdsData

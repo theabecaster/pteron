@@ -1239,7 +1239,7 @@ public final class TerminalStream {
     /// arrives. Rex sends one in messages of 65,536 bytes, and nothing shows of a message before it
     /// is whole: 8 s at 8 KB/s.
     private func silence(_ plain: Duration) -> Duration {
-        snapshotState == .none ? plain : max(plain, .seconds(control.dataHandshakeWait.seconds))
+        snapshotState == .none ? plain : max(plain, .seconds(control.dataHandshakeWait.seconds()))
     }
 
     /// Drops the checked socket if it stays silent for `first`. While its bytes come, its pong is

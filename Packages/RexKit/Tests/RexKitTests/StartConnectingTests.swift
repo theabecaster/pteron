@@ -103,6 +103,18 @@ final class StartConnectingTests: XCTestCase {
         XCTAssertEqual(control.state, .connected)
     }
 
+    /// The same when the attempt says again that it connects, for the new socket of a changed route.
+    func testEndedByWhoHearsOfItsNewSocketItOpensNone() async {
+        control.startConnecting()
+        control.onStateChange = { [unowned self] in if $0 == .connecting { control.disconnect() } }
+        control.pathChanged(satisfied: true, expensive: true, interfaceChanged: true)
+        await pump()
+        XCTAssertEqual(sockets.count, 1)
+        XCTAssertEqual(control.state, .idle)
+        await clock.advance(by: 60)
+        XCTAssertEqual(sockets.count, 1)
+    }
+
     /// The rules for when a computer may be dialled are `connect()`'s.
     func testNothingIsDialledThatMayNotBe() async {
         // Only the person can mend it (over SSH).

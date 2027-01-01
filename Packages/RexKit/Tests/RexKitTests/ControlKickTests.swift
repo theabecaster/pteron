@@ -213,8 +213,8 @@ final class ControlKickTests: XCTestCase {
         sockets.last.welcome()
         _ = await first.value
         // A request that was let through before the welcome, and runs after it.
-        await control.attempt(.user)
-        await control.attempt(.foreground)
+        control.attempt(.user)
+        control.attempt(.foreground)
         await pump()
         XCTAssertEqual(sockets.count, 1)
         XCTAssertFalse(sockets.last.cancelled)
@@ -225,7 +225,7 @@ final class ControlKickTests: XCTestCase {
 
     func testAnAttemptThatBeginsWhileAnotherIsUnderWayOpensNothing() async {
         let first = await beginConnect()
-        await control.attempt(.user)
+        control.attempt(.user)
         XCTAssertEqual(sockets.count, 1)
         XCTAssertFalse(sockets.last.cancelled)
         sockets.last.welcome()
