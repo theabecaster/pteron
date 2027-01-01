@@ -542,8 +542,8 @@ public final class TerminalStream {
     public var onOpening: (@MainActor () -> Void)?
     private var isOpening = false
 
-    /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
-    /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
+    /// The pane is on screen. A pane that streams unseen sets it false: its starts take a turn, behind the panes on
+    /// screen (`SnapshotTurns`). A pane on screen never waits, so one that comes on
     /// screen while it waits its turn gives the place up and starts now.
     public var isOnScreen = true {
         didSet {
@@ -596,18 +596,35 @@ public final class TerminalStream {
     /// Parked, and the server can still go on with the stream where it stopped.
     public var canGoOn: Bool { isParked && canResume && clientSurvives }
 
-    /// This stream's place among its host's fresh starts on cellular: waiting, or holding the
-    /// turn until its snapshot ends. Nil on Wi-Fi, and whenever no fresh start is under way.
+    /// This stream's place among the starts of its host's panes off screen: waiting, or holding the
+    /// turn until its snapshot ends or its RESUME is answered. Nil whenever no such start is under way.
     private var snapshotTurn: SnapshotTurns.Turn?
 
-    /// Gives the turn back, if this stream has one. Called wherever a fresh start ends or is
-    /// given up: the snapshot's end or failure, a failed start, `stop()`, `park()`,
+    /// Gives the turn back, if this stream has one. Called wherever a start ends or is
+    /// given up: the snapshot's end or failure, a RESUME's answer, a failed start, `stop()`, `park()`,
     /// `restart()`, a newer start, a dropped socket, a dead host and the background.
     private func endSnapshotTurn() {
         guard let turn = snapshotTurn else { return }
         snapshotTurn = nil
         control.snapshotTurns.give(turn)
     }
+
+    /// Waits for this stream's turn. False when nothing is to follow: the stream moved on meanwhile, or the host may not
+    /// be asked now and the stream waits for that. Whatever moved it on gave the turn back. A pane that came on
+    /// screen gave its place up and goes on.
+    private func takesTurn(gen myGen: Int) async -> Bool {
+        let turn = SnapshotTurns.Turn()
+        snapshotTurn = turn
+        await control.snapshotTurns.take(turn)
+        guard myGen == gen, !stopped else { return false }
+        if mayOpen { return true }
+        endSnapshotTurn()
+        waitForControl()
+        return false
+    }
+
+    /// On screen, and not showing what its program shows: the starts off screen wait for it.
+    var isBehindOnScreen: Bool { isOnScreen && !isOver && !isCurrent }
     private var usesGhosttySnapshot: Bool { !ghosttySnapshotFailed }
 
     /// The server refused the HELLO or RESUME (REJECT).
@@ -2174,6 +2191,12 @@ public final class TerminalStream {
             isOpening = false
             onOpening?()
         }
+        // A pane on screen never waits here, nor one that is loaded ahead: who loads it counts them.
+        if !isOnScreen, wasShown {
+            // It would grow too old in the wait, with nobody to close it.
+            if control.snapshotTurns.mustWait { carried?.close(); carried = nil }
+            guard await takesTurn(gen: myGen) else { return }
+        }
         let epoch = connectEpoch
         sink?.streamStatus(.connecting)
         do {
@@ -2191,24 +2214,6 @@ public final class TerminalStream {
                 sink?.streamResized(cols: serverCols, rows: serverRows, owner: owner)
                 sink?.streamSnapshot(initial)
                 screenGiven()
-            }
-
-            // On a slow link, the panes that left the screen get their fresh snapshots one at a time
-            // (`SnapshotTurns`). A pane on screen never waits here, nor one that is loaded ahead: who loads it counts them.
-            if fromSnapshot, control.linkIsSlow, !isOnScreen, wasShown {
-                let turn = SnapshotTurns.Turn()
-                snapshotTurn = turn
-                // It would grow too old behind another's snapshot, with nobody to close it.
-                if control.snapshotTurns.isHeld { carried?.close(); carried = nil }
-                await control.snapshotTurns.take(turn)
-                // Whatever moved the stream on while it waited gave the turn back. A pane that
-                // came on screen gave its place up and goes on from here.
-                guard myGen == gen, !stopped else { return }
-                guard mayOpen else {
-                    endSnapshotTurn()
-                    waitForControl()
-                    return
-                }
             }
 
             // 2. Ticket, then the data WebSocket.
@@ -2752,11 +2757,14 @@ public final class TerminalStream {
     private func resume(gen myGen: Int) async {
         guard myGen == gen, !stopped, let tok = token else { return }
         guard mayOpen else { waitForControl(); return }
+        if !isOnScreen { guard await takesTurn(gen: myGen) else { return } }
         do {
             try await openData(hello: DataFrame.resumeHello(token: tok, received: received), gen: myGen, fresh: false)
+            if myGen == gen { endSnapshotTurn() }
         } catch {
             // Not after `stop()`, and not on top of a newer start.
             guard myGen == gen, !stopped else { return }
+            endSnapshotTurn()
             // No answer in time is not a refusal: the server may still have the stream.
             if error is HandshakeTimeout { return resumeTimedOut(gen: myGen) }
             if error is Refused { token = nil }

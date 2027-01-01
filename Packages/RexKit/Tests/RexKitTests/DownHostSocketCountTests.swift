@@ -35,6 +35,8 @@ final class DownHostSocketCountTests: XCTestCase {
             control.whenAttached(session, done)
         }
         func cancelAttachWait(_ id: Int) { control.cancelAttachWait(id) }
+        /// How the next sockets answer. Two hours: the server keeps a stream for a RESUME all through a test.
+        var plan = FakeLink.SocketPlan.welcome(keepMs: 7_200_000)
         /// The next tickets are refused: the pane's session is not attached on this connection.
         var conflicts = 0
         func observeConnected(_ body: @escaping @MainActor () -> Bool) { control.observeConnected(body) }
@@ -58,8 +60,7 @@ final class DownHostSocketCountTests: XCTestCase {
         }
 
         func openDataSocket(subprotocol: String) throws -> any StreamSocket {
-            // Two hours: the server keeps a stream for a RESUME all through the test.
-            let s = FakeSocket(.welcome(keepMs: 7_200_000))
+            let s = FakeSocket(plan)
             sockets.append(s)
             return s
         }

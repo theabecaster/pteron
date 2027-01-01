@@ -251,8 +251,12 @@ public final class RexControl {
         measure { $0.connects(at: 0); $0.answered(sentAt: 0, at: trip) }
     }
     #endif
-    /// One fresh snapshot at a time for this host while the link is slow (`SnapshotTurns`).
-    let snapshotTurns = SnapshotTurns()
+    /// The starts of this host's panes off screen, behind those on screen and one at a time (`SnapshotTurns`).
+    private(set) lazy var snapshotTurns: SnapshotTurns = {
+        let turns = SnapshotTurns()
+        turns.shownAreCurrent = { [weak self] in self?.streams.values.allSatisfy { $0.stream?.isBehindOnScreen != true } ?? true }
+        return turns
+    }()
     /// When anything last came in on the socket.
     private var lastInbound = Date.distantPast
     /// The ping that waits for its pong.
@@ -654,12 +658,10 @@ public final class RexControl {
         measure { $0.answered(sentAt: sent, at: came, bytes: bytes, mayBeLong: mayBeLong || behind, read: read) }
     }
 
-    /// The one way the link's measure changes, so that what goes by it follows in the same turn: nobody waits a turn
-    /// on a link that is fast now, and the gate takes its width.
+    /// The one way the link's measure changes, so that the gate takes its width in the same turn.
     private func measure(_ change: (inout LinkSpeed) -> Void) {
-        let wasSlow = linkIsSlow, width = callWidth
+        let width = callWidth
         change(&link)
-        if wasSlow, !linkIsSlow { snapshotTurns.openUp() }
         if callWidth != width { onCallWidth?(callWidth) }
     }
 
@@ -1419,6 +1421,7 @@ public final class RexControl {
         connectedObservers = []
         let kept = current.filter { $0() }
         connectedObservers = kept + connectedObservers
+        snapshotTurns.connected()
     }
 
     private func failAll(_ err: Error) {

@@ -1003,13 +1003,15 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   What the user does never waits at the gate.
 - **On a fast link nothing goes through the gate**, on Wi-Fi as on 5G: every attach in one turn, then every pane's reads
   in one turn, and the ports' reads at their own width of four (`portReadWidth`).
-- **On a slow link the unseen panes of a host get their fresh snapshots one at a time**
-  (`SnapshotTurns`, `TerminalStream.fullStart`): the fresh start of a pane that streams unseen
-  (`TerminalStream.isOnScreen` false) takes a turn and starts when the one before has its
-  snapshot. A pane on screen never takes a turn and never waits, and a pane that comes on screen
-  while it waits starts then. A RESUME takes no turn. The turn is given back when the snapshot
-  ends or fails, when the start fails, on `stop()`, `park()` and `restart()`, when the socket
-  drops, when the host dies and in the background; a link that is fast now ends every turn; and a turn
+- **The panes off screen come back behind those on screen, and one after another**, on every link
+  (`SnapshotTurns`, `TerminalStream.takesTurn`): a start of a pane that streams unseen
+  (`TerminalStream.isOnScreen` false), fresh or a RESUME, takes a turn. After a welcome no turn begins before every
+  pane on screen is current, or ten seconds have passed (`ShownFirstTests`); then each starts when the one before has its
+  snapshot, or the answer to its RESUME. A pane on screen never takes a turn and never waits, and a pane that comes on
+  screen while it waits starts then. Only the fresh start of a pane nobody has opened takes none: `TabsAhead` counts those,
+  and begins them only once the panes on screen are current. The turn is given back when the snapshot
+  ends or fails, when the RESUME is answered, when the start fails, on `stop()`, `park()` and `restart()`, when the socket
+  drops, when the host dies and in the background; and a turn
   ends by itself after the cellular connect deadline (15 s), with the stream left to go on beside
   the next (`StreamSnapshotTurnTests`).
 - **What a slow link pays for the gate:** a sync of P panes, and S sessions its answer lacks,
