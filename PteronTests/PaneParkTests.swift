@@ -958,6 +958,59 @@ final class PaneParkTests: XCTestCase {
         for host in [moves, there] { host.evict() }
     }
 
+    /// A tab whose history comes anew is left for another in the middle of it and opened again: it shows its old screen
+    /// meanwhile, holds nothing of what was cut, and comes back with its history, its claim and its held input whole.
+    func testATabThatIsLeftInTheMiddleOfItsLoadAndOpenedAgainIsWhole() async throws {
+        let source = GhosttyCore(cols: 40, rows: 10)
+        source.feed(Array(((0..<500).map { "line \($0)\r\n" }.joined() + "$ ").utf8))
+        source.sync()
+        let cut = try cutAtReady(try XCTUnwrap(source.encodeSnapshot()))
+        let link = ScriptedEchoLink(writeDelay: .zero, opening: cut.ready) { _ in await Task.yield() }
+        let pool = warmPool(), transport = FakeFitTransport()
+        let a = pooledHost(pool, key(1), transport: transport, sizing: .fit, trip: 0.3, link: link)
+        let b = pooledHost(pool, key(2), trip: 0.3)
+        a.leaveTiming = TerminalHost.LeaveTiming(settle: 30, claimGrace: 30, backgroundGrace: 0)
+        var notices: [TerminalStream.Notice] = []
+        a.stream.onFenceNotice = { notices.append($0) }
+        show(a)
+        await eventually { a.snapshot.count > 0 && transport.calls.count == 2 }
+        let size = try XCTUnwrap(a.claimWanted)
+        let rest = cut.rest + Array("\u{1b}_rex1;1;{\"type\":\"resize\",\"cols\":\(size.cols),\"rows\":\(size.rows)}\u{1b}\\".utf8)
+        link.deliver(rest)
+        await eventually { a.stream.isCurrent && a.hasScreen }
+        a.term.core.sync()
+        let shown = a.term.core.rowText(0)
+        XCTAssertTrue(shown.hasPrefix("line "), shown)
+        a.stream.restart()
+        await eventually { a.snapshot.count > 0 }
+        XCTAssertGreaterThan(a.snapshot.count, 0)
+        a.stream.send(text: "lost")
+        a.removeFromSuperview()
+        show(b)
+        b.stream.onOpening?()
+        XCTAssertTrue(a.isParked)
+        XCTAssertEqual(a.snapshot.count, 0, "what came of it is no use")
+        XCTAssertTrue(a.hasScreen)
+        a.term.core.sync()
+        XCTAssertEqual(a.term.core.rowText(0), shown)
+        XCTAssertEqual(notices, [.stillReconnecting])
+
+        b.removeFromSuperview()
+        show(a)
+        a.stream.send(text: "k")
+        await eventually { a.snapshot.count > 0 }
+        link.deliver(rest)
+        await eventually { a.stream.isCurrent }
+        XCTAssertTrue(a.stream.isCurrent)
+        a.term.core.sync()
+        XCTAssertEqual(a.term.core.encodeSnapshot().map { $0.count > cut.ready.count }, true, "the history is there")
+        XCTAssertFalse(transport.calls.contains("disown"), "its size stayed for the grace")
+        XCTAssertFalse(link.written.contains("lost"))
+        XCTAssertLessThanOrEqual(link.written.filter { $0 == "k" }.count, 1)
+        XCTAssertEqual(link.written.contains("k"), notices.count == 1, "sent, or said to be dropped")
+        for host in [a, b] { host.evict() }
+    }
+
     // MARK: A pane that is opened again while its old claim is out
 
     func testAPaneOpenedAgainTakesItOnceTheOldHostGaveItBack() {
