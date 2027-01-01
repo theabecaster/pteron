@@ -45,6 +45,11 @@ public final class ScriptedEchoLink {
     public var inputModeReads: Int { link.inputModeReads }
     /// The texts of the writes the stream sent, in order.
     public var written: [String] { link.written }
+    /// What a ping of the data socket waits for before its pong comes: nothing by default. A test holds it.
+    public var pong: @MainActor () async -> Void {
+        get { link.pong }
+        set { link.pong = newValue }
+    }
     /// The stream has opened its data socket: what `deliver` is given now arrives.
     public var isOpen: Bool { link.socket != nil }
 
@@ -67,6 +72,7 @@ public final class ScriptedEchoLink {
         var written: [String] = []
         var inputMode: (echo: Bool, canonical: Bool)?
         var inputModeReads = 0
+        var pong: @MainActor () async -> Void = {}
         var socket: Socket?
 
         init(writeDelay: Duration, opening: [UInt8], nonce: UInt64, sleep: @escaping @MainActor (Duration) async -> Void) {
@@ -114,7 +120,7 @@ public final class ScriptedEchoLink {
 
         func openDataSocket(subprotocol: String) throws -> any StreamSocket {
             socket?.close()
-            let s = Socket(opening: opening, nonce: nonce)
+            let s = Socket(opening: opening, nonce: nonce) { [weak self] in await self?.pong() }
             socket = s
             return s
         }
@@ -126,11 +132,13 @@ public final class ScriptedEchoLink {
     private final class Socket: StreamSocket {
         private let opening: [UInt8]
         private let nonce: UInt64
+        private let pong: @MainActor () async -> Void
         private var handshaken = false
 
-        init(opening: [UInt8], nonce: UInt64) {
+        init(opening: [UInt8], nonce: UInt64, pong: @escaping @MainActor () async -> Void) {
             self.opening = opening
             self.nonce = nonce
+            self.pong = pong
         }
         private var inbox: [Result<Data?, Error>] = []
         private var waiter: CheckedContinuation<Data?, Error>?
@@ -156,7 +164,7 @@ public final class ScriptedEchoLink {
 
         func close() { deliver(.failure(URLError(.cancelled))) }
         func abort() { deliver(.failure(URLError(.cancelled))) }
-        func ping() async throws {}
+        func ping() async throws { await pong() }
 
         func deliver(_ r: Result<Data?, Error>) {
             if let w = waiter {

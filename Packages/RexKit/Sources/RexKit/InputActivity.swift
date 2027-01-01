@@ -1,7 +1,7 @@
 import Foundation
 
 /// Which terminal streams on one control connection have typed input on its way: a write in
-/// flight or queued (`TerminalStream.hasPendingInput`). A long read on the same connection (a
+/// flight or queued (`TerminalStream.hasPendingInput`), and which panes a write that went past their stream (`writePast`). A long read on the same connection (a
 /// share of a pane's whole output) waits here before each request, so a keystroke's reply never
 /// queues behind more than one of the read's requests.
 ///
@@ -35,11 +35,13 @@ public final class InputActivity {
 
     public init() {}
 
-    /// True while some stream has input on its way.
-    public var busy: Bool { pending.values.contains { $0.stream != nil } }
+    /// True while some pane has input on its way.
+    public var busy: Bool { !past.isEmpty || pending.values.contains { $0.stream != nil } }
 
     /// The same for one pane.
-    public func busy(in block: String) -> Bool { pending.values.contains { (($0.stream as? TerminalStream)?.blockID ?? ($0.stream as? Expected)?.block) == block } }
+    public func busy(in block: String) -> Bool {
+        isWrittenPast(block) || pending.values.contains { (($0.stream as? TerminalStream)?.blockID ?? ($0.stream as? Expected)?.block) == block }
+    }
 
     /// Input that a pane's stream is about to be given: a message that is being saved first.
     @MainActor
@@ -80,6 +82,7 @@ public final class InputActivity {
         defer {
             past[block] = past[block].flatMap { $0 > 1 ? $0 - 1 : nil }
             if past[block] == nil { pastEnded?(block) }
+            if !busy { wake() }
         }
         return await write()
     }

@@ -1,4 +1,4 @@
-import RexKit
+@testable import RexKit
 import SwiftUI
 import UIKit
 import XCTest
@@ -154,6 +154,31 @@ final class PaneBlockActionsTests: XCTestCase {
         XCTAssertEqual(panes.rig.fake.count("client.action"), 2)
         panes.stop()
     }
+
+    /// Its tab goes to another session, here or on the computer.
+    func testTheyGoWithAPaneThatMoves() async throws {
+        let panes = try await makePanes()
+        let host = panes.host("block:g"), server = panes.rig.server
+        let block: JSONObject = ["block_id": "block:g", "creator_name": Self.browser, "flavor": "\(Self.browser).browser",
+                                 "host_id": "host-a", "label": "files", "ui": ["terminal"]]
+        server.views["session:2"] = SessionView(ServerEventsTests.view("session:2", others: [block]))
+        server.views["session:1"] = SessionView(ServerEventsTests.view("session:1"))
+        // Its stream starts anew there and gets no further than this.
+        panes.rig.fake.hold(["data.connect"])
+        panes.pool.moved(server: server.id, blocks: ["block:g"], from: "session:1", to: "session:2")
+        await settle()
+        XCTAssertTrue(host.keyBar.actionsAvailable)
+        host.stream.fence.reset()
+        let rows = try XCTUnwrap(host.keyBar.actionsMenu?()).children.compactMap { $0 as? UIMenu }.flatMap(\.children)
+        UIControl().sendAction(try XCTUnwrap(rows.compactMap { $0 as? UIAction }.first { $0.title == "Copy Path" }))
+        await wait("the run") { panes.rig.fake.count("client.action") == 1 }
+        XCTAssertEqual(panes.rig.fake.calls("client.action").last?.str("session_id"), "session:2")
+        host.evict()
+        panes.stop()
+    }
+
+    /// What is observed has come through.
+    private func settle() async { try? await Task.sleep(for: .milliseconds(50)) }
 
     // MARK: Copy Path
 

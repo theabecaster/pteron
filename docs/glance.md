@@ -452,7 +452,7 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   |---|---|---|
   | in front, the server connected, the pane on screen | the server's connection | the pane's own input queue (`TerminalStream.sendOnce`), behind what was typed on the phone; dropped, never sent late, if it can't leave within 3 s |
   | in front, the server connected, the pane not on screen | the server's connection | one `terminal.write` on that connection (no stream, so no queue to pass) |
-  | anything else: in the background, woken or launched by the system for the message, or the server not connected | one short connection (`OneShotActionChannel`) | one `terminal.write` on it, then it closes |
+  | anything else: in the background, woken or launched by the system for the message, or the server not connected | one short connection (`OneShotActionChannel`) | one `terminal.write` on it, then it closes, once the write is answered |
 
 - **The short connection** says hello with a label that has no device id (so no Beacon takes
   it for the app being open), attaches to the pane's session alone (Rex answers for a pane only

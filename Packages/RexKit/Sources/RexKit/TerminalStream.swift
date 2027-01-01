@@ -1118,8 +1118,9 @@ public final class TerminalStream {
         runSilenceWatch()
     }
 
-    /// Off screen, and it brings nothing: it takes no part of the link that another stream would have to wait for.
-    var isUnseenAndQuiet: Bool { !isOnScreen && !isLoading && now() - lastByte >= Self.restLimit }
+    /// Others give it its part of the link, and wait longer for their own bytes: not for a pane that was left and brings
+    /// nothing, and never for one that nobody has seen.
+    var isWaitedFor: Bool { live && wasShown && (isOnScreen || isLoading || now() - lastByte < Self.restLimit) }
 
     /// Its snapshot is on its way.
     var isLoading: Bool { live && snapshotState != .none }
@@ -1676,6 +1677,10 @@ public final class TerminalStream {
         check = nil
         socket.abort()
     }
+
+    /// The control connection is lost, however that came, and nothing was tried again yet. A pane nobody has seen has no
+    /// part in what follows: its stream ends here, and the server can go on with it later.
+    func controlLost() { _ = unseenEnds() }
 
     /// The control connection's ping passed its deadline and waits on (`RexControl.controlLate`),
     /// because bytes come on some socket of the computer. That says nothing about this one: the
@@ -2274,7 +2279,7 @@ public final class TerminalStream {
                     }
                     break
                 } catch let refused as Refused
-                            where failedStarts == 0 && Self.retriesHello(reason: refused.reason, attempt: busyRetries) {
+                            where wasShown && failedStarts == 0 && Self.retriesHello(reason: refused.reason, attempt: busyRetries) {
                     // The old socket's close hasn't reached the server yet. A refused HELLO used
                     // up its ticket, so each try gets a new one. Past the limit it is a failure,
                     // and the starts that follow a failure ask once each: a terminal that is
@@ -2951,7 +2956,7 @@ public final class TerminalStream {
     @discardableResult
     public func send(_ bytes: [UInt8], edit: Bool = false) -> Bool {
         guard !bytes.isEmpty else { return true }
-        guard !isOver, let text = String(bytes: bytes, encoding: .utf8) else {
+        guard wasShown, !isOver, let text = String(bytes: bytes, encoding: .utf8) else {
             onInputDropped?()
             return false
         }
@@ -2995,7 +3000,7 @@ public final class TerminalStream {
     @discardableResult
     public func send(_ bytes: [UInt8], thenAlone after: [UInt8], still: (@MainActor () -> Bool)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
-        guard !isOver, !(bytes.isEmpty && after.isEmpty), let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
+        guard wasShown, !isOver, !(bytes.isEmpty && after.isEmpty), let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
             ended(.unsent)
             return false

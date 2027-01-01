@@ -37,7 +37,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
 
     /// A pane's stream on the one host, started.
     @discardableResult
-    private func start(_ block: String, onScreen: Bool = true, log: SleepLog = SleepLog()) -> TerminalStream {
+    private func start(_ block: String, onScreen: Bool = true, seen: Bool = true, log: SleepLog = SleepLog()) -> TerminalStream {
         let s = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: block)
         let sink = Sink()
         s.sink = sink
@@ -45,7 +45,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         s.isOnScreen = onScreen
         streams[block] = s
         sinks[block] = sink
-        s.start()
+        if seen { s.start() } else { s.startUnseen() }
         return s
     }
 
@@ -95,6 +95,17 @@ final class StreamSnapshotTurnTests: XCTestCase {
         let free = await eventually { !self.turns.isHeld }
         XCTAssertTrue(free, "the last one gave its turn back")
         XCTAssertEqual(turns.waitingCount, 0)
+    }
+
+    /// One that nobody has seen has no part in the turns: a pane that was left never waits for it.
+    func testAPaneLoadedAheadTakesNoTurn() async {
+        cellular()
+        start("ahead", seen: false)
+        await wait(["ahead"])
+        XCTAssertFalse(turns.isHeld)
+        start("left", onScreen: false)
+        await wait(["ahead", "left"])
+        XCTAssertTrue(turns.isHeld)
     }
 
     /// A socket kept through the wait for the attach doesn't wait for a turn too: nobody would close it in time.

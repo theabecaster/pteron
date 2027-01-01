@@ -53,11 +53,14 @@ final class PaneAheadTests: XCTestCase {
     }
 
     /// One of a tab nobody has opened, whose program asks for focus reports.
-    private func ahead(_ n: Int = 1, sizing: SizingMode = .fit, _ text: String = "\u{1b}[?1004hready\r\n$ ") async throws -> Pane {
+    private func ahead(_ n: Int = 1, sizing: SizingMode = .fit, on server: RexControl? = nil,
+                       _ text: String = "\u{1b}[?1004hready\r\n$ ") async throws -> Pane {
         let link = ScriptedEchoLink(writeDelay: .zero, opening: try opening(text)) { _ in await Task.yield() }
-        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
-        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b\(n)")
-        let stream = link.stream(control: control, sessionID: "s", blockID: key.block, echoGate: nil)
+        let control = server ?? RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        // The pane of `GlanceActionsTests.target`.
+        let key = server == nil ? TerminalHostPool.Key(server: UUID(), session: "s", block: "b\(n)")
+            : TerminalHostPool.Key(server: UUID(), session: "session:1", block: "block:1a")
+        let stream = link.stream(control: control, sessionID: key.session, blockID: key.block, echoGate: nil)
         var made: Pane?
         let copied = Copied()
         pool.openAhead(key) {
@@ -257,11 +260,176 @@ final class PaneAheadTests: XCTestCase {
         let pane = try await ahead()
         let c = PaneHostView.Container(pane.host, key: pane.key, pool: pool)
         pool.attach(c)
+        // Nothing may stay warm now, so a pane that left would be set aside.
+        pool.power = { (lowPower: true, hot: false) }
         pool.detach(c)
+        XCTAssertFalse(pane.host.isSettling, "it has not left")
         await pause(0.1)
         XCTAssertTrue(pane.host.isAhead)
         XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host)
         XCTAssertFalse(pane.host.isParked)
+    }
+
+    /// Its stream ends, and the person opens the tab before anybody has heard of that.
+    func testOneWhoseStreamEndsAsItIsShownStartsAgain() async throws {
+        for sizing in [SizingMode.fit, .mirror] {
+            let pane = try await ahead(sizing: sizing)
+            pane.host.stream.moved(to: "other")
+            XCTAssertTrue(pane.host.stream.isParked)
+            XCTAssertFalse(pane.host.isParked)
+            show(pane)
+            XCTAssertFalse(pane.host.stream.isParked, "in the same turn")
+            await wait("the pane to be current, \(sizing)") { pane.host.stream.isLive && pane.host.stream.isCurrent }
+            XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host)
+            pane.host.evict()
+            pane.host.removeFromSuperview()
+        }
+    }
+
+    /// The parser was behind, so the copy is still unread as the person opens the tab.
+    func testACopyThatIsReadAfterThePaneIsShownStaysDroppedToo() async throws {
+        let pane = try await ahead()
+        var holds = true
+        pane.link.pong = { await eventually { !holds } }
+        pane.host.stream.pauseReading()
+        // The message that is read already is passed on, and the next one waits.
+        pane.link.deliver(Array("more\r\n".utf8))
+        pane.link.deliver(copy("unread"))
+        show(pane)
+        await pause(0.1)
+        pane.host.stream.resumeReading()
+        await pause(0.05)
+        // No pong comes past a message that nobody has read.
+        holds = false
+        await wait("the pane to be current") { pane.host.stream.isCurrent && pane.host.isFrontPane }
+        await pause(0.05)
+        XCTAssertEqual(pane.copied.texts, [])
+        pane.link.deliver(copy("seen"))
+        await wait("a copy the person sees") { pane.copied.texts == ["seen"] }
+    }
+
+    /// The copy was on its way as the person opened the tab, and comes before the pong to the ping of that moment.
+    func testACopyThatComesBeforeThePongIsDropped() async throws {
+        for sizing in [SizingMode.fit, .mirror] {
+            let pane = try await ahead(sizing: sizing)
+            var holds = true
+            pane.link.pong = { await eventually { !holds } }
+            show(pane)
+            await pause(0.05)
+            pane.link.deliver(copy("on its way"))
+            await pause(0.05)
+            holds = false
+            await wait("the pane to be current, \(sizing)") { pane.host.stream.isCurrent && pane.host.isFrontPane }
+            await pause(0.05)
+            XCTAssertEqual(pane.copied.texts, [])
+            pane.link.deliver(copy("seen"))
+            await wait("a copy the person sees, \(sizing)") { pane.copied.texts == ["seen"] }
+            pane.host.evict()
+            pane.host.removeFromSuperview()
+        }
+    }
+
+    /// The program asked for focus reports a moment before the person opens the tab, and the app hears of that after.
+    func testAProgramHearsOnceThatItHasTheFocus() async throws {
+        let pane = try await ahead(sizing: .mirror, "ready\r\n$ ")
+        pane.host.term.core.feed(Array("\u{1b}[?1004h".utf8))
+        pane.host.term.core.sync()
+        show(pane)
+        await wait("the report") { !pane.link.written.isEmpty }
+        await pause(0.1)
+        XCTAssertEqual(pane.link.written, ["\u{1b}[I"])
+    }
+
+    /// The watch answers a pane that is only loaded, and the person opens it and types before that answer is in, and
+    /// after the job has given up waiting for it. Rex orders no two writes that are out together.
+    func testAKeyWaitsForAnAnswerFromTheWatchThatIsStillOut() async throws {
+        let write = GlanceActionsTests.write
+        for live in [false, true] {
+            let w = try await GlanceActionsTests.World()
+            defer { w.fake.stop() }
+            if live { try await w.connect() }
+            defer { w.server.control.disconnect() }
+            let pane = try await ahead(sizing: .mirror, on: w.server.control, "ready\r\n$ ")
+            w.fake.hold([write])
+            var parts = GlanceActions.Parts()
+            parts.answerLimit = 7
+            parts.sleep = { [fake = w.fake] limit in
+                if limit == 7 { _ = await eventually { fake.count(write) == 1 } } else { try? await Task.sleep(for: .seconds(60)) }
+            }
+            let actions = GlanceActions(parts: parts)
+            actions.enabled = { true }
+            actions.channel = { [model = w.model, server = w.server] in
+                live ? LiveActionChannel(server) : model.actionChannel(to: $0, fromNotification: $1)
+            }
+            let end = await actions.handle(w.action())
+            XCTAssertEqual(end, .unconfirmed)
+
+            show(pane)
+            await wait("the pane to be current, live \(live)") { pane.host.stream.isCurrent }
+            pane.host.stream.send(text: "y")
+            await pause(0.1)
+            XCTAssertEqual(pane.link.written, [], "live \(live)")
+            w.fake.release()
+            await wait("the key, live \(live)") { pane.link.written == ["y"] }
+            XCTAssertEqual(w.writes.count, 1, "and it is never sent again")
+            pane.host.evict()
+            pane.host.removeFromSuperview()
+        }
+    }
+
+    /// The benchmark measures the first pane the person opens.
+    func testTheProbeNeverPicksAPaneAhead() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("perf-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let probe = try XCTUnwrap(PerfProbe.make(name: "ahead", directory: folder))
+        let pane = try await ahead()
+        probe.paneOpened(pane.host)
+        XCTAssertFalse(probe.tracks(pane.host))
+    }
+
+    /// Made by the app, for a pane whose agent works and whose draft holds a file, on a computer that hasn't said how it
+    /// takes files. None of that is anybody's business before the person opens the tab.
+    func testOneThatTheAppMakesAsksAndSendsNothingUntilItIsShown() async throws {
+        let rig = try await ServerEventsTests.Rig(revision: 18, creators: PaneFilesTests.creators(nil, api: false))
+        defer { rig.stop() }
+        for method in FileMethod.allCases { rig.fake.reply(method.full, .error(code: "method_not_found", status: 404)) }
+        rig.fake.reply("\(ServerEventsTests.terminal).process", ["foreground": ["name": "claude"] as JSONObject])
+        await rig.connect()
+        await rig.server.attach("session:1")
+        await wait("the pane and its agent") {
+            rig.server.blockInfo(session: "session:1", block: "block:1a") != nil
+                && TypingAids.for(rig.server.currentMeta("block:1a")) == .prose
+        }
+        let key = TerminalHostPool.Key(server: rig.server.id, session: "session:1", block: "block:1a")
+        let slot = pool.composeSlots.slot(for: key)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ahead-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        slot.folder = folder
+        slot.open = true
+        slot.draft.files = [try XCTUnwrap(DraftFile(FileStaging.stage(data: Data("x".utf8), as: "a.txt", in: folder)))]
+        // Its stream gets no further than this.
+        rig.fake.hold(["data.connect"])
+        func asked() -> Int { FileMethod.allCases.reduce(0) { $0 + rig.fake.count($1.full) } }
+
+        pool.openAhead(key) {
+            HostFactory(server: rig.server, sessionID: key.session, blockID: key.block, model: nil, pool: self.pool, prefs: rig.model.prefs,
+                        theme: ThemeStore.fallback).make(ahead: true)
+        }
+        let host = try XCTUnwrap(pool.hostToShow(for: key))
+        // A view that SwiftUI makes and never shows brings it up to date, and so does news of the computer.
+        host.refreshFiles()
+        await pause(0.2)
+        XCTAssertEqual(asked(), 0)
+        XCTAssertEqual(slot.draft.files.map(\.prepared), [false])
+        XCTAssertEqual(host.term.typingAids, .raw)
+
+        host.frame = window.bounds
+        window.addSubview(host)
+        XCTAssertEqual(host.term.typingAids, .prose, "before the keyboard can come up for it")
+        await wait("the draft's file to be made ready") { slot.draft.files.allSatisfy(\.prepared) }
+        await wait("each question") { asked() == FileMethod.allCases.count }
+        await pause(0.05)
+        XCTAssertEqual(asked(), FileMethod.allCases.count, "once")
     }
 
     /// Made with no window, it acts in the one that shows it.
@@ -270,7 +438,7 @@ final class PaneAheadTests: XCTestCase {
         let model = AppModel(prefs: prefs, connect: false)
         let server = ServerConnection(config: ServerConfig(name: "Desk", url: ""), prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
         let host = HostFactory(server: server, sessionID: "s", blockID: "b", model: model, pool: model.pool, prefs: prefs,
-                               theme: ThemeStore.fallback).make()
+                               theme: ThemeStore.fallback).make(ahead: true)
         defer { host.stop() }
         host.onCommand?(.splitRight)
         XCTAssertNil(model.front.lastCommand, "no window, no command")

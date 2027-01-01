@@ -506,7 +506,7 @@ final class TabsAhead {
     private func load(_ key: Key, on server: ServerConnection) {
         pool.openAhead(key) {
             HostFactory(server: server, sessionID: key.session, blockID: key.block, model: model, pool: pool, prefs: model.prefs,
-                        theme: model.prefs.theme, appWindow: nil).make()
+                        theme: model.prefs.theme, appWindow: nil).make(ahead: true)
         }
         loads[key] = 0
         if judged == nil { startJudging() }

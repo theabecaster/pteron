@@ -842,6 +842,7 @@ public final class RexControl {
             waitsForSettledPath = true
         }
         beganWithoutPath = nil
+        for s in streams.values { s.stream?.controlLost() }
         // No answer at all: whatever else is open to this host is as dead as this socket.
         if kind == .silent { hostDied() }
         let silent = pathSatisfied && kind == .silent
@@ -1517,16 +1518,17 @@ public final class RexControl {
         if streams[stream.blockID]?.stream === stream { streams[stream.blockID] = nil }
     }
 
-    /// The data sockets that may hold up another one now: each that carries a stream, but for those off screen that bring
-    /// nothing. And those of them whose snapshot is on its way.
-    var streamsLive: Int { streams.values.count { $0.stream.map { $0.isLive && !$0.isUnseenAndQuiet } ?? false } }
-    var streamsLoading: Int { streams.values.count { $0.stream?.isLoading == true } }
+    /// The data sockets that lengthen another one's patience now (`TerminalStream.isWaitedFor`), and those of them whose
+    /// snapshot is on its way.
+    var streamsLive: Int { streams.values.count { $0.stream?.isWaitedFor == true } }
+    var streamsLoading: Int { streams.values.count { $0.stream.map { $0.isWaitedFor && $0.isLoading } ?? false } }
 
     /// On a link that was measured to be fast, nothing but `stream` can have a large message under way: one shows
-    /// nothing before it is whole, and the others wait behind it.
+    /// nothing before it is whole, and the others wait behind it. Panes nobody has seen don't count: a control connection
+    /// that answers as fast as the link can (`TerminalStream.askControl`) shows that they don't fill it.
     func carriesOnly(_ stream: TerminalStream) -> Bool {
         link.isSlow == false && sentAt.isEmpty && (transport?.heard ?? 0) == 0
-            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isLive && !$0.isUnseenAndQuiet } ?? false }
+            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isWaitedFor } ?? false }
     }
 
     /// The running stream of a pane that is or was on screen here, whose queue every input to that pane goes through.

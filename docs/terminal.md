@@ -282,7 +282,7 @@ socket to a host whose control connection has no welcome; it waits on
      prompt that the program wrote since. The control connection is asked too, once.
   3. 10 s after the first ping the socket is dropped, and its patience cut short, only where nothing
      else explains the silence (`RexControl.carriesOnly`): the link was measured to be fast, this is
-     the connection's only live stream, no call is out, nothing shares the connection (so not over
+     the connection's only live stream but for panes nobody has seen and quiet ones off screen, no call is out, nothing shares the connection (so not over
      SSH), and the control connection answered within a round trip and 150 ms. A message shows
      nothing before it is whole, and after an outage each connection recovers in its own time.
 
@@ -587,7 +587,7 @@ session (`TerminalHostPool.moved`). Only the session the stream and the pane's c
   named the old session and is dropped with the fence's notice. A request that had left is
   never sent again.
 - **Fit.** The claim stays; the size is the same, so the fresh size report needs no resize.
-  Files, sharing and ports go through the new session.
+  Files, sharing, ports and the actions of a pane that is no shell go through the new session.
 - **A failed move** (`moveFailed()`) leaves the stream where it was; an end that came meanwhile
   is treated as a drop (RESUME or fresh start).
 - **Another client's move** ends the streams first, with a close's status (4000). Where the
@@ -655,18 +655,26 @@ is not a cold start.
 - **Panes ahead** (`TerminalHost.isAhead`): a pane can be loaded before anybody has looked at it
   (`TerminalHostPool.openAhead`). It is warm or parked, and nothing but its stream runs until it is on screen for the
   first time (`cameBackOnScreen`).
-  - Nothing changes on the computer: no claim, no size, no focus report. Its stream sends nothing
-    (`TerminalStream.wasShown`).
+  - Nothing changes on the computer: no claim, no size, no focus report. Its stream sends nothing, and refuses what is
+    typed as it comes (`TerminalStream.wasShown`), so nothing counts as typed there or leaves later.
+  - It is made that way (`HostFactory.make(ahead:)`). The questions about how its computer takes files, the upload of its
+    draft's files, the typing aids and the benchmark's probe leave it alone. The first showing starts them
+    (`TerminalHost.shownFirst`).
   - Nobody takes it for an open pane. `TerminalHostPool.host(for:)` and `RexControl.stream(block:)` don't give it out,
     so the palette, Compose, notification and watch answers, ports and seen marks act as if it had no terminal here.
     Only the view that is about to show it finds it (`hostToShow`).
   - What its program copies is dropped where it is parsed (`GhosttyClipboard.setDeaf`), until the pane is current for the
     first time. A copy made before that never reaches the pasteboard later.
-  - Its stream repairs nothing by itself. A lost socket, a refused RESUME, a snapshot that can't be restored, a lost
-    connection or a move ends it, and `TerminalStream.onUnseenEnded` says so. The pane then parks if it has a screen and
-    the server can go on with the stream, and else it is let go. It never falls back to reading the screen.
-  - An answer from the watch goes past the stream while there is none to use. If the pane is shown before that write is
-    answered, what is typed waits for it (`InputActivity.writePast`).
+  - Its stream repairs nothing by itself. A lost socket, a refused RESUME, a terminal that is busy, a snapshot that can't
+    be restored, a move, or the end of the control connection before the next attempt at one
+    (`TerminalStream.controlLost`) ends it, and `TerminalStream.onUnseenEnded` says so. The pane then parks if it has a
+    screen and the server can go on with the stream, and else it is let go. It never falls back to reading the screen. A
+    pane that is shown in the very turn of that end starts its stream again.
+  - It lengthens nobody's patience (`TerminalStream.isWaitedFor`) and takes no turn for its snapshot (`SnapshotTurns`).
+  - An answer from the watch or a notification goes past the stream while there is none to use, or over a short connection
+    of its own. If the pane is shown before that write is answered, what is typed waits for it
+    (`InputActivity.writePast`), also when the job no longer does. Over the short connection that wait ends after 30 s
+    at the latest (`OneShotActionChannel.close`).
 - **Which panes are loaded ahead** (`AheadPolicy` has the rules and their numbers, `TabsAhead` asks and acts): the active pane
   of each tab of the open session, on the computer on screen. Where Next Agent goes comes first, then the tabs viewed
   last, then the neighbours in the strip. They stay live, so that a first visit is a round trip and no load.

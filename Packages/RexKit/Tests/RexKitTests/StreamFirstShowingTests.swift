@@ -100,6 +100,23 @@ final class StreamFirstShowingTests: XCTestCase {
         XCTAssertEqual(notices, [.stillReconnecting], "said once")
     }
 
+    /// The screen is the same one all along, so nothing but the refusal keeps it back.
+    func testWhatWasTypedBeforeItLeavesNeverAfterIt() async {
+        await load()
+        socket.pingPlan = .answer
+        s.send(text: "a")
+        s.send(Array("b".utf8), thenAlone: [0x0d])
+        s.send(text: "\u{3}")
+        s.firstShown()
+        await wait("its screen") { self.display.isAsked }
+        display.presented()
+        await wait("the pane to be current") { self.s.isCurrent }
+        s.send(text: "d")
+        await wait("the first key") { !self.link.written.isEmpty }
+        await settle()
+        XCTAssertEqual(link.written, ["d"])
+    }
+
     /// A pane that is mirrored claims nothing, and a socket that brought bytes a moment ago may be dead all the same.
     func testWithoutAClaimItIsAskedToo() async {
         await load()
@@ -249,13 +266,30 @@ final class StreamFirstShowingTests: XCTestCase {
 
     // MARK: Who shares the link
 
-    func testQuietStreamsOffScreenDontCountForTheOthersPatience() async {
-        await load()
-        XCTAssertEqual(s.control.streamsLive, 1, "it brought bytes a moment ago")
+    /// A pane that waits for its own socket gives it as long with panes loaded ahead as without.
+    func testPanesAheadLengthenNobodysPatience() async {
+        s.startUnseen()
+        await wait("the HELLO") { self.link.sockets.last?.isHello == true }
+        await wait("its snapshot to be on its way") { self.s.isLive }
+        XCTAssertEqual(s.control.streamsLoading, 0)
+        XCTAssertEqual(s.control.streamsLive, 0)
+        await catchUp(s, link)
+        await settle()
+        XCTAssertEqual(s.control.streamsLive, 0, "though it brought bytes a moment ago")
+        s.firstShown()
+        XCTAssertEqual(s.control.streamsLive, 1)
+    }
+
+    func testAPaneThatWasLeftCountsOnlyWhileItBringsSomething() async {
+        s.start()
+        await catchUp(s, link)
+        await settle()
+        s.isOnScreen = false
+        XCTAssertEqual(s.control.streamsLive, 1)
         let later = ContinuousClock.now + .seconds(11)
         s.now = { later }
         XCTAssertEqual(s.control.streamsLive, 0)
-        s.firstShown()
+        s.isOnScreen = true
         XCTAssertEqual(s.control.streamsLive, 1)
     }
 }
