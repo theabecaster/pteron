@@ -124,6 +124,23 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertTrue(dropped)
     }
 
+    /// The socket broke with a message behind it that nobody has read. The RESUME counts that.
+    func testAPingThatFailsThrowsNoMessageAway() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.pauseReading()
+        link.sockets[0].push([0x61])
+        link.sockets[0].push([0x62])
+        link.sockets[0].pingPlan = .fail
+        s.wake()
+        await settle()
+        XCTAssertFalse(link.sockets[0].aborted)
+        s.resumeReading()
+        let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].isResume }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(link.sockets[1].resumeCount, UInt64(Wire.opening.count) + 2)
+    }
+
     // MARK: The judgement
 
     func testASocketIsKeptWhileItsBytesComeAndForAMinuteAtMost() async {

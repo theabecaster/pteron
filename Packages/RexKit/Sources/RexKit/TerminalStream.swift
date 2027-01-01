@@ -1356,7 +1356,7 @@ public final class TerminalStream {
 
     private func ping() {
         guard let socket = ws else { return }
-        let myGen = gen, before = received, left = now(), route = routes
+        let before = received, left = now(), route = routes
         checkSerial += 1
         let serial = checkSerial
         check?.ping = serial
@@ -1364,8 +1364,9 @@ public final class TerminalStream {
             let answered = (try? await socket.pingBehindMessages()) != nil
             guard let self, self.ws === socket, let check = self.check else { return }
             guard answered else {
-                // The waiting `receive` fails with the socket and handles the drop.
-                return check.ping == serial ? self.drop(socket, gen: myGen) : ()
+                // The socket failed. `receive` hands out what came before that, then fails too and handles the
+                // drop. An `abort` now would throw those messages away, and the RESUME ask for them again.
+                return check.ping == serial ? self.judge(after: self.wakeGrace) : ()
             }
             self.pongs &+= 1
             let took = self.now() - left, late = self.shortest.map { $0 + Self.latePong } ?? Self.lateFirstPong
@@ -2245,6 +2246,7 @@ public final class TerminalStream {
         endSnapshotTurn()
         live = false
         cutRead()
+        check = nil
         if ws === socket { ws = nil }
         let code = socket.closeCode
         // The server ends a moving tab's streams through the session it leaves: the move's end
