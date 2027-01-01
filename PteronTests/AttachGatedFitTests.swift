@@ -92,7 +92,7 @@ final class AttachGatedFitTests: XCTestCase {
         let gate = FakeAttachGate(attached: true)
         let claim = makeClaim(gate)
         claim.request(cols: 80, rows: 24)
-        await settleMainActor()
+        await eventually { claimed == ["80x24"] }
         XCTAssertEqual(inner.calls, ["own", "resize 80x24"])
         XCTAssertEqual(gate.waits, 0, "no wait at all")
         XCTAssertEqual(claimed, ["80x24"])

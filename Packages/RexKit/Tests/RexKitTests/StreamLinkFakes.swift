@@ -252,6 +252,8 @@ final class FakeSocket: StreamSocket {
 
     enum PingPlan {
         case answer, fail, silent
+        /// The ping fails, and the socket says nothing else of it.
+        case failAlone
         /// Each ping waits for the test's `pong()`, or fails with the socket.
         case held
         /// The ping goes through `awaitPong()` to a task that calls its handler as URLSession
@@ -265,6 +267,8 @@ final class FakeSocket: StreamSocket {
     private(set) var aborted = false
     private var pongTasks: [TwicePongTask] = []
     private var heldPings: [CheckedContinuation<Void, Error>] = []
+
+    var waitingPings: Int { heldPings.count }
 
     /// Answers the oldest held ping.
     func pong() {
@@ -280,6 +284,7 @@ final class FakeSocket: StreamSocket {
             // A dead connection fails the waiting receive too.
             deliver(.failure(URLError(.networkConnectionLost)))
             throw URLError(.networkConnectionLost)
+        case .failAlone: throw URLError(.networkConnectionLost)
         case .silent:
             // A half-open connection: no answer, ever.
             try await Task.sleep(for: .seconds(3600))
@@ -393,12 +398,15 @@ func settle() async {
 @MainActor
 final class SleepLog {
     private(set) var asked: [Duration] = []
+    /// The stream holds its sink weakly, and this log strongly.
+    var sink: TerminalSink?
     /// Runs after a wait is recorded.
     var onSleep: ((Duration) -> Void)?
     /// Waits that really pass: by default the hold after a key-bound action (`actionHold`), which
-    /// would otherwise let typing overtake every action at once, and the fence's two limits (how
-    /// long held keys live, and its cap), which would otherwise end every fence at once.
-    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300)]
+    /// would otherwise let typing overtake every action at once, the fence's cap and the second in
+    /// which the screen keeps still, how long typed keys may wait and the silence of a checked socket,
+    /// which would otherwise end every fence, what waits for it, or its socket at once.
+    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300), typedLife, longSilence]
     /// Waits that do not pass until the test says so (`release`): a test whose outcome must not
     /// depend on how fast the machine is holds the wait that would race it.
     var held: Set<Duration> = []
@@ -442,13 +450,21 @@ final class SleepLog {
         }
     }
 
-    /// The pauses between fresh starts (seconds); the short ones are other waits.
-    var backoffs: [Duration] { asked.filter { $0 >= .seconds(3) } }
+    /// The pauses between fresh starts (seconds); the short ones are other waits, and so are how long typed
+    /// keys wait and the silence a checked socket may keep.
+    var backoffs: [Duration] { asked.filter { $0 >= .seconds(3) && $0 != typedLife && $0 != longSilence } }
 }
 
+/// How long what is typed waits for the fence, from its first key.
+let typedLife = Duration.seconds(ReconnectPolicy.standard.connectDeadline)
+
+/// The silence a checked socket may keep that has just worked.
+let longSilence = typedLife * 2
+
 @MainActor
-func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "") -> (TerminalStream, SleepLog) {
-    let control = RexControl(address: "http://127.0.0.1:9", client: ClientInfo(name: "test", version: "0", label: "test"))
+func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "", policy: ReconnectPolicy = .standard) -> (TerminalStream, SleepLog) {
+    let control = RexControl(address: "http://127.0.0.1:9", client: ClientInfo(name: "test", version: "0", label: "test"),
+                             governor: ReconnectGovernor(policy: policy))
     let s = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: "block:test", creator: creator)
     s.sink = sink
     // Time stands still unless a test moves it: an early socket is as old as the test says.
@@ -456,6 +472,7 @@ func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "") -> (Te
     s.now = { start }
     let log = SleepLog()
     log.attach(to: s)
+    log.sink = sink
     return (s, log)
 }
 

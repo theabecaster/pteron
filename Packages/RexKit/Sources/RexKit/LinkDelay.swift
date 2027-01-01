@@ -49,6 +49,7 @@ final class DelayedStreamSocket: StreamSocket {
     private var waiter: CheckedContinuation<Void, Never>?
     private var pumping = false
     private var failed = false
+    private var pongs = HeldPongs()
     /// The pump, waiting for room.
     private var room: CheckedContinuation<Void, Never>?
 
@@ -72,11 +73,13 @@ final class DelayedStreamSocket: StreamSocket {
     }
 
     func receive() async throws -> Data? {
+        pongs.asked()
         pump()
         while arrived.isEmpty {
             await withCheckedContinuation { waiter = $0 }
         }
         let (result, due) = arrived.removeFirst()
+        pongs.took(result)
         room?.resume()
         room = nil
         let left = due - now()
@@ -108,7 +111,10 @@ final class DelayedStreamSocket: StreamSocket {
         }
     }
 
-    func close() { inner.close() }
+    func close() {
+        pongs.fail(URLError(.cancelled))
+        inner.close()
+    }
 
     func ping() async throws {
         await sleep(delay.roundTrip)
@@ -118,9 +124,15 @@ final class DelayedStreamSocket: StreamSocket {
     func pingBehindMessages() async throws {
         await sleep(delay.roundTrip)
         try await inner.pingBehindMessages()
+        // What was read ahead of the stream is still in front of it.
+        guard waiter == nil || !arrived.isEmpty else { return }
+        try await withCheckedThrowingContinuation { pongs.hold($0, behind: arrived.count) }
     }
 
-    func abort() { inner.abort() }
+    func abort() {
+        pongs.fail(URLError(.cancelled))
+        inner.abort()
+    }
 
     var closeCode: Int { inner.closeCode }
 }

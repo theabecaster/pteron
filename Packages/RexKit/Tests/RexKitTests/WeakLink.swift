@@ -19,6 +19,10 @@ struct LinkShape {
     /// One bar of mobile data, without its loss: what a test loses it names, or it sets `loss`.
     static let weak = LinkShape(oneWay: 0.7, rate: 8192)
     static let good = LinkShape(oneWay: 0.02, rate: 2 * 1024 * 1024)
+    /// "3G" of Apple's Network Link Conditioner, down: 100 ms each way and 780 kbit/s.
+    static let threeG = LinkShape(oneWay: 0.1, rate: 97_500)
+    /// A computer in the same house.
+    static let near = LinkShape(oneWay: 0.0025, rate: 20 * 1024 * 1024)
 
     func losing(_ share: Double, seed: UInt64 = 1) -> LinkShape {
         var s = self

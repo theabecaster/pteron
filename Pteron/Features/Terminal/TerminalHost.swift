@@ -122,7 +122,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 let stamp = self?.stampNow()
                 return { [weak self] text in
                     guard let self, let stamp else { return }
-                    guard !self.stream.isFenced else { return self.stream.noteFenceDrop() }
+                    guard self.stream.isCurrent else { return self.stream.noteFenceDrop() }
                     // The text is in the form of the program that was asked about.
                     self.write(confirmed: text, since: stamp) { [weak self] in
                         self?.files?.insertDecision == decision ? nil : Messages.otherProgram
@@ -132,7 +132,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.moment = { [weak self] in
                 guard let self else { return (false, { Messages.paneChanged }) }
                 let stamp = self.stampNow()
-                return (stamp.input.connected && !self.stream.isFenced && !self.stream.isParked, { [weak self] in
+                return (stamp.input.connected && self.stream.isCurrent, { [weak self] in
                     if let self { self.changed(since: stamp) } else { Messages.paneChanged }
                 })
             }
@@ -330,7 +330,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The stream's moment (`stampNow`). Tests put their own here.
     lazy var inputStamp: () -> InputStamp = { [stream] in stream.inputStamp }
     /// The stream shows the program as it is now. Tests put their own here.
-    lazy var isCurrent: () -> Bool = { [stream] in stream.isLive && !stream.isFenced }
+    lazy var isCurrent: () -> Bool = { [stream] in stream.isLive && stream.isCurrent }
+    /// The fence (`TerminalStream.fenceCount`) for which `composeWaits` asked the stream to be told of its end.
+    /// A stream that parks or stops forgets that, and its next fence is another one.
+    var composeLooksAgain: Int?
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
     private var userActs = 0 { didSet { used() } }
@@ -3176,6 +3179,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         holdsForCatchUp = false
         resizedUnderHold = false
         otherSizeUnderHold = false
+        stream.screenFollows()
         term.setCatchingUp(stream.isFenced, hold: false)
         if hasScreen { endLoader() }
         if away.caughtUp(inBackground: backgroundedAt != nil) { endAway() }
@@ -3352,15 +3356,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let fences = fencesRaised
         stream.sendOnce(text: text, hold: { .seconds(hold()) }, still: { [weak self] in
             guard let self else { return false }
-            return self.fencesRaised == fences && !self.stream.isFenced && !self.underSaved && still()
+            return self.fencesRaised == fences && self.stream.isCurrent && !self.underSaved && still()
         }, ended: { delivered($0 == .delivered) })
     }
 
-    /// Insert Path: a path picked for the program on screen. Behind the fence it is dropped,
+    /// Insert Path: a path picked for the program on screen. While that isn't current it is dropped,
     /// and the user is told: the program may be another by now.
     func insertPath(_ text: String) {
         guard !refusesPaste() else { return }
-        guard !stream.isFenced else { return stream.noteFenceDrop() }
+        guard stream.isCurrent else { return stream.noteFenceDrop() }
         paste(text)
     }
 
@@ -3372,6 +3376,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Read once: the program may change it at any time.
         let bracketed = term.bracketedPaste
         guard GhosttyInputMirror.pasteNeedsConfirmation(s, bracketed: bracketed) else { return term.pasteText(s, bracketed: bracketed) }
+        stream.holdScreen()
         let stamp = stampNow()
         let answer: @MainActor (Bool) -> Void = { [weak self] yes in
             if yes { self?.write(confirmed: s, since: stamp) }

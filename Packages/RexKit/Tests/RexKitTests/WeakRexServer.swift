@@ -8,6 +8,9 @@ import Foundation
 final class WeakRexServer {
     /// How long a client, and a stream, is kept after its connection is lost.
     static let keeps: Double = 60
+    /// From a WELCOME to the first bytes behind it, as Rex 1.0.1 has it (0.5 to 1.2 ms measured). A ping
+    /// that comes with the RESUME is answered in between.
+    var beforeReplay = 0.001
     /// A data socket that says nothing is ended after this.
     static let silentSocket: Double = 5
 
@@ -26,6 +29,8 @@ final class WeakRexServer {
         var socket: WeakSocket?
         /// Counts its sockets, so an old one's end says nothing about a new one.
         var turn = 0
+        /// The first bytes after the WELCOME have been written: what the program writes goes out behind them.
+        var speaks = false
     }
 
     private let clock: FakeControlClock
@@ -47,6 +52,8 @@ final class WeakRexServer {
     // What it saw.
     private(set) var welcomes: [(id: String, resumed: Bool)] = []
     private(set) var calls: [(method: String, at: Double)] = []
+    /// What its programs were sent, in order.
+    private(set) var typed: [(text: String, block: String, at: Double)] = []
     private(set) var snapshots = 0
     private(set) var resumes = 0
     private(set) var refusals: [UInt8] = []
@@ -105,6 +112,9 @@ final class WeakRexServer {
         let payload = m.obj("payload")
         calls.append((payload?.str("method") ?? method, clock.now.timeIntervalSinceReferenceDate))
         var reply: JSONObject = ["type": "response", "id": m.str("id") ?? "", "payload": [:] as JSONObject]
+        if let text = payload?.obj("args")?.str("data") {
+            typed.append((text, payload?.str("block_id") ?? "", clock.now.timeIntervalSinceReferenceDate))
+        }
         if method == "session.bootstrap", let named = payload?["attach_session_ids"] as? [String] {
             reply["payload"] = ["attached_sessions": named.map { ["session": ["session_id": $0] as JSONObject] as JSONObject }] as JSONObject
         }
@@ -197,7 +207,13 @@ final class WeakRexServer {
         streams[i].token = number()
         let ms = UInt64(Self.keeps * 1000)
         socket.push(Data([0x81] + streams[i].token + [0, 0, 0] + Self.bytes(ms).prefix(4) + Self.bytes(streams[i].nonce)))
-        say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)
+        streams[i].speaks = false
+        let nonce = streams[i].nonce, turn = streams[i].turn
+        clock.after(beforeReplay) { [self] in
+            guard let i = streams.firstIndex(where: { $0.nonce == nonce && $0.turn == turn && $0.socket === socket }) else { return }
+            streams[i].speaks = true
+            say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)
+        }
     }
 
     private func say(_ bytes: ArraySlice<UInt8>, on socket: WeakSocket, cut: Int) {
@@ -213,7 +229,7 @@ final class WeakRexServer {
         for i in streams.indices where streams[i].block == block {
             let out = [UInt8](repeating: 0x2e, count: count)
             streams[i].log += out
-            if let socket = streams[i].socket { say(out[...], on: socket, cut: messageBytes) }
+            if streams[i].speaks, let socket = streams[i].socket { say(out[...], on: socket, cut: messageBytes) }
         }
     }
 }

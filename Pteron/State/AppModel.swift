@@ -1335,7 +1335,7 @@ final class AppModel {
         results.screen = .init(
             whenCurrent: { [weak self] pane, body in self?.server(pane.server)?.whenPaneCurrent(pane.block, body) },
             current: { [weak self] pane in
-                guard let stream = self?.server(pane.server)?.control.stream(block: pane.block), !stream.isFenced else { return nil }
+                guard let stream = self?.server(pane.server)?.control.stream(block: pane.block), stream.isCurrent else { return nil }
                 return stream.fenceCount
             },
             holds: { [weak self] look in

@@ -14,6 +14,10 @@ final class WeakRig {
         private(set) var snapshotsBegun = 0
         private(set) var snapshotEnds: [Double] = []
         private(set) var fence: [(up: Bool, at: Double)] = []
+        /// The program's output its screen was given.
+        private(set) var fed = 0
+        /// Something came since the fence went up.
+        private var moved = false
 
         init(_ rig: WeakRig, block: String) {
             clock = rig.clock
@@ -30,16 +34,24 @@ final class WeakRig {
         func streamReset(cols: Int, rows: Int) {}
         func streamSnapshot(_ text: String) {}
         func streamGhosttySnapshot(_ part: GhosttySnapshotPart) -> Bool {
+            moved = true
             if case .begin = part { snapshotsBegun += 1 }
             if case .end = part { snapshotEnds.append(clock.now.timeIntervalSinceReferenceDate) }
             return true
         }
-        func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) {}
+        func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) {
+            fed += bytes.count
+            moved = true
+        }
         func streamResized(cols: Int, rows: Int, owner: String?) {}
         func streamTheme(_ theme: JSONObject) {}
         func streamExited(code: Int?) {}
         func streamStatus(_ status: TerminalStream.Status) { statuses.append(status) }
-        func streamFence(_ up: Bool, screen: Bool) { fence.append((up, clock.now.timeIntervalSinceReferenceDate)) }
+        func streamFence(_ up: Bool, screen: Bool) {
+            fence.append((up, clock.now.timeIntervalSinceReferenceDate))
+            if up { moved = false }
+        }
+        func streamShowsScreenItHeld() -> Bool { !moved }
     }
 
     let clock = FakeControlClock()

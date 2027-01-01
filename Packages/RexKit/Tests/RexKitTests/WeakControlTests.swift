@@ -24,7 +24,8 @@ final class WeakControlTests: XCTestCase {
                 XCTAssertEqual(f.panes[0].sockets, 2, "\(c), loss \(loss): the one before the snapshot, and the snapshot's")
                 XCTAssertEqual(f.resumes, 0, "\(c), loss \(loss)")
                 XCTAssertEqual(f.panes[0].snapshotEnds.count, 1, "\(c), loss \(loss)")
-                XCTAssertEqual(f.panes[0].pings.count, 0, "\(c), loss \(loss): nobody asks a pane that is still loading")
+                XCTAssertFalse(f.panes[0].pings.contains { $0.sent < f.panes[0].snapshotEnds[0] }, "\(c), loss \(loss): nobody asks a pane that is still loading")
+                XCTAssertEqual(f.panes[0].pings.count, 1, "\(c), loss \(loss)")
             }
         }
     }

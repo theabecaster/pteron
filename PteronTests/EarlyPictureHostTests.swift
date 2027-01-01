@@ -89,6 +89,8 @@ final class EarlyPictureHostTests: XCTestCase {
             stamp.connected = true
             return stamp
         }
+        // Nor has the stream a control connection here.
+        host.isCurrent = { stream.isLive && !stream.isFenced }
         host.early.linkIsSlow = { false }
         host.early.chipDelay = 0.05
         host.early.make = { maker.asked.append(($0, $1, $2)) }
@@ -208,11 +210,15 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertTrue(parsed)
         XCTAssertNotNil(p.host.early.view, "it stays while the fence is up")
         var atTheFall: Bool?
-        p.stream.whenCurrent { atTheFall = p.host.early.view == nil }
+        let falls = p.stream.fence.onDown
+        p.stream.fence.onDown = { [weak host = p.host] shown in
+            falls?(shown)
+            atTheFall = host.map { $0.early.view == nil }
+        }
         p.stream.fence.arrived()
         let down = await eventually { !p.stream.isFenced }
         XCTAssertTrue(down)
-        XCTAssertEqual(atTheFall, true, "gone before the fence releases anything")
+        XCTAssertEqual(atTheFall, true, "gone as the fence falls")
         await pause(0.15)
         XCTAssertNil(p.host.statusChipText)
     }
@@ -627,7 +633,6 @@ final class EarlyPictureHostTests: XCTestCase {
             XCTAssertTrue(gone)
             XCTAssertTrue(p.host.showsPicture && !p.host.locked)
             p.stream.send(text: "x\r")
-            XCTAssertEqual(p.stream.fence.heldCount, 0)
             XCTAssertNotNil(p.host.changed(since: before))
             XCTAssertNotNil(p.host.changed(since: p.host.stampNow()))
             if dropped {
@@ -638,6 +643,7 @@ final class EarlyPictureHostTests: XCTestCase {
             } else {
                 await finish(p)
                 XCTAssertFalse(p.host.showsPicture)
+                XCTAssertFalse(p.stream.hasPendingInput, "what was typed under it is gone")
             }
             window.savedTabs.look()
             await pause(0.05)
@@ -818,11 +824,11 @@ final class EarlyPictureHostTests: XCTestCase {
     func testNothingTypedUnderItIsHeld() async throws {
         let p = try await covered(old: true)
         p.stream.send(text: "rm ")
-        XCTAssertEqual(p.stream.fence.heldCount, 0)
         p.host.performFromPalette(.pageUp)
         XCTAssertNil(p.host.early.view)
         p.stream.send(text: "x\r")
-        XCTAssertEqual(p.stream.fence.heldCount, 0, "nor after it went, behind the same fence")
+        p.stream.fence.reset()
+        XCTAssertFalse(p.stream.hasPendingInput, "nor after it went, behind the same fence")
     }
 
     /// A question that was open when the picture came, and one asked under it, answered at any time.
@@ -967,8 +973,10 @@ final class EarlyPictureHostTests: XCTestCase {
             XCTAssertEqual(p.host.hasKeyboard, brings, name)
             if brings { XCTAssertTrue(p.host.term.inputAccessoryView === p.host.keyBar, "with ✎ on it") }
             XCTAssertEqual(p.host.showsPicture, !old, name)
+            var dropped = 0
+            p.stream.onInputDropped = { dropped += 1 }
             p.stream.send(text: "x\r")
-            XCTAssertEqual(p.stream.fence.heldCount, 0, "\(name): nothing typed there is kept")
+            XCTAssertEqual(dropped, 1, "\(name): nothing typed there is kept, also not behind the fence")
             letGoOfTheKeyboard()
             p.host.stop()
             p.host.removeFromSuperview()
@@ -1149,7 +1157,9 @@ final class EarlyPictureHostTests: XCTestCase {
             let parsed = await eventually { p.host.hasScreen }
             XCTAssertTrue(parsed)
             var atTheFall = false
-            p.stream.whenCurrent {
+            let falls = p.stream.fence.onDown
+            p.stream.fence.onDown = { shown in
+                falls?(shown)
                 atTheFall = true
                 XCTAssertFalse(p.host.showsPicture)
                 XCTAssertTrue(image.superview === p.host, "nothing is drawn under it yet")
@@ -1159,6 +1169,7 @@ final class EarlyPictureHostTests: XCTestCase {
             p.stream.fence.arrived()
             let drawn = await eventually { atTheFall && frames.count == 1 }
             XCTAssertTrue(drawn)
+            p.stream.fence.onDown = falls
             frames[0]()
             XCTAssertTrue(image.superview === p.host, "the first frame is with the GPU, and on the glass by the next")
             XCTAssertEqual(frames.count, 2)

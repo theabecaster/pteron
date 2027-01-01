@@ -169,7 +169,8 @@ final class StreamEchoTests: XCTestCase {
         _ = await eventually { link.waitingCount == 1 }
         s.send(text: "b")
         s.send(report: Array("\u{1b}[O".utf8))
-        s.fence.onChange?(false)
+        s.fence.raise(exact: true)
+        s.fence.reset()
         XCTAssertEqual(r.clears, [])
         link.held = []
         link.release()

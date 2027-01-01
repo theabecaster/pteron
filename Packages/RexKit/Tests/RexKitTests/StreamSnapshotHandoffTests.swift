@@ -17,7 +17,11 @@ final class StreamSnapshotHandoffTests: XCTestCase {
 
             var isGhostty: Bool { if case .ghostty = self { return true } else { return false } }
         }
-        var calls: [Call] = []
+        var calls: [Call] = [] { didSet { moved = true } }
+        /// Something came since the fence went up.
+        private var moved = false
+        func streamFence(_ up: Bool, screen: Bool) { if up { moved = false } }
+        func streamShowsScreenItHeld() -> Bool { !moved }
         /// Answers each snapshot part; true by default.
         var answer: (StreamEvent) -> Bool = { _ in true }
 

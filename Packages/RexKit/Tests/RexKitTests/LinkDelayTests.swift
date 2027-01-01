@@ -119,6 +119,51 @@ final class LinkDelayTests: XCTestCase {
         XCTAssertTrue(inner.closed)
     }
 
+    /// What was read ahead is still in front of the pong: it counts once the reader has used all of it.
+    func testAPongBehindMessagesWaitsForWhatWasReadAhead() async throws {
+        let (s, inner, _) = socket(.silent)
+        inner.push([1])
+        inner.push([2])
+        _ = try await s.receive()
+        await settle()
+        var answered = false
+        Task { @MainActor in
+            try? await s.pingBehindMessages()
+            answered = true
+        }
+        await settle()
+        XCTAssertEqual(inner.pings, 1)
+        XCTAssertFalse(answered, "the second message is unread")
+        _ = try await s.receive()
+        await settle()
+        XCTAssertFalse(answered, "it was taken, and nobody asked for the next one")
+        let last = Task { @MainActor in try? await s.receive() }
+        await settle()
+        XCTAssertTrue(answered)
+        s.abort()
+        _ = await last.value
+    }
+
+    func testAPongThatWaitsFailsWithItsSocket() async throws {
+        let (s, inner, _) = socket(.silent)
+        inner.push([1])
+        inner.push([2])
+        _ = try await s.receive()
+        await settle()
+        var failed = false
+        Task { @MainActor in
+            do { try await s.pingBehindMessages() } catch { failed = true }
+        }
+        await settle()
+        s.abort()
+        await settle()
+        XCTAssertTrue(failed)
+        do {
+            try await s.pingBehindMessages()
+            XCTFail("it is over")
+        } catch {}
+    }
+
     func testAPingTakesARoundTrip() async throws {
         let (s, inner, waits) = socket(.silent)
         try await s.ping()

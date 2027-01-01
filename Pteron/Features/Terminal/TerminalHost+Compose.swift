@@ -68,6 +68,10 @@ extension TerminalHost {
     func composeWaits() {
         keyBar.compose.waiting = paneClosed ? Messages.thisPaneClosed
             : showsPicture || !isCurrent() || !inputStamp().connected ? Self.reconnectingText : nil
+        // Nothing tells the host of that one's end.
+        guard stream.isLive, !stream.isFenced, !stream.isCurrent, composeLooksAgain != stream.fenceCount else { return }
+        composeLooksAgain = stream.fenceCount
+        stream.whenCurrent { [weak self] in self?.composeWaits() }
     }
 
     /// A tap on the capsule of the draft's files.

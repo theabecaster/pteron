@@ -357,16 +357,19 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(link.written, ["message"])
     }
 
-    /// The pane's tab moves in the turn after a key's: the key goes where it was typed.
-    func testAWriteThatWaitsForItsTaskNamesTheSessionItWasTypedIn() async {
+    /// The pane's tab moves in the turn after a key's, which hasn't left yet: it goes nowhere.
+    func testAWriteThatWaitsForItsTaskDoesNotOutliveAMove() async {
         let link = FakeLink()
         link.startsNow = false
         let (s, _) = stream(link)
         s.send(text: "a")
+        var lost = 0
+        s.onInputDropped = { lost += 1 }
         s.moved(to: "session:other")
-        let sent = await eventually { link.written == ["a"] }
-        XCTAssertTrue(sent)
-        XCTAssertEqual(link.calls.first { $0.text == "a" }?.payload.str("session_id"), "session:test")
+        XCTAssertEqual(lost, 1)
+        await catchUp(s, link)
+        await settle()
+        XCTAssertEqual(link.written, [])
     }
 
     /// Asked as its turn comes, not as it was queued: a message nobody wants sent any more goes
@@ -1072,12 +1075,12 @@ final class StreamInputTests: XCTestCase {
         s.send(text: "c")
         await settle()
         XCTAssertEqual(left, 0, "still queued")
-        for _ in 0..<4 {
+        for _ in 0..<5 {
             _ = await eventually { link.waitingCount == 1 }
             link.release()
         }
-        _ = await eventually { link.inputTrace.count == 4 }
-        XCTAssertEqual(link.inputTrace, ["w:a", "w:b", "w:\u{1b}[I", "w:\u{1b}[<0;1;1Mc"])
+        _ = await eventually { link.inputTrace.count == 5 }
+        XCTAssertEqual(link.inputTrace, ["w:a", "w:b", "w:\u{1b}[I", "w:\u{1b}[<0;1;1M", "w:c"])
         XCTAssertEqual(left, 1)
         XCTAssertEqual(notices, [])
     }
@@ -1256,12 +1259,14 @@ final class StreamInputTests: XCTestCase {
     func testAStartThatFailsBeforeItReturnsSendsNothingTwiceAndLeavesNothingInFlight() async {
         let link = FakeLink()
         let (s, _) = stream(link)
+        s.start()
+        await catchUp(s, link)
         // Never left: it stays first and goes out once, with what was typed behind it.
         link.startFailures = [RexError.unsent("socket is not connected")]
         s.send(text: "a")
         XCTAssertEqual(link.written, [], "the failed start sent nothing")
         s.send(text: "b")
-        let sent = await eventually { !link.written.isEmpty && !s.hasPendingInput }
+        let sent = await eventually { !link.written.isEmpty && !s.hasPendingInput && s.isCurrent }
         XCTAssertTrue(sent)
         await settle()
         XCTAssertEqual(link.written.joined(), "ab")
@@ -1427,10 +1432,13 @@ final class StreamInputTests: XCTestCase {
 
     /// The socket did not take a request that was handed to it in the key's turn: the server
     /// never saw it. It goes out once more, with what was typed behind it, and
-    /// only once.
+    /// only once, over the screen it was typed at.
     func testAKeyTheSocketRefusedInItsOwnTurnIsSentOnceMoreAndOnlyOnce() async {
         let link = FakeLink()
-        let (s, log) = stream(link)
+        let (s, _) = stream(link)
+        s.start()
+        await catchUp(s, link)
+        link.sockets[0].pingPlan = .held
         link.failures[Self.write] = [RexError.unsent("socket is not connected")]
         s.send(text: "a")
         XCTAssertEqual(link.startedNow, 1, "handed to the socket in the key's turn")
@@ -1438,13 +1446,16 @@ final class StreamInputTests: XCTestCase {
         XCTAssertTrue(s.hasPendingInput, "in flight until the socket says so")
         s.send(text: "b")
         XCTAssertEqual(link.startedNow, 1, "a key behind it starts nothing")
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertEqual(link.written, [], "its screen is compared first")
+        link.sockets[0].pong()
         let sent = await eventually { !link.written.isEmpty && !s.hasPendingInput }
         XCTAssertTrue(sent)
         await settle()
         XCTAssertEqual(link.written, ["ab"], "first again, ahead of what was typed since, in one write")
         XCTAssertEqual(link.count(Self.write), 1, "the server saw it once")
         XCTAssertEqual(link.startedNow, 2, "the second try")
-        XCTAssertEqual(log.asked.filter { $0 == .milliseconds(250) }.count, 1, "one retry")
         XCTAssertEqual(notices, [])
     }
 

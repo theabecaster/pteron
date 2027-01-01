@@ -42,6 +42,26 @@ final class SampleStreamTests: XCTestCase {
         }
     }
 
+    /// The sample's pong, too, comes behind what the pane has not read.
+    func testAPausedSamplePaneIsNotCurrentBeforeItReadAll() async throws {
+        h = SampleHarness()
+        let c = try await h.connect()
+        let (stream, sink) = try await h.stream(c, try h.tab("notes", "shell"))
+        let current = await eventually { sink.isCurrent }
+        XCTAssertTrue(current)
+        stream.pauseReading()
+        stream.send(text: "echo one\r")
+        stream.send(text: "echo two\r")
+        await settle()
+        stream.wake()
+        await settle()
+        XCTAssertTrue(stream.isFenced)
+        stream.resumeReading()
+        let down = await eventually { !stream.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertTrue(sink.fedText.contains("two"))
+    }
+
     /// Fit: the client that owns the pane sets its size; the stream hears its own size back and
     /// the screen is drawn again, so the app does not fall back to mirroring.
     func testFitResizesWithOwnerThenRedraws() async throws {

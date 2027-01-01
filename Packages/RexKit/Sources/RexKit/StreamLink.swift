@@ -131,6 +131,37 @@ extension StreamSocket {
     }
 }
 
+/// Pongs that are here before their turn: each waits until the messages before it were taken and
+/// another one is asked for, so whoever reads has used them (`StreamSocket.pingBehindMessages`).
+@MainActor
+struct HeldPongs {
+    private var waiting: [(unread: Int, pong: CheckedContinuation<Void, any Error>)] = []
+    private var failure: (any Error)?
+
+    mutating func hold(_ pong: CheckedContinuation<Void, any Error>, behind unread: Int) {
+        if let failure { pong.resume(throwing: failure) } else { waiting.append((unread, pong)) }
+    }
+
+    /// A message is asked for.
+    mutating func asked() {
+        while let first = waiting.first, first.unread == 0 { waiting.removeFirst().pong.resume() }
+    }
+
+    /// A message was taken. With a failure no other one is asked for.
+    mutating func took(_ message: Result<Data?, any Error>) {
+        if case .failure(let error) = message { return fail(error) }
+        for i in waiting.indices { waiting[i].unread -= 1 }
+    }
+
+    /// The socket is over: no pong counts from here on.
+    mutating func fail(_ error: any Error) {
+        failure = error
+        let over = waiting
+        waiting = []
+        for w in over { w.pong.resume(throwing: error) }
+    }
+}
+
 /// One data WebSocket.
 @MainActor
 public protocol StreamSocket: AnyObject {

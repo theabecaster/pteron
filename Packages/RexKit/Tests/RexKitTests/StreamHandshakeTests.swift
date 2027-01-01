@@ -105,10 +105,7 @@ final class StreamHandshakeTests: XCTestCase {
         XCTAssertEqual(r.sink.statuses.last, .reconnecting)
         XCTAssertEqual(link.count("data.connect"), 1)
 
-        // Typed while the stream is away: held, not sent. (Held keys live a second in the app;
-        // here they live long enough for a slow test machine.)
-        r.log.real.insert(.seconds(30))
-        r.stream.fence.timing.heldLife = .seconds(30)
+        // Typed while the stream is away: held, not sent.
         XCTAssertTrue(r.stream.send(text: "x"))
         await settle()
         XCTAssertEqual(link.written, [])

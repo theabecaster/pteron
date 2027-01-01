@@ -24,6 +24,7 @@ final class WakeLoopTests: XCTestCase {
         // URLSession's does, and a skipped wait would beat it.
         stream.wakeTimeout = .milliseconds(100)
         log.real.insert(.milliseconds(100))
+        log.held.insert(longSilence)
         streams.append(stream)
         stream.start()
         let live = await eventually { sink.statuses.last == .live }
@@ -46,12 +47,17 @@ final class WakeLoopTests: XCTestCase {
             // Try Again: the control connection is back.
             link.connect()
             await settle()
-            XCTAssertEqual(socket.pings, pings + 1, "round \(round): the wake pinged once")
+            // The wake's own ping left before that, and may be answered from before it.
+            XCTAssertEqual(socket.pings, pings + 2, "round \(round): the wake pinged once, the connection that is back once")
+            // A socket that says nothing is given that long behind a connection that is back.
+            if answer == .never { log.release(longSilence) }
             // A socket that answered stays; any other is replaced by a RESUME.
             let keeps = answer == .pong && !dropped
             let back = await eventually {
                 sink.statuses.last == .live && !stream.waitingForControl
                     && link.sockets.count == before + (keeps ? 0 : 1)
+                    // A new one's own ping, behind its welcome, is not the next round's.
+                    && (keeps || link.sockets.last!.pings == 1)
             }
             XCTAssertTrue(back, "round \(round): the stream did not come back \(sink.statuses.suffix(3)) wait=\(stream.waitingForControl) sockets=\(link.sockets.count) before=\(before)")
             if !back { break }

@@ -67,7 +67,7 @@ final class StreamSnapshotFaultTests: XCTestCase {
     private func stream(_ link: FakeLink) -> (TerminalStream, Sink) {
         let sink = Sink()
         let (s, log) = makeStream(link: link, sink: sink)
-        log.held = [s.fence.timing.heldLife]
+        log.held = [typedLife]
         logs.append(log)
         streams.append(s)
         link.replies["com.superlogical.terminal.size"] = ["columns": 80, "rows": 24, "owner": "client:mac"]

@@ -210,7 +210,7 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
     only when a fence goes up, never at rest. In the same section it keeps a print of the held
     screen (`GhosttyScreenPrint`: a hash of the active area as the formatter writes it in VT,
     with the cursor, the modes and the keyboard modes). `showsHeldScreen` compares the parsed
-    terminal with it once, as a fence that holds keys comes down: keys go only to the screen they
+    terminal with it when input waits, as the fence comes down and as output shows before that: keys go only to the screen they
     were typed at ([terminal.md](terminal.md), The catch-up fence).
   - A fenced pane's cursor is drawn hollow (`GhosttyRenderer.setFenced`); nothing else changes.
   - As the app leaves the front the host sets the same hold with no time limit

@@ -19,10 +19,9 @@ final class StreamParkTests: XCTestCase {
     private func current(_ link: FakeLink) async -> (TerminalStream, Sink, SleepLog) {
         let sink = Sink()
         let (s, log) = makeStream(link: link, sink: sink)
-        // Held keys live a second in the app. Here that second does not pass by itself, so no
-        // test's outcome depends on how fast the machine runs it; a test about the keys' life
-        // sets a life of its own.
-        log.held = [s.fence.timing.heldLife]
+        // What is typed waits so long at most. Here that does not pass by itself, so no test's outcome
+        // depends on how fast the machine runs it.
+        log.held = [typedLife]
         logs.append(log)
         s.onActionFailed = { [weak self] in self?.notices.append($0) }
         streams.append(s)
@@ -50,13 +49,13 @@ final class StreamParkTests: XCTestCase {
         let link = FakeLink()
         let (s, _, log) = await current(link)
         s.park()
-        let asked = log.asked.count
+        let asked = log.asked.count, pings = link.sockets[0].pings
         s.wake()
         link.disconnect()
         link.connect()
         await settle()
         XCTAssertEqual(link.sockets.count, 1)
-        XCTAssertEqual(link.sockets[0].pings, 0)
+        XCTAssertEqual(link.sockets[0].pings, pings)
         XCTAssertEqual(log.asked.count, asked, "no wait was started")
     }
 
@@ -77,12 +76,12 @@ final class StreamParkTests: XCTestCase {
         _ = await eventually { !s.isFenced }
         await settle()
         XCTAssertEqual(link.written, ["a"], "what had left is not sent again, what had not is gone")
-        XCTAssertEqual(notices, [])
+        XCTAssertEqual(notices, [.stillReconnecting], "and the user is told")
     }
 
     /// `park()` with a request out that left in the key's turn (`StreamLink.start`). However
-    /// it ends afterwards, nothing is in flight, nothing is sent again, nobody is told, and
-    /// the pane that comes back takes the next key in that key's turn.
+    /// it ends afterwards, nothing is in flight, nothing is sent again, the user is told of what was
+    /// queued behind it, once, and the pane that comes back takes the next key in that key's turn.
     func testParkingWithAKeyOutThatLeftInItsOwnTurnKeepsNothingOfIt() async {
         let ends: [(String, Error?)] = [
             ("answered", nil),
@@ -90,6 +89,7 @@ final class StreamParkTests: XCTestCase {
             ("lost", RexError.local("connection lost")),
         ]
         for (name, failure) in ends {
+            notices = []
             let link = FakeLink()
             let (s, _, log) = await current(link)
             if let failure { link.failures[Self.write] = [failure] }
@@ -113,7 +113,7 @@ final class StreamParkTests: XCTestCase {
             XCTAssertEqual(link.startedNow, 2, name)
             let idle = await eventually { !s.hasPendingInput }
             XCTAssertTrue(idle, name)
-            XCTAssertEqual(notices, [], name)
+            XCTAssertEqual(notices, [.stillReconnecting], name)
         }
     }
 
@@ -138,6 +138,45 @@ final class StreamParkTests: XCTestCase {
         let down = await eventually { !s.isFenced }
         XCTAssertTrue(down)
         XCTAssertEqual(sink.statuses.last, .live)
+    }
+
+    /// Keys that are held or queued go with the park, and the user is told once. A message says itself what
+    /// became of it, and a pane that held nothing says nothing.
+    func testAParkSaysThatTypedKeysAreLost() async {
+        for typed in ["nothing", "a report", "held", "held message", "queued", "held and queued", "told already"] {
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            var notices: [TerminalStream.Notice] = [], ends: [TerminalStream.Delivery] = []
+            s.onFenceNotice = { notices.append($0) }
+            if typed.contains("queued") {
+                link.disconnect()
+                s.send(text: "ls")
+            }
+            if typed != "nothing", typed != "queued", typed != "a report" {
+                link.plans = [.silent]
+                link.sockets[0].drop()
+                let up = await eventually { s.isFenced }
+                XCTAssertTrue(up)
+                if typed == "held message" {
+                    s.send(Array("hello".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+                } else {
+                    s.send(text: "\r")
+                }
+            }
+            if typed == "a report" {
+                link.disconnect()
+                s.send(report: Array("\u{1b}[I".utf8))
+            }
+            if typed == "told already" { s.noteFenceDrop() }
+            s.park()
+            let silent = typed == "nothing" || typed == "a report"
+            XCTAssertEqual(notices.count, silent ? 0 : 1, typed)
+            XCTAssertEqual(ends, typed == "held message" ? [.unsent] : [], typed)
+            link.connect()
+            s.unpark()
+            await settle()
+            XCTAssertEqual(link.written, [], typed)
+        }
     }
 
     /// A pane that returns while its host's control connection is down opens nothing: the
@@ -297,8 +336,8 @@ final class StreamParkTests: XCTestCase {
         let link = FakeLink()
         let (s, _, log) = await current(link)
         // The held keys' life does not run out here, however slow the machine.
-        log.held = [s.fence.timing.heldLife]
-        defer { log.release(s.fence.timing.heldLife) }
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
         s.setClaimPending(true)
         s.returned()
         s.send(text: "k")
