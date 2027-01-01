@@ -177,6 +177,30 @@ final class StreamSnapshotFaultTests: XCTestCase {
         }
     }
 
+    /// The socket had gone by itself, so nothing was cut: the server may have written no more than what came. It keeps
+    /// the stream for 60 s from then on, not from when the pane was left.
+    func testALoadThatDroppedByItselfBeforeThePaneWasLeftResumes() async {
+        for (away, resumes) in [(59, true), (61, false)] {
+            let link = FakeLink()
+            let (s, _) = await halfway(link)
+            s.control.measureForTesting(0.3)
+            let log = logs.last!, dropped = s.now()
+            log.held.insert(s.resumeDelay)
+            link.sockets[0].drop()
+            let waits = await eventually { log.asked.contains(s.resumeDelay) }
+            XCTAssertTrue(waits)
+            XCTAssertTrue(s.loadsHistory)
+            s.now = { dropped + .seconds(30) }
+            s.park()
+            s.now = { dropped + .seconds(away) }
+            s.unpark()
+            let back = await eventually { link.sockets.count == 2 && s.isLive }
+            XCTAssertTrue(back)
+            XCTAssertEqual(link.sockets[1].isResume, resumes, "\(away) s")
+            log.release(s.resumeDelay)
+        }
+    }
+
     func testAPaneThatOpensSaysSoOnceBeforeItDials() async {
         let link = FakeLink()
         let (s, sink) = stream(link)

@@ -967,11 +967,15 @@ public final class TerminalStream {
     /// Input still queued is dropped, as on `stop()`: keys typed for a pane must not go out when
     /// it is shown again later. A request that is out ends on its own and is never sent again.
     ///
-    /// A snapshot that is cut here on a slow link is not resumed: what is on its way counts as sent for the
-    /// server, so it would refuse the count, after a connection and a round trip.
+    /// A snapshot that is cut here on a slow link is not resumed, and the sink lets go of what it has of it: what is
+    /// on its way counts as sent for the server, so it would refuse the count, after a connection and a round trip.
+    /// After a drop that came by itself the RESUME stays.
     public func park() {
         guard !stopped else { return }
-        if snapshotState != .none, control.linkIsMeasuredSlow { token = nil }
+        if live, snapshotState != .none, control.linkIsMeasuredSlow {
+            token = nil
+            _ = sink?.streamGhosttySnapshot(.end(complete: false))
+        }
         stopped = true
         isParked = true
         cutRead()
@@ -1526,11 +1530,11 @@ public final class TerminalStream {
             // Under a kept frame it is an earlier return's pong, and may be as old as that: the
             // next `wake()` checks anew.
             guard self.owesNothing, !self.keptFrame else { return }
+            if check.after == .stream, self.showsNoRedraw(since: resize) { self.fence.expectsNoRedraw() }
             self.fence.arrived(still: check.after == .reconnect || check.after == .silence)
         }
     }
 
-            if check.after == .stream, self.showsNoRedraw(since: resize) { self.fence.expectsNoRedraw() }
     /// The ping of `socket` failed, so the socket did. `receive` hands out what came before that, then fails
     /// too and handles the drop. An `abort` now would throw those messages away, and the RESUME ask for them
     /// again. Nothing renews the time it has for that, and a reader that is paused doesn't stop it.

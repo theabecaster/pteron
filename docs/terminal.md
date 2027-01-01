@@ -653,7 +653,8 @@ is not a cold start.
   own parks, and keeps that screen, its claim's grace and the notice about keys that waited; one without is let go
   once its 0.5 s are over, so a fold, a move between windows or a quick way back loses nothing.
   - A stream parked inside a snapshot on such a link starts fresh when it comes back: what the cut left on its way
-    makes its byte count no basis for a RESUME. A socket that drops by itself inside one still tries it.
+    makes its byte count no basis for a RESUME, and the phone frees what it had of the snapshot. A socket that had
+    dropped by itself inside one still tries it, for the 60 s from that drop on.
 - **All of them go** on a memory warning, on return after 10 minutes in the background, when
   their server is left or removed, and when their session closes (`ParkWatcher`). A pane on screen
   as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
