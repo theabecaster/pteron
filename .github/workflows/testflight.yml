@@ -1,7 +1,7 @@
 name: TestFlight
 
 # Puts dev on TestFlight from GitHub's machines: archives and uploads it, sets the "What to Test"
-# text from docs/whats-new.txt, submits it to Beta App Review and adds it to the testers' group,
+# text to the lines of docs/whats-new.txt that no earlier build had, submits it to Beta App Review and adds it to the testers' group,
 # which gets it when Apple approves it; no job waits for that. ci.yml calls it for every push to
 # dev, after all its tests passed. By hand:
 # `gh workflow run testflight.yml --ref dev`, or with `-f submit=true` to submit the newest build
