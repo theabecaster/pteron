@@ -83,8 +83,12 @@ The latest build is always the latest commit of `dev` that passed.
 upload to the testers, in the order they came. A newer push stops the tests of the older one, which
 then uploads nothing. Once the older one's tests have passed it is in the line, and no push stops it.
 
-- Update `docs/whats-new.txt` in the same push: it is the "What to Test" text, everything new in
-  this version, at most 4000 characters. Say only what changed.
+- Update `docs/whats-new.txt` in the same push: it lists everything new in this version, a line
+  for each thing. Say only what changed.
+- **A build's "What to Test" text is only what is new in that build**: the lines of that file that no
+  earlier build in the testers' group had. A changed line counts as new, so don't reword old ones.
+  The lines of a build that never reached the testers come with the next one. A build without a
+  new line says "Small fixes and improvements."
 - **Apple reviews one build of a version at a time**, sometimes for most of a day. A build that
   comes meanwhile is uploaded but can't be submitted. Its run ends green with the notice "Not with
   the testers yet", and the next push submits its own, newer build. **Nothing does that for the last
@@ -169,7 +173,8 @@ release, from the checkout it is in (normally dev, committed):
    as below. It first checks that App Store Connect has no build with that number.
 3. It polls App Store Connect every 30 s until the build is `VALID` (up to 45 minutes), and stops
    on `INVALID` or `FAILED`.
-4. It sets the build's "What to Test" text (`whatsNew`, at most 4000 characters) from the notes file.
+4. It sets the build's "What to Test" text (`whatsNew`, at most 4000 characters) to the lines of the
+   notes file that no earlier build in the testers' group had.
    With `--newest` it keeps the notes the build has and writes only missing ones.
 5. It turns on the testers' automatic notification if it is off, and submits the build to Beta App
    Review, unless it is already submitted. If Apple still reviews an earlier build of the version it

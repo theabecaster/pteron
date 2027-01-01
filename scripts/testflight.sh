@@ -6,7 +6,9 @@
 # says so and exits 0: a later run submits the newest build. See docs/release.md, TestFlight.
 #
 # Usage: scripts/testflight.sh <notes-file> [--build N] [--skip-upload | --newest] [--dry-run]
-#   notes-file     the "What to Test" text, read once at the start (at most 4000 characters)
+#   notes-file     what is new in the version, a line each, read once at the start. The build's "What to
+#                  Test" text is the lines that no earlier build in the testers' group had (at most
+#                  4000 characters)
 #   --build N      the build number (default: date +%y%m%d%H%M); higher than the last upload
 #   --skip-upload  don't sync or archive: carry on with build N, already uploaded (needs --build)
 #   --newest       like --skip-upload, with the newest uploaded build of project.yml's version; notes
@@ -65,7 +67,6 @@ BUILD=${BUILD:-$(date +%y%m%d%H%M)}
 [[ -f $NOTES_FILE ]] || die "no notes file at $NOTES_FILE"
 NOTES=$(<$NOTES_FILE)
 [[ -n ${NOTES//[[:space:]]/} ]] || die "$NOTES_FILE is empty"
-(( ${#NOTES} <= 4000 )) || die "$NOTES_FILE has ${#NOTES} characters; App Store Connect takes 4000"
 
 cd "$REPO" || exit 1
 command -v node >/dev/null || die "node is needed for scripts/asc.mjs"
@@ -119,6 +120,18 @@ in_group() {
     | json 'd.data[0]?.attributes.version'
 }
 
+# The lines of the notes that testers have not been told yet: those that no other build in their group
+# has. A build that never reached the group told them nothing, so its lines come again with the next
+# one. Build $1 itself doesn't count, for a run that is repeated.
+new_notes() {
+  asc GET "/v1/builds?filter[app]=$APP_ID&filter[betaGroups]=$GROUP_ID&sort=-uploadedDate&limit=200&fields[builds]=betaBuildLocalizations&include=betaBuildLocalizations&fields[betaBuildLocalizations]=whatsNew" \
+    | NOTES=$NOTES SELF=${1:-} node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{
+      const d=JSON.parse(s), lines=t=>(t??"").split("\n").map(l=>l.trim()).filter(Boolean);
+      const own=new Set(d.data.filter(b=>b.id===process.env.SELF).flatMap(b=>(b.relationships?.betaBuildLocalizations?.data??[]).map(l=>l.id)));
+      const told=new Set((d.included??[]).filter(l=>l.type==="betaBuildLocalizations"&&!own.has(l.id)).flatMap(l=>lines(l.attributes.whatsNew)));
+      console.log(lines(process.env.NOTES).filter(l=>!told.has(l)).join("\n")||"- Small fixes and improvements.")})'
+}
+
 VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\([0-9.]*\)".*/\1/p' project.yml)
 [[ -n $VERSION ]] || die "no MARKETING_VERSION in project.yml"
 ID=""
@@ -152,7 +165,9 @@ if (( DRY )); then
     say "would run: ssh $HOST \"$SHIP\""
   fi
   say "would poll build $BUILD every 30 s until VALID (up to 45 min)"
-  say "would set whatsNew (${#NOTES} characters from $NOTES_FILE)$( (( NEWEST )) && echo ' where the build has none')"
+  NOTES=$(new_notes "${EXISTING%% *}") || die "could not read the earlier builds' notes"
+  say "would set whatsNew (${#NOTES} of 4000 characters)$( (( NEWEST )) && echo ' where the build has none'):"
+  print -r -- "$NOTES"
   say "would submit for Beta App Review, or stop there if Apple still reviews an earlier build"
   say "would add the build to group $GROUP_ID (5 tries, 30 s apart)"
   exit 0
@@ -185,6 +200,8 @@ done
 # newest build may come from an older commit than the notes file, so notes it has are its own.
 LOCS=$(asc GET "/v1/builds/$ID/betaBuildLocalizations?fields[betaBuildLocalizations]=whatsNew" \
   | json 'd.data.map(x=>x.id+(x.attributes.whatsNew?.trim() ? ":has" : ":none")).join(" ")') || die "could not read the build's localizations"
+NOTES=$(new_notes "$ID") || die "could not read the earlier builds' notes"
+(( ${#NOTES} <= 4000 )) || die "the build's notes have ${#NOTES} characters; App Store Connect takes 4000"
 NOTES_JSON=$(print -r -- "$NOTES" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.stringify(s.replace(/\n$/,""))))')
 if [[ -z $LOCS ]]; then
   asc POST /v1/betaBuildLocalizations "{\"data\":{\"type\":\"betaBuildLocalizations\",\"attributes\":{\"locale\":\"en-US\",\"whatsNew\":$NOTES_JSON},\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}" >/dev/null \
@@ -197,7 +214,8 @@ else
       || die "could not set the notes"
   done
 fi
-say "the build has its notes"
+say "the build has its notes; new in it:"
+print -r -- "$NOTES"
 
 # Off by hand in App Store Connect, the approved build would wait for someone to press Notify Testers.
 DETAIL=$(asc GET "/v1/builds/$ID/buildBetaDetail?fields[buildBetaDetails]=autoNotifyEnabled" \

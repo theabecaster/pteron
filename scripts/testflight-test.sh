@@ -16,16 +16,24 @@ chmod +x "$T/bin/sleep"
 # Answers as App Store Connect does, from the state in FAKE_*, and logs every call that writes.
 cat > "$T/scripts/asc.mjs" <<'JS'
 import fs from 'node:fs';
-const [method, path] = process.argv.slice(2);
+const [method, path, body] = process.argv.slice(2);
 const e = process.env;
 const say = (code, body) => { console.log(code); console.log(body ? JSON.stringify(body) : ''); process.exit(0); };
 const fail = (code, what) => say(code, { errors: what.split(' ').map(c => ({ code: c, detail: 'stand-in' })) });
 if (method !== 'GET') fs.appendFileSync(e.CALLS, `${method} ${path}\n`);
+if (body?.includes('whatsNew'))
+  fs.writeFileSync(e.CALLS + '.notes', (b => b.data.attributes.whatsNew)(JSON.parse(body)) + '\n');
 if (e.FAKE_BROKEN && path.includes(e.FAKE_BROKEN)) fail(500, 'UNEXPECTED_ERROR');
 if (path.includes('/betaAppReviewSubmission?'))
   say(200, { data: e.FAKE_REVIEW ? { attributes: { betaReviewState: e.FAKE_REVIEW } } : null });
 if (path.includes('/buildBetaDetail?'))
   say(200, { data: { id: 'DETAIL', attributes: { autoNotifyEnabled: e.FAKE_NOTIFY !== 'off' } } });
+// The builds the testers have, each with its notes: FAKE_TOLD is "ID=text|ID2=text".
+if (path.includes('filter[betaGroups]') && path.includes('include=betaBuildLocalizations')) {
+  const told = (e.FAKE_TOLD ?? '').split('|').filter(Boolean).map(t => t.split('='));
+  say(200, { data: told.map(([id]) => ({ id, relationships: { betaBuildLocalizations: { data: [{ id: 'L' + id }] } } })),
+    included: told.map(([id, t]) => ({ type: 'betaBuildLocalizations', id: 'L' + id, attributes: { whatsNew: t } })) });
+}
 if (path.includes('filter[betaGroups]'))
   say(200, { data: e.FAKE_IN_GROUP ? [{ id: 'ID', attributes: { version: '42' } }] : [] });
 // By number the build is still processing: only a run that goes on with its id sees it valid.
@@ -94,5 +102,17 @@ check "a group that keeps refusing fails" 1 "could not add" \
   "$NOTES; $SUBMIT; $GROUP; $GROUP; $GROUP; $GROUP; $GROUP" FAKE_BROKEN=relationships/betaGroups -- $UPLOADED
 check "the notification is turned on" 0 "done" "$NOTES; PATCH /v1/buildBetaDetails/DETAIL; $SUBMIT; $GROUP" \
   FAKE_NOTIFY=off -- $UPLOADED
+# notes NAME TEXT [FAKE_TOLD]: the text a build gets from a file with three lines.
+notes() {
+  rm -f "$T/calls.notes"
+  check "$1" 0 "done" "$NOTES; $SUBMIT; $GROUP" FAKE_TOLD="${3:-}" -- $UPLOADED
+  [[ $(<"$T/calls.notes") == "$2" ]] || { FAILED=1; print -r -- "FAILED: $1: the notes were [$(<"$T/calls.notes")]"; }
+}
+print -l -- "- One" "- Two" "- Three" > "$T/notes.txt"
+notes "the first build tells everything" $'- One\n- Two\n- Three'
+notes "a build tells only what no earlier one did" "- Three" $'B1=- One|B2=- Two\n- One '
+notes "a repeated run tells the same again" $'- Two\n- Three' $'ID=- Two\n- Three|B1=- One'
+notes "a build with nothing new says so" "- Small fixes and improvements." $'B1=- One\n- Two\n- Three'
+check "unreadable earlier notes fail" 1 "earlier builds' notes" "" FAKE_BROKEN=include=betaBuildLocalizations -- $UPLOADED
 check "--newest refuses a build number" 1 "leave out --build" "" -- --newest --build 42
 exit $FAILED
