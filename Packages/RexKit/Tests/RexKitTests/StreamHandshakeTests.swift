@@ -247,6 +247,35 @@ final class StreamHandshakeTests: XCTestCase {
         XCTAssertTrue(link.sockets[0].closed)
     }
 
+    /// A socket that is ended lets go of the send that waits on it: no attempt of many leaves one behind.
+    func testEveryAttemptOnASocketThatNeverOpensIsLetGo() async {
+        let link = FakeLink()
+        link.defaultPlan = .stuck
+        link.keepsSockets = false
+        let opened = Opened(), before = FakeSocket.stuckSends
+        link.onOpen = { opened.sockets.append(Weak($0)) }
+        let r = rig(link)
+        r.stream.start()
+        for attempt in 1...4 {
+            let waits = await eventually { opened.sockets.count == attempt && opened.sockets[attempt - 1].socket?.isHello == true && r.gate.waiting == 1 }
+            XCTAssertTrue(waits, "attempt \(attempt)")
+            await settle()
+            r.gate.pass()
+        }
+        let last = await eventually { opened.sockets.count == 5 && opened.sockets[4].socket?.isHello == true }
+        XCTAssertTrue(last)
+        r.stream.stop()
+        let gone = await eventually { opened.sockets.allSatisfy { $0.socket == nil } }
+        XCTAssertTrue(gone, "\(opened.sockets.count { $0.socket != nil }) sockets are kept")
+        XCTAssertEqual(FakeSocket.stuckSends, before)
+    }
+
+    private struct Weak {
+        weak var socket: FakeSocket?
+        init(_ socket: FakeSocket) { self.socket = socket }
+    }
+    private final class Opened { var sockets: [Weak] = [] }
+
     /// Whatever moves the stream on ends the handshake, its deadline and its socket: a RESUME's is dropped, so the
     /// server keeps the stream, and a HELLO's closed, so it keeps none.
     func testParkStopAndRestartEndAHandshakeAsItsDeadlineDoes() async {
@@ -546,6 +575,40 @@ final class StreamHandshakeTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(took, .milliseconds(350))
             XCTAssertLessThan(took, .seconds(8), "ended by the deadline, long before any system timeout")
         }
+    }
+
+    /// The WELCOME comes as the deadline drops the connection: nobody gets a connection that is dropped.
+    func testATunnelsWelcomeAndItsDeadlineAreNeverBothTaken() async throws {
+        let socket = LateTunnelSocket()
+        let session = TunnelSession(dialer: LateTunnelDialer(socket: socket), handshakeDeadline: { 0.05 }, gate: { true })
+        do {
+            _ = try await session.open(ticket: "AAECAwQFBgcICQoLDA0ODw")
+            XCTFail("a dropped connection opened")
+        } catch {
+            XCTAssertTrue(error is HandshakeTimeout)
+        }
+    }
+
+    /// Its WELCOME is read only once the connection was dropped.
+    private final class LateTunnelSocket: TunnelSocket, @unchecked Sendable {
+        // `@unchecked`: the stream is made once, and is safe to use from any thread.
+        private let dropped = AsyncStream<Void>.makeStream()
+        func send(_ data: Data) async throws {}
+        func receive() async throws -> Data? {
+            for await _ in dropped.stream { break }
+            return await Data(FakeLink.welcome())
+        }
+        func ping() async throws {}
+        func close() {}
+        func abort() { dropped.continuation.yield() }
+        var closeCode: Int { 0 }
+    }
+
+    private struct LateTunnelDialer: TunnelDialer {
+        let socket: LateTunnelSocket
+        func dial() -> any TunnelSocket { socket }
+        func abortAll() {}
+        func invalidate() {}
     }
 
     // MARK: A dead host's file socket (spec test 8)

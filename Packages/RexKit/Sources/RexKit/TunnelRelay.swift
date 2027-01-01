@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // A dial tunnel (`com.superlogical.tunnel.dial`, a detached block made with `session.new_block`)
 // connects to a host and port on the computer. Each TCP connection through it is its own data
@@ -252,16 +253,19 @@ public final class TunnelSession: Sendable {
         let socket = dialer.dial()
         // No WELCOME by the deadline: the connection is dropped, which ends the wait below. A
         // browser's request that comes later dials again, through the gate.
-        let limit = await welcomeWait()
+        let limit = await welcomeWait(), isOver = OSAllocatedUnfairLock(initialState: false)
+        // The WELCOME or the deadline, whichever is first: the other one then does nothing.
+        let isFirst: @Sendable () -> Bool = { isOver.withLock { over in defer { over = true }; return !over } }
         let deadline = Task {
             await limit.run { try? await Task.sleep(for: .milliseconds(Int64(($0 * 1000).rounded()))) }
-            if !Task.isCancelled { socket.abort() }
+            if !Task.isCancelled, isFirst() { socket.abort() }
         }
         defer { deadline.cancel() }
         do {
             try await socket.send(Data(hello))
             guard let answer = try await socket.receive() else { throw RexError.local("bad welcome") }
             _ = try DataFrame.welcome([UInt8](answer))
+            guard isFirst() else { throw HandshakeTimeout() }
         } catch {
             socket.abort()
             throw error
