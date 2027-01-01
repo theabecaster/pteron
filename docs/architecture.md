@@ -290,8 +290,9 @@ process at the soonest. On a good link the tab is live while that runs, and the 
   (`TerminalHost.liveFrame`, `hasLiveScreen`), with no sheet, guide, drawer, board or cover of the app's over it. An early
   picture, also one that fades, and the saved text are not: where the saved text shows, it goes first, by the same frame.
   It is asked anew each time there is news, and said once.
-- **On the display** is what the drawable's presented handler says (`GhosttyRenderer.setFenced(_:shown:)`), of the frame that the
-  fence's fall draws anyway. Only panes that somebody waits to see are asked (`WindowPanes.awaitsLiveFrame`). If the stream
+- **On the display** is what the drawable's presented handler says (`GhosttyRenderer.whenOnDisplay`), of the frame that the
+  fence's fall draws anyway; a handler that stays away is not waited for longer than 0.25 s. The simulator has none: there
+  it is when the GPU has drawn the frame. Only panes that somebody waits to see are asked (`WindowPanes.awaitsLiveFrame`). If the stream
   fell behind meanwhile, or the app was away, another frame is asked for.
 - **As before, in 1.42 s and with the same animations:** with nothing live in time, with no computer, in a launch that
   starts locked (Require Face ID), once another tab or pane was chosen, if only for a moment, and with a link, a

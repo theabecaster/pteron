@@ -3,6 +3,7 @@ import GhosttyVt
 import Metal
 import QuartzCore
 import Synchronization
+import os
 
 /// The device, queue and pipelines every pane shares.
 final class GhosttyMetal: Sendable {
@@ -287,8 +288,8 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// While the pane's stream catches up its cursor is hollow, as an unfocused pane's: what is
     /// typed now is not sent yet (`CatchUpFence`). Nothing else on the pane changes.
     ///
-    /// `shown`: called once, on any thread, when the whole frame that is drawn for this is on the display, or
-    /// was passed over there for a newer one.
+    /// `shown`: called once, on any thread, when the whole frame that is drawn for this is on the display
+    /// (`whenOnDisplay`).
     func setFenced(_ f: Bool, shown: (@Sendable () -> Void)? = nil) {
         configLock.lock()
         let same = fenced == f
@@ -415,7 +416,7 @@ final class GhosttyRenderer: @unchecked Sendable {
         commands.addCompletedHandler { [inFlight] _ in inFlight.signal() }
         let told = waiting > 0 ? takeFrameWaiters(waiting, whole: frame.rowsAwaitingGlyphs == 0, now: start) : []
         let onDisplay = told.filter(\.onDisplay)
-        if !onDisplay.isEmpty { drawable.addPresentedHandler { _ in for waiter in onDisplay { waiter.done() } } }
+        if !onDisplay.isEmpty { whenOnDisplay(drawable, commands) { for waiter in onDisplay { waiter.done() } } }
         commands.present(drawable)
         commands.commit()
         advanceBuffers()
@@ -427,6 +428,29 @@ final class GhosttyRenderer: @unchecked Sendable {
         EchoProbe.active?.pass(core: core, built: built, presented: true)  // PERF
         return .presented
     }
+
+    /// Calls `done` once, when the display has shown `drawable`, or passed it over for a newer one. Nobody waits for
+    /// good: one that isn't told of by `displayWait` after the GPU has drawn it counts too.
+    private func whenOnDisplay(_ drawable: any CAMetalDrawable, _ commands: any MTLCommandBuffer, _ done: @escaping @Sendable () -> Void) {
+        let isTold = OSAllocatedUnfairLock(initialState: false)
+        let tell: @Sendable () -> Void = {
+            let first = isTold.withLock { told in
+                defer { told = true }
+                return !told
+            }
+            if first { done() }
+        }
+        #if !targetEnvironment(simulator)
+        drawable.addPresentedHandler { _ in tell() }
+        #endif
+        commands.addCompletedHandler { _ in DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Self.displayWait, execute: tell) }
+    }
+    #if targetEnvironment(simulator)
+    /// Its drawables don't say when they were shown.
+    private static let displayWait: TimeInterval = 0
+    #else
+    private static let displayWait: TimeInterval = 0.25
+    #endif
 
     /// A frame for the first `count` waiters is about to be handed over: those it is good enough for.
     private func takeFrameWaiters(_ count: Int, whole: Bool, now: CFTimeInterval) -> ArraySlice<FrameWaiter> {
