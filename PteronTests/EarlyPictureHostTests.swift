@@ -128,9 +128,9 @@ final class EarlyPictureHostTests: XCTestCase {
         XCTAssertNotNil(p.host.early.view, "it stays while the fence is up")
         var atTheFall: Bool?
         let falls = p.stream.fence.onDown
-        p.stream.fence.onDown = {
-            falls?($0)
-            atTheFall = p.host.early.view == nil
+        p.stream.fence.onDown = { [weak host = p.host] shown in
+            falls?(shown)
+            atTheFall = host.map { $0.early.view == nil }
         }
         p.stream.fence.arrived()
         let down = await eventually { !p.stream.isFenced }
