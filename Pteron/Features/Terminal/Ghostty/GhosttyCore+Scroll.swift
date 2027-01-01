@@ -146,6 +146,10 @@ final class GhosttyScrollState: @unchecked Sendable {
     enum Request: Equatable {
         /// A scroll view offset in pixels, and the rebase the sender had applied.
         case position(px: Int, rebaseSeen: Int)
+        /// As `position`, where the scroll ended: no finger and no momentum holds the shift any more,
+        /// so a view that follows goes to its pin. `following`: it follows from here whatever the
+        /// shift is (a rubber band that was cut short).
+        case rest(px: Int, rebaseSeen: Int, following: Bool)
         /// Rows, negative up.
         case lines(Int)
         /// Viewport heights, negative up.
@@ -307,6 +311,8 @@ final class GhosttyScrollState: @unchecked Sendable {
         case (.lines(let a), .lines(let b)): pending = .lines(a + b)
         case (.pages(let a), .pages(let b)): pending = .pages(a + b)
         case (.prompts(let a), .prompts(let b)): pending = .prompts(a + b)
+        // UIKit says too that the band it was made to end has ended.
+        case (.rest(_, _, true), .rest(let px, let seen, _)): pending = .rest(px: px, rebaseSeen: seen, following: true)
         default: pending = r
         }
         sequence &+= 1
@@ -475,8 +481,9 @@ final class GhosttyScrollState: @unchecked Sendable {
             // What the scroll view's offset stands for: the row position plus the shift.
             let shown = position + bounce
             var keepsShift = false
+            var fromScrollView = false
             switch request {
-            case .position(let px, let rebaseSeen):
+            case .position(let px, let rebaseSeen), .rest(let px, let rebaseSeen, _):
                 let r = GhosttyScrollMath.resolve(px: px + rebase - rebaseSeen, maxRow: bar.maxRow, cellHeight: cell)
                 if r.bottom {
                     if !active { scroll(t, GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM) }
@@ -485,12 +492,14 @@ final class GhosttyScrollState: @unchecked Sendable {
                 }
                 fraction = r.fraction
                 bounce = r.bounce
-                positioned = true
+                fromScrollView = true
+                var follows = false
+                if case .rest(_, _, let following) = request { follows = following } else { positioned = true }
                 // At the pin or past it the shift follows the screen again; short of it, the
                 // user is looking at the covered rows, and it holds where they left it under
                 // output (`holdReadingPlace`) until they come back to it, type or jump
                 // (`finishFrame` decides again with this frame's pin).
-                following = r.bottom && GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end)
+                following = r.bottom && (follows || GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end))
                 shiftedAtBottom = r.bottom
             case .lines(let n):
                 if active, cover > 0, n > 0 || bounce > 0 {
@@ -532,7 +541,7 @@ final class GhosttyScrollState: @unchecked Sendable {
             if active { fraction = 0 }
             truth = GhosttyScrollMath.position(offset: active ? bar.maxRow : min(bar.offset, bar.maxRow),
                                                fraction: fraction, cellHeight: cell)
-            if case .position = request {
+            if fromScrollView {
                 // The sender's offset already says this; nothing to rebase.
             } else {
                 // A jump the scroll view knows nothing about: whole rows, no rubber band. One

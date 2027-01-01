@@ -388,7 +388,7 @@ final class StayAtBottomTests: XCTestCase {
     func testAFingerAtTheBottomAsTheKeyboardComesAndGoes() async {
         let cases: [(Touch, CGFloat, CGFloat, prompt: Int?)] = [
             (.drags, 0, 200.3, nil), (.drags, 200.3, 0, nil), (.flings, 0, 200.3, nil), (.flings, 200.3, 90, nil),
-            (.drags, 0, 200.3, 8), (.flings, 0, 200.3, 8),
+            (.drags, 0, 200.3, 8), (.flings, 0, 200.3, 8), (.drags, 200.3, 250.7, 8), (.flings, 200.3, 250.7, 8),
         ]
         for (touch, from, to, prompt) in cases {
             let view = await live()
@@ -396,9 +396,11 @@ final class StayAtBottomTests: XCTestCase {
             view.setCover(from)
             await drawn(view)
             let surface = view.scroller.surface, what = "\(touch) \(from) to \(to), prompt \(prompt ?? -1)"
-            let finger = await putFinger(at: CGPoint(x: 100, y: 200), view.scroller)
-            await drag(finger, by: -10, times: 8)
-            XCTAssertGreaterThan(surface.contentOffset.y, view.scroller.pinnedBottom + 1, "\(what): past the end")
+            // Past the rows below a prompt too, which the pin leaves covered.
+            let end = CGFloat(view.scroller.state.position) / view.displayScale + from
+            let finger = await putFinger(at: CGPoint(x: 100, y: 400), view.scroller)
+            await drag(finger, by: -10, times: 8 + (prompt == nil ? 0 : Int(from / 10)))
+            XCTAssertGreaterThan(surface.contentOffset.y, end + 1, "\(what): past the end")
             if touch == .flings { finger.lift() }
             view.setCover(to)
             let told = await soon { abs(surface.contentInset.bottom - to) <= 0.5 }
@@ -449,6 +451,29 @@ final class StayAtBottomTests: XCTestCase {
                 view.feed(text: lines(13...13))
                 await assertSettlesAtBottom(view, what)
             }
+            view.removeFromSuperview()
+        }
+    }
+
+    /// The same on an idle pane: nothing is written and no cursor blinks, so no later frame puts right
+    /// where the scroll ended. `flings`: past the end, from where UIKit brings it back.
+    func testAnIdleShortScreenPulledUpComesBack() async {
+        for touch in [.drags, .flings] as [Touch] {
+            let view = await live(3)
+            view.feed(text: "\u{1b}[2 q")
+            view.setCover(200.3)
+            await drawn(view)
+            let surface = view.scroller.surface
+            let finger = await putFinger(at: CGPoint(x: 100, y: 400), view.scroller)
+            await drag(finger, by: -12, times: touch == .drags ? 8 : 25)
+            if touch == .drags { await hold(finger) }
+            XCTAssertGreaterThan(surface.contentOffset.y, view.scroller.pinnedBottom + (touch == .drags ? 40 : 201), "\(touch): pulled up")
+            finger.lift()
+            let back = await soon {
+                !surface.isTracking && !surface.isDecelerating && view.core.scroll.snapshot.bounce == 0
+                    && abs(surface.contentOffset.y - view.scroller.pinnedBottom) < 0.5
+            }
+            XCTAssertTrue(back, "\(touch): its rows show again, at \(surface.contentOffset.y), shift \(view.core.scroll.snapshot.bounce)")
             view.removeFromSuperview()
         }
     }

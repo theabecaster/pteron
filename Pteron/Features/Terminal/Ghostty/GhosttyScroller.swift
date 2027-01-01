@@ -285,8 +285,8 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     }
 
     /// The end that a rubber band at the bottom goes back to is about to move: the scroll ends there
-    /// now, under a finger too, for which UIKit would put the band back with the next move. Gone on
-    /// with, it ended rows off, or past a program's prompt.
+    /// now, under a finger too, for which UIKit would put the band back with the next move, and the
+    /// view follows the newest rows. Gone on with, it ended rows off, or past a program's prompt.
     private func endRubberBand() {
         let end = CGFloat(state.maxRow * state.cellHeight + state.covered) / scale
         guard interacting, place > end + 0.01 else { return }
@@ -299,7 +299,7 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         applying = false
         animating = false
         place = surface.contentOffset.y
-        sendOffset()
+        sendRest(following: true)
     }
 
     /// A scroll indicator that shows on the theme's background.
@@ -350,9 +350,14 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
                                 rebase: state.rebase, sequence: state.appliedSequence, programScroll: state.programScroll))
     }
 
+    private var offsetPx: Int { Int((surface.contentOffset.y * scale).rounded()) }
+
     private func sendOffset() {
-        let px = Int((surface.contentOffset.y * scale).rounded())
-        lastRequest = core.scrollViewport(.position(px: px, rebaseSeen: appliedRebase))
+        lastRequest = core.scrollViewport(.position(px: offsetPx, rebaseSeen: appliedRebase))
+    }
+
+    private func sendRest(following: Bool) {
+        lastRequest = core.scrollViewport(.rest(px: offsetPx, rebaseSeen: appliedRebase, following: following))
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -395,6 +400,20 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     nonisolated static func reads(offset: CGFloat, end: CGFloat, cell: CGFloat) -> Bool {
         offset < end - cell
     }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { cameToRest() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { cameToRest() }
+
+    /// Past the pin of a screen that isn't full only blank rows show. An idle pane draws no other
+    /// frame that would take the view back to its rows.
+    private func cameToRest() {
+        guard !applying, surface.contentOffset.y > pinnedBottom + 0.5 else { return }
+        sendRest(following: false)
+    }
+
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { animating = false }
 
     /// Scrolls like a finger would, for the demo and tests. `y` is a scroll view offset in points.

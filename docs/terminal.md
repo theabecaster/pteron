@@ -657,7 +657,10 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     view rows up in the scrollback.
   - A rubber band at the bottom starts at the cover, where the scroll view's room ends, not at the
     pin. Output leaves it to the scroll view, which brings it back. A cover change moves that end, so
-    the band ends first (`GhosttyScroller.endRubberBand`) and the view goes to the new pin.
+    the band ends first (`GhosttyScroller.endRubberBand`) and the view follows the new pin, also
+    above a prompt's status rows. Where a scroll comes to rest past the pin, the scroll view says so
+    (`.rest`): on a short screen only blank rows show there, and the view goes back to its rows
+    without waiting for output.
   - The scroll view's own offset is never taken for the terminal's place. UIKit pulls it inside
     the content at once when the content, the inset or the room shrinks, also under a finger and
     while it decelerates, and the terminal reports the same rows as a rebase. So
