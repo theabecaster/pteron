@@ -637,7 +637,7 @@ final class GhosttyCore: @unchecked Sendable {
             if let t = terminal {
                 ghostty_terminal_reset(t)
                 promptWatch.reset()
-                scroll.gridChanged()
+                scroll.startsAnew()
                 input.sync(from: t)
             }
             let settled = echoInvalidate(replaced: true)
@@ -746,7 +746,7 @@ final class GhosttyCore: @unchecked Sendable {
             // Same grid, our cell pixel size (for pixel-based mouse and size reports). The API
             // has no option for the pixel size alone.
             ghostty_terminal_resize(restored, c, r, cellWidthPx, cellHeightPx)
-            scroll.gridChanged()
+            scroll.startsAnew()
             if wasHeld, !ready {
                 // Put the mode back, so the program's own reset ends the hold, and begin the hold
                 // ourselves: a mode set by hand calls no callback. The frame held is the

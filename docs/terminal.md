@@ -596,10 +596,15 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     down by as much, so what the user reads holds still, and past the covered rows the view goes
     into the scrollback, where output leaves it alone. A drag a row or more past the covered rows
     puts the keyboard away (Gestures).
-  - The view sticks again at the pin: a scroll there, a drag or fling resting within a row of it
-    (UIKit ends it at the pin; a nudge while tapping sticks too), any key or paste, the
-    jump-to-bottom button, and the keyboard showing again over a view at the bottom. The button
+  - The view sticks again at the pin: a scroll there, a drag or fling resting within a row of it,
+    above or below (UIKit ends it at the pin; a nudge while tapping sticks too), any key or paste,
+    the jump-to-bottom button, and the keyboard showing again over a view at the bottom. The button
     counts rows from the pin, so it shows for a view half a screen up among the covered rows too.
+  - It also sticks again when the rows that were read are gone (`GhosttyScrollState.startAnew`): a
+    fresh snapshot's terminal, a reset, the text fallback, a program that clears its history, or a
+    change to or from the alternate screen. A shift or a resting cursor row kept from before left the
+    new screen's last rows behind the keyboard, with the button up. A resize moves rows, which are
+    still there, so the place stays.
   - The cursor's row stays in view. A program can draw rows below the typing row (Claude Code's
     status lines and a row per running subagent), enough to fill what shows above the key bar.
     When the rows below the cursor don't fit, the pin keeps the cursor's row a third of the way

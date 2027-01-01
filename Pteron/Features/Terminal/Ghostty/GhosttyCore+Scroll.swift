@@ -121,9 +121,10 @@ enum GhosttyScrollMath {
 /// back: new rows take the shift down by as much, so what the user reads holds still, and once
 /// the covered rows are used up the viewport goes on into the scrollback (`holdReadingPlace`).
 /// It sticks again at the pin (a scroll back there, or a release within a row of it, which the
-/// scroll view takes to the pin), on input or the jump to the bottom (`.bottom`), and when the
-/// keyboard shows over a view at the bottom. Those moves count in `rebase` like any other move
-/// the terminal makes by itself.
+/// scroll view takes to the pin), on input or the jump to the bottom (`.bottom`), when the
+/// keyboard shows over a view at the bottom, and when the rows that were read are gone: a new
+/// terminal, a reset, a cleared history, another screen (`startAnew`). Those moves count in
+/// `rebase` like any other move the terminal makes by itself.
 ///
 /// The cursor. A program can draw below the row it is typed on: an agent's prompt box sits above
 /// its status lines and a list of running subagents. When those rows don't fit above the cover,
@@ -213,6 +214,8 @@ final class GhosttyScrollState: @unchecked Sendable {
     private var findInsetTaken = 0
     /// The grid was resized or reset since the last frame.
     private var gridChangedWanted = false
+    /// The terminal is another one, or was reset, since the last frame.
+    private var startsAnewWanted = false
     private var latest = Snapshot()
     private var sent = Snapshot()
     private var publishScheduled = false
@@ -249,6 +252,9 @@ final class GhosttyScrollState: @unchecked Sendable {
     private var cursorSeenAt: CFTimeInterval = 0
     /// When the cursor was last seen shown on the row it rests on.
     private var cursorRestAt: CFTimeInterval = 0
+    /// The next frame is a new terminal's first: its cursor rests where its program left it, or that
+    /// frame would not know of a prompt above other rows.
+    private var cursorIsNew = false
     /// The row of this frame's cursor if it is shown, else -1.
     private var cursorShown = -1
     /// Rows with content were below the cursor the last time it showed on the row it rests on.
@@ -335,6 +341,15 @@ final class GhosttyScrollState: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// The terminal was replaced or reset: nothing of what the last one showed, and of where the
+    /// user was in it, holds for the next frame (`startAnew`). Any thread; doesn't ask for a frame.
+    func startsAnew() {
+        lock.lock()
+        gridChangedWanted = true
+        startsAnewWanted = true
+        lock.unlock()
+    }
+
     /// How many pixels at the view's bottom the find bar covers, from the next frame on. Kept
     /// apart from the keyboard's cover. Doesn't ask for a frame.
     func setFindInset(px: Int) {
@@ -388,6 +403,7 @@ final class GhosttyScrollState: @unchecked Sendable {
         var truth = GhosttyScrollMath.position(offset: active ? bar.maxRow : min(bar.offset, bar.maxRow),
                                                fraction: fraction, cellHeight: cell)
         let grown = truth - position
+        let hadHistory = position > 0
         rebase += grown
         position = truth
         var tracking = false
@@ -406,6 +422,8 @@ final class GhosttyScrollState: @unchecked Sendable {
         findInsetTaken = insetWanted
         let gridChanged = gridChangedWanted
         gridChangedWanted = false
+        let isNew = startsAnewWanted
+        startsAnewWanted = false
         lock.unlock()
         if wanted != cover || insetWanted != findInset {
             // The keyboard shows over a view at the bottom: the prompt comes above it, whatever
@@ -420,6 +438,17 @@ final class GhosttyScrollState: @unchecked Sendable {
                 following = true
             }
         }
+
+        if isNew {
+            cursorSeen = -1
+            cursorRest = -1
+            restAboveContent = false
+            cursorIsNew = true
+        }
+        // The rows that were read are gone also where the program cleared its history, or changed the
+        // screen. A resize moves rows; they are still there.
+        let cleared = !gridChanged && !cellChanged && active && (!frameActive || hadHistory && bar.maxRow == 0)
+        if isNew || cleared || alternate != frameAlternate { startAnew() }
 
         movedViewport = false
         appliedReveal = false
@@ -537,6 +566,19 @@ final class GhosttyScrollState: @unchecked Sendable {
         publish(snap)
     }
 
+    /// The rows the user was reading are gone: the view follows the screen from here, with no shift of
+    /// theirs. `finishFrame` sets the pin, as for a new cover. A rubber band past the cover is left to
+    /// the scroll view.
+    private func startAnew() {
+        following = true
+        guard bounce <= shiftCover else { return }
+        rebase -= bounce
+        bounce = 0
+        pin = 0
+        end = 0
+        coverChanged = true
+    }
+
     /// The second half of a frame, once its rows are known: holds the shift at the pin while the
     /// viewport follows the screen, and keeps it inside a cover that became smaller. Runs where
     /// `prepareFrame` does (render side), before the frame builder reads `renderBounce`.
@@ -607,9 +649,12 @@ final class GhosttyScrollState: @unchecked Sendable {
         // In the scrollback the cursor isn't on the screen the pin is for; on the alternate
         // screen it doesn't count. What rested before stays.
         guard frameActive, !frameAlternate, row >= 0 else { return }
+        let isNew = cursorIsNew
+        cursorIsNew = false
         if visible {
             cursorShown = row
             cursorSeenAt = now
+            if isNew { cursorSeen = row }
             if row == cursorSeen {
                 cursorRest = row
                 cursorRestAt = now

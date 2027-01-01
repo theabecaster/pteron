@@ -2957,6 +2957,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         dropPicture()
         // RIS + clear scrollback, then match the server's grid.
         term.feed(text: "\u{1b}c\u{1b}[3J")
+        let core = term.core
+        core.enqueue { core.scroll.startsAnew() }
         serverSize = (cols, rows)
         serverSizeReported = true
         applyLocalGrid(cols, rows)
