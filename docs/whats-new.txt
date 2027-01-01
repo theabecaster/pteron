@@ -30,6 +30,7 @@
 - The theme follows Light and Dark Mode right away.
 - Put your computers in the order you want: Settings, Computers, Edit.
 - A computer added with both SSH and Tailscale says which one its notifications come through.
+- Turning the phone with a finger on a pane no longer leaves it scrolled up at an old screen.
 - The keyboard comes back after a sheet or an alert, and stays in a pane's search field when you fold or unfold the phone.
 - Pteron's browser keeps downloads and a page's messages, and doesn't time out while the phone is busy. A page can ask you to type something.
 - VoiceOver can open the agent board's tiles and the file browser's rows.

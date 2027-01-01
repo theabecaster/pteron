@@ -548,6 +548,9 @@ final class GhosttyScrollState: @unchecked Sendable {
         coverChanged = false
         // From here the shift is decided against this frame's cover. A view in the scrollback
         // keeps its shift; the main thread puts a rubber band outside the new cover right.
+        // A rubber band past the cover is the scroll view's: it brings it back, step by step, and a
+        // step read after the band was taken off here as well would land above the bottom.
+        let band = max(0, bounce - shiftCover)
         shiftCover = covered
         let coverNews = frameSnapshot.covered != covered
         if coverNews {
@@ -565,8 +568,10 @@ final class GhosttyScrollState: @unchecked Sendable {
             changed = true
         }
         if shiftedAtBottom {
-            // Decided against this frame's pin: the request was read with the last frame's.
-            let follows = GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end)
+            // Decided against this frame's pin: the request was read with the last frame's. A flick
+            // that still bounces at the bottom as the keyboard comes up was at the last one: its
+            // offset is from before the cover, no scroll to the rows under it.
+            let follows = GhosttyScrollMath.follows(shift: bounce, pin: pin, end: end) || newCover && following
             if follows != following {
                 following = follows
                 frameSnapshot.following = follows
@@ -580,7 +585,7 @@ final class GhosttyScrollState: @unchecked Sendable {
             shift = bounce
         } else {
             // Below a pin the cursor set, no further than the last row with content.
-            shift = following ? pin : min(bounce, end > pin + 1 ? end : covered)
+            shift = following ? pin + band : min(bounce, end > pin + 1 ? end : covered)
         }
         if shift != bounce {
             rebase += shift - bounce
