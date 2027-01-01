@@ -285,14 +285,24 @@ process at the soonest. On a good link the tab is live while that runs, and the 
   the hole's Core Animation keyframes (`LaunchHole`) are both drawn for that position, so they stay together, and nothing
   jumps or is left out. A change under way eases in over 0.12 s. A tab that is live before the peel has the whole opening
   over in 0.75 s, with the hole opening after 0.33 s.
-- **Live** (`LaunchLive`) is a frame of the active pane, drawn while the pane is current (`TerminalHost.hasLiveScreen`), in the
-  launch's window. An early picture or the saved text is not: where the saved text shows, it goes first. It is said
-  once, and kept if it comes before the splash moves.
-- **As ever, in 1.42 s:** with nothing live in time, with no computer, under the app's cover (Require Face ID), and once the
-  launch's tab was changed for another. The Core Animation fold, which stands in when Metal isn't ready, and the fade of
-  Reduce Motion have one pace.
-- **One end.** A change of pace puts new keyframes in the place of the old, whose transaction then ends at once.
-  `Run.serial` tells that end from the last one. `opens` runs once, as the hole begins to open.
+  A tab that is live only once the sticker has gone still shortens the rest of the hole.
+- **Live** (`LaunchLive`) is the active pane on the display, in this window, while the pane is current
+  (`TerminalHost.liveFrame`, `hasLiveScreen`), with no sheet, guide, drawer, board or cover of the app's over it. An early
+  picture, also one that fades, and the saved text are not: where the saved text shows, it goes first, by the same frame.
+  It is asked anew each time there is news, and said once.
+- **On the display** is what the drawable's presented handler says (`GhosttyRenderer.setFenced(_:shown:)`), of the frame that the
+  fence's fall draws anyway. Only panes that somebody waits to see are asked (`WindowPanes.awaitsLiveFrame`). If the stream
+  fell behind meanwhile, or the app was away, another frame is asked for.
+- **As before, in 1.42 s and with the same animations:** with nothing live in time, with no computer, in a launch that
+  starts locked (Require Face ID), once another tab or pane was chosen, if only for a moment, and with a link, a
+  notification or a request still to be opened (`AppModel.leavesLaunchTab`). The Core Animation fold, which stands in when
+  Metal isn't ready, and the fade of Reduce Motion have one pace. A tab chosen after the hurry has begun changes nothing.
+- **One end**, on every path. A change of pace puts new keyframes in the place of the old, whose transaction then ends
+  at once; `Run.serial` tells that end from the last one. `opens` runs once, as the hole begins to open, and always before the end.
+- **Until the hole begins to open nothing reaches a terminal** (`WindowModel.underSplash`). The splash takes every touch. The
+  panes take no key, text or paste, none of it is kept, and their programs hear nothing of the focus; the app's own
+  shortcuts don't run. With a hardware keyboard the pane holds the keyboard all the same, with its key bar unseen: the
+  bar takes rows, and one that came as the hole opens would resize the pane on the computer just then.
 
 ## Return to the front
 

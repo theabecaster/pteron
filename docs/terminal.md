@@ -685,8 +685,8 @@ the live terminal, which goes on as it is underneath.
 - **How old it is** (`TerminalHost.lastCurrent`): the moment the pane's fence went up, it parked, or
   the app left with it. Nil while the pane is current. Coming back from a park changes nothing.
 - **When the pane is live again** (`TerminalHost.hasLiveScreen`): a live stream, no fence, a screen,
-  and the pane not closed. `GhosttyTerminalView.afterNextFrame` says when a frame begun after the
-  question is on its way to the screen. It waits for one with every glyph in place, but no longer than
+  and the pane not closed. The text goes once the frame that the fence's fall draws has been on the display
+  (`TerminalHost.liveFrame`). That is one with every glyph in place, but it is not waited for longer than
   0.5 s of frames that lack some (`GhosttyRenderer.wholeFrameWait`): output that brings new
   clusters all the time has no whole frame.
 
