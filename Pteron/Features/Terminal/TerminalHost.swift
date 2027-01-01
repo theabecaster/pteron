@@ -417,7 +417,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     enum LiveFrame { case none, due, shown }
     private(set) var liveFrame = LiveFrame.none
     /// Ends the catch-up's hold and calls back once the live screen is on the display. Tests put their own here.
-    lazy var drawLive: (@escaping @MainActor () -> Void) -> Void = { [unowned self] in self.term.setCatchingUp(false, hold: false, shown: $0) }
+    lazy var drawLive: @MainActor (@escaping @MainActor () -> Void) -> Void = { [unowned self] in
+        self.term.setCatchingUp(false, hold: false, shown: $0)
+    }
     /// The grid the pane keeps while the saved text takes the keyboard from it, and the width it is for.
     private var savedHold: (grid: (cols: Int, rows: Int), width: CGFloat)?
     private var savedHoldEnd: DispatchWorkItem?
@@ -3233,25 +3235,25 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
-    /// Tells the window when a frame of the live screen was on the display, if the screen was current all along.
+    /// Tells the window when a frame of the live screen was on the display, if no fence went up meanwhile.
     private func liveFrameShown() -> @MainActor () -> Void {
-        { [weak self, fences = fencesRaised] in
+        return { [weak self, fences = fencesRaised] in
             guard let self, self.liveFrame == .due, self.fencesRaised == fences else { return }
-            // A fence went up that nobody sees.
-            guard self.stream.isCurrent else { return self.askForLiveFrame() }
             self.liveFrame = .shown
             LinkMarks.mark("shown", self.stream.blockID)  // PERF
             self.windowPanes?.screenNews()
         }
     }
 
-    /// Draws the live screen once more for somebody who waits to see it, as soon as it is current.
-    func askForLiveFrame() {
+    /// Draws the live screen once more for somebody who waits to see it: now, or `onceCurrent`, which a fence that
+    /// nobody sees may put off.
+    func askForLiveFrame(onceCurrent: Bool = false) {
         liveFrame = .due
-        stream.whenCurrent { [weak self, fences = fencesRaised] in
+        let draw: @MainActor () -> Void = { [weak self, fences = fencesRaised] in
             guard let self, self.liveFrame == .due, self.fencesRaised == fences, !self.stream.isFenced else { return }
             self.drawLive(self.liveFrameShown())
         }
+        if onceCurrent { stream.whenCurrent(draw) } else { draw() }
     }
 
     /// "Reconnecting…" over the screen on show, once the fence has been up for a while.

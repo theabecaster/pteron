@@ -489,7 +489,7 @@ final class LaunchSplashView: UIView {
             let now = CACurrentMediaTime(), rest = keys[(keys.lastIndex { time($0) <= now } ?? 0)...].map { (at: time($0), value: value($0)) }
             guard let first = rest.first?.at, let last = rest.last?.at, last > first else { return }
             let a = CAKeyframeAnimation(keyPath: path)
-            a.values = rest.map(\.value)
+            a.values = rest.map { $0.value }
             a.keyTimes = rest.map { NSNumber(value: ($0.at - first) / (last - first)) }
             a.calculationMode = .linear
             a.beginTime = first

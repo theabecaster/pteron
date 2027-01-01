@@ -301,7 +301,9 @@ final class GhosttyTerminalView: UIView {
         // The hold of an app that is away keeps its frame until the host ends it. Any other ends before the
         // renderer is told, so the frame it draws for `shown` is never one of the screen held.
         if !on, !awayHold { core.setCatchUpHold(false) }
-        renderer.setFenced(on, shown: shown.map { shown in { DispatchQueue.main.async { shown() } } })
+        var onDisplay: (@Sendable () -> Void)?
+        if let shown { onDisplay = { DispatchQueue.main.async { shown() } } }
+        renderer.setFenced(on, shown: onDisplay)
         if on, !awayHold { core.setCatchUpHold(hold) }
     }
 

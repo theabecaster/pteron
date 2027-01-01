@@ -62,6 +62,8 @@ final class LaunchLiveTests: XCTestCase {
     private func pane(_ r: Rig, _ block: String = "bw1") async throws -> TerminalHost {
         let stream = TerminalStream(control: r.server.control, sessionID: "work", blockID: block)
         let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        // It has no control connection here.
+        host.isCurrent = { stream.isLive && !stream.fence.isUp }
         hosts.append(host)
         let key = TerminalHostPool.Key(server: r.server.id, session: "work", block: block)
         r.app.pool.add(host, for: key)
@@ -165,12 +167,23 @@ final class LaunchLiveTests: XCTestCase {
         await wait("the word") { word.told == 1 }
     }
 
+    /// Behind a fence that nobody sees, which the pane isn't told of.
+    func testAPaneThatIsQuietlyBehindIsNotLive() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        host.stream.fence.raise(exact: true, quietly: true)
+        XCTAssertTrue(host.hasLiveScreen)
+        display.show()
+        await pause()
+        XCTAssertEqual(word.told, 0)
+        XCTAssertEqual(host.liveFrame, .due, "another one is asked for")
+    }
+
     /// Current when its frame was on the display, and behind by the time the splash asks.
     func testOneThatWasLiveAndIsBehindIsNotLive() async throws {
         let r = try rig(), host = try await pane(r)
         await isCurrent(host)
         await wait("the frame") { host.liveFrame == .shown }
-        host.stream.fence.raise(exact: true)
+        host.stream.fence.raise(exact: true, quietly: true)
         XCTAssertEqual(Word(r.w).told, 0)
     }
 

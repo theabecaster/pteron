@@ -55,9 +55,9 @@ final class LaunchLive {
               host.windowPanes === appWindow.panes, let window = host.window, window === appWindow.uiWindow,
               host.hasLiveScreen, host.early.view == nil, host.early.leaving == nil else { return false }
         switch host.liveFrame {
-        // It may have fallen behind since.
-        case .shown where host.stream.isCurrent: return true
-        case .shown, .none: host.askForLiveFrame()
+        case .shown where host.isCurrent(): return true
+        // It fell behind since, or nobody waited as it came.
+        case .shown, .none: host.askForLiveFrame(onceCurrent: true)
         case .due: break
         }
         return false

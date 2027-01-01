@@ -38,8 +38,8 @@ final class LaunchSplashTests: XCTestCase {
             try XCTSkipUnless(kit.artScale == scale, "the art isn't at this screen's scale")
             let timeline = StickerPeelTimeline(art: splash.artRect, size: splash.bounds.size, outline: LaunchArt.silhouette)
             let t0 = CACurrentMediaTime() + 0.3
-            renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: t0, slow: 1) { [weak splash] stats in
-                DispatchQueue.main.async {
+            renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: t0, slow: 1) { [weak splash = self.splash] stats in
+                Task { @MainActor in
                     splash?.peelFinished(stats)
                     self.steps.append("sticker gone")
                 }
