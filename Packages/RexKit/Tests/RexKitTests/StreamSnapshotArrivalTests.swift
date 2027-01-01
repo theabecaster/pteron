@@ -185,6 +185,44 @@ final class StreamSnapshotArrivalTests: XCTestCase {
         XCTAssertEqual(link.written, ["x"])
     }
 
+    /// The snapshot has the claim's new size, and the program may still have to redraw for it: the keys that wait keep
+    /// the redraw's 700 ms, whether it comes 200 ms behind the end or not at all.
+    func testARedrawForAClaimAnsweredBeforeTheHelloIsWaitedFor() async {
+        for redraws in [true, false] {
+            notices = []
+            let (s, socket, log, link) = await starting()
+            let sink = log.sink as? Sink, timing = s.fence.timing
+            log.held.formUnion([timing.redrawStart, timing.redrawCap])
+            s.setClaimPending(true)
+            pass(.milliseconds(300), s)
+            s.resizedBehindFence()
+            s.setClaimPending(false)
+            pass(.milliseconds(300), s)
+            socket.firstLeft = s.now()
+            pass(.milliseconds(210), s)
+            socket.push(FakeLink.welcome())
+            socket.push(Wire.snapshot + Wire.resize(cols: 60, rows: 24, owner: "client:test"))
+            await settle()
+            pass(.milliseconds(200), s)
+            await settle()
+            XCTAssertEqual(socket.pings, 0, "the end was the arrival")
+            XCTAssertTrue(s.isFenced)
+            XCTAssertTrue(s.awaitsRedraw)
+            XCTAssertEqual(link.written, [], "over the old drawing")
+            if redraws {
+                sink?.screenItHeld = false
+                socket.push(Array("drawn for 60 columns".utf8))
+            } else {
+                log.release(timing.redrawStart)
+            }
+            let down = await settled(s)
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(link.written, redraws ? [] : ["x"])
+            XCTAssertEqual(notices, redraws ? [.paneChanged] : [])
+        }
+    }
+
     /// What the program wrote behind the snapshot comes in the same message or right after it.
     func testOutputRightBehindTheEndStartsTheQuietOver() async {
         let (s, socket, log, link) = await starting()
