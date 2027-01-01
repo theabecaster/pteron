@@ -1772,6 +1772,48 @@ extension GhosttyScrollTests {
         }
     }
 
+    /// The program resets or clears, and its new text has filled the history again by the next frame.
+    func testAClearThatFillsUpAgainInOneFrameLeavesNothingToRead() {
+        for (clear, what) in [("\u{1b}c", "a reset"), ("\u{1b}[2J\u{1b}[3J\u{1b}[H", "no history")] {
+            for left in Left.allCases {
+                let (core, frame, cell) = scrolled(left)
+                core.feed(Array(clear.utf8) + lines(1...20))
+                core.sync()
+                _ = frame.update(core: core)
+                assertFollows(core, frame, cell, "\(what), from the \(left)")
+            }
+        }
+    }
+
+    /// The screen alone is cleared: the history is still there, and so is the place in it.
+    func testAClearedScreenKeepsThePlaceInTheHistory() {
+        for left in Left.allCases {
+            let (core, frame, _) = scrolled(left)
+            core.feed(Array("\u{1b}[2J\u{1b}[H".utf8) + lines(1...20))
+            core.sync()
+            _ = frame.update(core: core)
+            XCTAssertFalse(core.scroll.snapshot.following, "from the \(left)")
+            XCTAssertFalse(core.scroll.snapshot.active, "from the \(left)")
+        }
+    }
+
+    /// Nobody scrolled, and the program that had its prompt above status rows is gone with its history:
+    /// the full screen that follows, with no cursor, is not pinned to that prompt.
+    func testAClearedTerminalIsNotPinnedToTheLastCursor() {
+        let (core, frame) = make(100)
+        let cell = core.scroll.snapshot.cellHeight
+        core.feed(agentScreen())
+        core.sync()
+        for _ in 0..<2 { _ = frame.update(core: core) }
+        core.scroll.setCover(px: 4 * cell)
+        _ = frame.update(core: core)
+        XCTAssertEqual(core.scroll.snapshot.bounce, cell)
+        core.feed(Array("\u{1b}[?25l\u{1b}[2J\u{1b}[3J\u{1b}[H".utf8) + lines(1...9) + Array("last".utf8))
+        core.sync()
+        _ = frame.update(core: core)
+        XCTAssertEqual(core.scroll.snapshot.bounce, 4 * cell, "the newest row above the keyboard")
+    }
+
     func testTheAlternateScreenIsNotWhatWasRead() {
         for left in Left.allCases {
             let (core, frame, cell) = scrolled(left)

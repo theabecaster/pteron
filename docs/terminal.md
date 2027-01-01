@@ -601,8 +601,11 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     the jump-to-bottom button, and the keyboard showing again over a view at the bottom. The button
     counts rows from the pin, so it shows for a view half a screen up among the covered rows too.
   - It also sticks again when the rows that were read are gone (`GhosttyScrollState.startAnew`): a
-    fresh snapshot's terminal, a reset, the text fallback, a program that clears its history, or a
-    change to or from the alternate screen. A shift or a resting cursor row kept from before left the
+    fresh snapshot's terminal, a reset (the program's own `ESC c` too), the text fallback, a program
+    that clears its history, or a change to or from the alternate screen. New text that fills the
+    history again within the same frame hides none of it: a reset has its callback, and a reference
+    to the history's newest row, held only while the user reads the covered rows, loses its value
+    when that row is erased. A shift or a resting cursor row kept from before left the
     new screen's last rows behind the keyboard, with the button up. A resize moves rows, which are
     still there, so the place stays.
   - The cursor's row stays in view. A program can draw rows below the typing row (Claude Code's

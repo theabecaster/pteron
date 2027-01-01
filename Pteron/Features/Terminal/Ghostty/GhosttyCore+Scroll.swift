@@ -271,6 +271,10 @@ final class GhosttyScrollState: @unchecked Sendable {
     private var frameRows = 0
     /// Last frame's screen was the alternate one.
     private var frameAlternate = false
+    /// The scrollback's newest row while the user reads the covered rows below it. The engine drops
+    /// a reference when its row is erased, so a history that was cleared and filled up again within
+    /// one frame is known for a new one (`watchHistory`).
+    private var historyEnd: GhosttyTrackedGridRef?
     /// This frame's request was a position from the scroll view: its shift is the user's.
     private var positioned = false
     /// This frame's request set the shift at the bottom (a position there, or lines through the
@@ -288,6 +292,8 @@ final class GhosttyScrollState: @unchecked Sendable {
     private(set) var appliedReveal = false
     /// Scroll calls made so far (tests and tuning).
     private(set) var viewportCalls = 0
+
+    deinit { ghostty_tracked_grid_ref_free(historyEnd) }
 
     // MARK: Any thread
 
@@ -439,15 +445,16 @@ final class GhosttyScrollState: @unchecked Sendable {
             }
         }
 
-        if isNew {
+        // The rows that were read are gone also where the program cleared its history, or changed the
+        // screen. A resize moves rows; they are still there.
+        let erased = historyEnd.map { !ghostty_tracked_grid_ref_has_value($0) } ?? false
+        let cleared = !gridChanged && !cellChanged && active && (!frameActive || hadHistory && bar.maxRow == 0 || erased)
+        if isNew || cleared {
             cursorSeen = -1
             cursorRest = -1
             restAboveContent = false
             cursorIsNew = true
         }
-        // The rows that were read are gone also where the program cleared its history, or changed the
-        // screen. A resize moves rows; they are still there.
-        let cleared = !gridChanged && !cellChanged && active && (!frameActive || hadHistory && bar.maxRow == 0)
         if isNew || cleared || alternate != frameAlternate { startAnew() }
 
         movedViewport = false
@@ -540,6 +547,7 @@ final class GhosttyScrollState: @unchecked Sendable {
             position = truth
             appliedSequence = seq
         }
+        watchHistory(t, newestRow: active && !following && !alternate ? bar.maxRow - 1 : -1)
         renderFraction = fraction
         renderBounce = bounce
         frameActive = active
@@ -577,6 +585,19 @@ final class GhosttyScrollState: @unchecked Sendable {
         pin = 0
         end = 0
         coverChanged = true
+    }
+
+    /// Keeps a reference to `newestRow` of the scrollback for `historyEnd`, or none below 0. The row
+    /// is looked up once, when the user leaves the pin.
+    private func watchHistory(_ t: GhosttyTerminal, newestRow: Int) {
+        if newestRow >= 0, let historyEnd, ghostty_tracked_grid_ref_has_value(historyEnd) { return }
+        ghostty_tracked_grid_ref_free(historyEnd)
+        historyEnd = nil
+        guard newestRow >= 0 else { return }
+        var point = GhosttyPoint()
+        point.tag = GHOSTTY_POINT_TAG_SCREEN
+        point.value.coordinate.y = UInt32(newestRow)
+        ghostty_terminal_grid_ref_track(t, point, &historyEnd)
     }
 
     /// The second half of a frame, once its rows are known: holds the shift at the pin while the
