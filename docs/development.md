@@ -130,7 +130,8 @@ a folder you name and deletes it afterwards.
   with 7 runs each: some moments have two usual values 0.3 s apart.
 - `compare.mjs <baseline> <new>`: the difference, for either kind of results.
 
-Other links are profiles of the proxy: `3gl10`, `3gl20` and `3gl30` lose packets, `edge` and `k64` are slower, `fast` is good
+Other links are profiles of the proxy: `3greal` has the rate a phone really had on 3G, 48 KB of content a second, and belongs
+beside `3g` in every comparison; `3gl10`, `3gl20` and `3gl30` lose packets, `edge` and `k64` are slower, `fast` is good
 5G or Wi-Fi, `none` is no link at all. `compare.mjs` judges all of them, and a change for weak links must not cost
 anything on `fast` and `none` (7 runs there: the differences are small).
 
