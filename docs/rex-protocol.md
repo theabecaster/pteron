@@ -188,6 +188,14 @@ on its way.
   exceeds message limit`), an ordinary drop. From revision 19 the server sends `event_dropped`
   with the same `seq` in its place and the connection stays (Dropped events, below).
 
+## The snapshot's moment
+
+Rex takes a terminal's snapshot as the HELLO arrives, not as `data.connect` gives the ticket: the first line behind a
+snapshot is from about one way before the WELCOME was read, also with 1.5 s between ticket and HELLO. Measured
+on 2027-01-01 with a program that writes its clock every 5 ms, on 0.1.0-preview.25 (revision 24), 1.0.1 (31) and
+1.1.0-preview.2 (64). The server's page doesn't say it, so below 24 nothing relies on it
+(`RexAPI.snapshotAtHello`; [terminal.md](terminal.md), The arrival's pong).
+
 ## Undo Close (revision 20)
 
 `block.close`, `session.close_window` and `session.destroy` take `undoable: true` at revisions 20 to

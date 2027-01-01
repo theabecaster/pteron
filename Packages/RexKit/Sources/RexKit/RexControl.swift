@@ -86,7 +86,7 @@ public final class RexControl {
     /// that leaves it out speaks revision 0). 0 before the first welcome.
     public private(set) var negotiatedRevision = 0
     /// The newest revision the server speaks (`api_server_revision`; left out means 0).
-    public private(set) var serverRevision = 0
+    public internal(set) var serverRevision = 0
     /// Optional behaviors the server lists in its welcome. Names this build doesn't know are
     /// kept and never looked at.
     public private(set) var features: Set<String> = []
@@ -228,6 +228,8 @@ public final class RexControl {
     /// The same by its round trips alone: false until one was measured, whatever the path. For what takes something
     /// away from a pane, which a fast cellular link must not see.
     public var linkIsMeasuredSlow: Bool { link.isSlow == true }
+    /// The shortest round trip measured on the route the phone is on now.
+    var shortestTrip: Duration? { link.shortestTrip.map { .seconds($0) } }
     /// How many reads of a sync this connection takes at once (`CallGate.limit`). On a slow link it doubles each time
     /// as many came back together without waiting for each other, and halves when one did, so a thin one stays narrow
     /// and 3G is at its most after two round trips.

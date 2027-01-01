@@ -340,7 +340,8 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   1. the stream has arrived: the data socket's pong is there, to a ping that left at a RESUME's
      WELCOME with no snapshot and no screen read outstanding, at the end of a fresh snapshot (or of
      the screen read that stands in for it), at a wake, or as a lost control connection is back
-     (`TerminalStream.ask`; The arrival's pong, below). A snapshot still coming in has not arrived, whatever else answers:
+     (`TerminalStream.ask`; The arrival's pong, below). The end of a short snapshot needs no pong (A short snapshot,
+     below). A snapshot still coming in has not arrived, whatever else answers:
      after a drop in the middle of one, the RESUME brings the rest, and its end is what counts;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
@@ -366,6 +367,19 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
     a 200 ms one), and one more behind an old pong. A warm pane's return asks
     nothing, as its stream ran on, unless nothing came on its socket for 10 s or more (Parking).
+  - **A short snapshot** is its own arrival (`TerminalStream.arriveWithSnapshot`). Rex takes it as the HELLO
+    arrives ([rex-protocol.md](rex-protocol.md), The snapshot's moment), so its end answers the HELLO as a pong
+    answers a ping, and is held to the same age: no more than 150 ms over the shortest round trip, counted
+    from the moment the open socket was given the HELLO. This saves the first visit to a shell one round trip.
+    - It is not counted from the WELCOME: that and the end can sit in one stall and come together, seconds old.
+    - The round trip is the control connection's shortest on this route (`LinkSpeed.shortestTrip`), as the new
+      socket has none yet.
+    - The pong decides as before after a RESUME, a screen read or the second HELLO of one start, with no round trip
+      measured, with a claim out or answered since the HELLO, and with a server below revision 24.
+    - Everything else the fence waits for stays, the 40 ms of quiet for what comes right behind the end too.
+    - URLSession takes a message before its socket is open and doesn't say when it sends it. So the HELLO
+      is held until then (`SocketOpening`). Over SSH the time counts from before the channel opens, and the pong
+      decides more often.
   - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
     the pong, so once the check is a second old, output came and the control connection is up, Ctrl-C goes
     (`TerminalStream.letPast`), pressed once or many times, with those that wait already. What else was typed before it is dropped, with

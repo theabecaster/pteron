@@ -1,0 +1,210 @@
+import XCTest
+@testable import RexKit
+
+/// When the end of a fresh stream's snapshot is the arrival by itself, and when the socket is asked.
+@MainActor
+final class StreamSnapshotArrivalTests: XCTestCase {
+    typealias Sink = StreamFenceTests.Sink
+    private var notices: [TerminalStream.Notice] = []
+    private var streams: [TerminalStream] = []
+    private var logs: [SleepLog] = []
+
+    override func tearDown() async throws {
+        for s in streams { s.stop() }
+        for log in logs { for d in log.held { log.release(d) } }
+        (streams, logs) = ([], [])
+    }
+
+    /// A pane that is on screen and starts afresh, with "x" typed at the screen it shows. Its HELLO is out on a
+    /// link whose round trip is 200 ms, and its pongs come when the test says so.
+    private func starting(trip: Double? = 0.2, revision: Int = RexAPI.snapshotAtHello,
+                          plans: [FakeLink.SocketPlan] = [.silent]) async -> (TerminalStream, FakeSocket, SleepLog, FakeLink) {
+        let link = FakeLink(), sink = Sink()
+        sink.screenItHeld = true
+        let (s, log) = makeStream(link: link, sink: sink)
+        log.held = [typedLife]
+        logs.append(log)
+        streams.append(s)
+        s.onActionFailed = { [weak self] in self?.notices.append($0) }
+        s.start()
+        await catchUp(s, link)
+        link.onOpen = { $0.pingPlan = .held }
+        link.plans = plans
+        s.control.serverRevision = revision
+        if let trip { s.control.measureForTesting(trip) }
+        s.restart()
+        let out = await eventually { link.sockets.count == 1 + plans.count && link.sockets.last?.sent.count == 1 }
+        XCTAssertTrue(out)
+        s.send(text: "x")
+        return (s, link.sockets.last!, log, link)
+    }
+
+    private func pass(_ time: Duration, _ s: TerminalStream) {
+        let now = s.now() + time
+        s.now = { now }
+    }
+
+    private func settled(_ s: TerminalStream) async -> Bool { await eventually { !s.isFenced && !s.hasPendingInput } }
+
+    func testAnEndInTimeIsTheArrival() async {
+        let (s, socket, _, link) = await starting()
+        pass(.milliseconds(350), s)
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        let down = await settled(s)
+        XCTAssertTrue(down)
+        XCTAssertEqual(socket.pings, 0)
+        await settle()
+        XCTAssertEqual(link.written, ["x"])
+        XCTAssertEqual(notices, [])
+    }
+
+    /// The pong decides: nothing goes before it, and all of it once after it.
+    private func asks(_ s: TerminalStream, _ socket: FakeSocket, _ link: FakeLink, _ why: String) async {
+        let asked = await eventually { socket.waitingPings == 1 }
+        XCTAssertTrue(asked, why)
+        await settle()
+        XCTAssertTrue(s.isFenced, why)
+        XCTAssertEqual(link.written, [], why)
+        socket.pong()
+        let down = await settled(s)
+        XCTAssertTrue(down, why)
+        await settle()
+        XCTAssertEqual(link.written, ["x"], why)
+    }
+
+    /// Both sat in one stall: nothing between the two says how old the screen is.
+    func testAWelcomeAndAnEndThatComeTogetherLateAreAskedAfter() async {
+        let (s, socket, _, link) = await starting()
+        pass(.seconds(5), s)
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        await asks(s, socket, link, "5 s old")
+    }
+
+    func testASnapshotThatTakesLongerIsAskedAfter() async {
+        let (s, socket, _, link) = await starting()
+        pass(.milliseconds(200), s)
+        socket.push(FakeLink.welcome())
+        await settle()
+        pass(.milliseconds(151), s)
+        socket.push(Wire.opening)
+        await asks(s, socket, link, "351 ms after the HELLO")
+    }
+
+    /// The socket opened long after the HELLO was given to it, and says so.
+    func testTheTimeRunsFromWhenTheOpenSocketTookTheHello() async {
+        let (s, socket, _, link) = await starting()
+        pass(.milliseconds(600), s)
+        socket.firstLeft = s.now()
+        pass(.milliseconds(210), s)
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        let down = await settled(s)
+        XCTAssertTrue(down)
+        XCTAssertEqual(socket.pings, 0)
+        await settle()
+        XCTAssertEqual(link.written, ["x"])
+    }
+
+    func testWithoutAMeasuredTripTheSocketIsAsked() async {
+        let (s, socket, _, link) = await starting(trip: nil)
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        await asks(s, socket, link, "no round trip was measured")
+    }
+
+    func testAServerWhoseSnapshotsMomentIsNotKnownIsAsked() async {
+        let (s, socket, _, link) = await starting(revision: RexAPI.snapshotAtHello - 1)
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        await asks(s, socket, link, "an older server")
+    }
+
+    func testASecondHelloOfOneStartIsAskedAfter() async {
+        let (s, socket, _, link) = await starting(plans: [.reject(0x02), .silent])
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        await asks(s, socket, link, "the second HELLO")
+    }
+
+    func testTheRestOfASnapshotAfterAResumeIsAskedAfter() async {
+        let (s, first, _, link) = await starting()
+        first.push(FakeLink.welcome())
+        first.push(Snapshots.envelope)
+        await settle()
+        link.plans = [.silent]
+        first.drop()
+        let out = await eventually { link.sockets.count == 3 && link.sockets[2].isResume }
+        XCTAssertTrue(out)
+        let socket = link.sockets[2]
+        socket.push(FakeLink.welcome())
+        socket.push(Array(Wire.opening.dropFirst(Snapshots.envelope.count)))
+        await asks(s, socket, link, "a RESUME")
+    }
+
+    /// The resize may have come after the snapshot was taken, and what it does to the screen is still on its way.
+    func testAClaimThatIsOutOrWasAnsweredMeanwhileIsAskedAfter() async {
+        for answeredFirst in [true, false] {
+            let (s, socket, _, link) = await starting()
+            s.setClaimPending(true)
+            if answeredFirst { s.setClaimPending(false) }
+            socket.push(FakeLink.welcome())
+            socket.push(Wire.opening)
+            let asked = await eventually { socket.waitingPings == 1 }
+            XCTAssertTrue(asked)
+            socket.pong()
+            await settle()
+            if !answeredFirst {
+                XCTAssertTrue(s.isFenced, "the claim is still out")
+                s.setClaimPending(false)
+            }
+            let down = await settled(s)
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(link.written, ["x"])
+        }
+    }
+
+    /// What the program wrote behind the snapshot comes in the same message or right after it.
+    func testOutputRightBehindTheEndStartsTheQuietOver() async {
+        let (s, socket, log, link) = await starting()
+        let quiet = s.fence.timing.quiet
+        log.held.formUnion([quiet, s.fence.timing.cap])
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening + Array("one".utf8))
+        let before = log.asked.filter { $0 == quiet }.count
+        let waits = await eventually { log.asked.filter { $0 == quiet }.count == before + 1 }
+        XCTAssertTrue(waits)
+        socket.push(Array("two".utf8))
+        await settle()
+        log.release(quiet)
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertEqual(link.written, [])
+        log.release(quiet)
+        let down = await settled(s)
+        XCTAssertTrue(down)
+        XCTAssertEqual(socket.pings, 0)
+    }
+
+    /// No pong of this socket was read, and a later one is still judged by this link's trip.
+    func testALaterPongIsJudgedByTheLinksTrip() async {
+        let (s, socket, log, _) = await starting(trip: 0.4)
+        log.held.formUnion([s.wakeTimeout, s.wakeGrace])
+        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
+        let down = await settled(s)
+        XCTAssertTrue(down)
+        s.wake()
+        let asked = await eventually { socket.waitingPings == 1 }
+        XCTAssertTrue(asked)
+        socket.push(Array("written meanwhile".utf8))
+        await settle()
+        pass(.milliseconds(450), s)
+        socket.pong()
+        let current = await settled(s)
+        XCTAssertTrue(current)
+        XCTAssertEqual(socket.pings, 1, "450 ms is no old pong on a link of 400 ms")
+    }
+}

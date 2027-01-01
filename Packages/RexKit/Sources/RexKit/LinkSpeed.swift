@@ -42,6 +42,9 @@ struct LinkSpeed {
     /// The last trips, one after another and all on one side of `slowTrip`: when they began, how many they are, and
     /// when the last was back.
     private var row: (slow: Bool, began: Double, trips: Int, back: Double)?
+    /// The shortest trip on this route, of this socket, since the app was last away. Nil until there was one that was
+    /// nobody else's time.
+    private(set) var shortestTrip: Double?
 
     /// `least`: the width until the link has shown more. `most`: the widest it gets.
     init(least: Int = ReconnectPolicy.standard.syncCalls, most: Int = ReconnectPolicy.standard.syncCallsMost) {
@@ -69,7 +72,7 @@ struct LinkSpeed {
     }
 
     private mutating func forget(at now: Double) {
-        (since, row) = (now, nil)
+        (since, row, shortestTrip) = (now, nil, nil)
         startNarrow()
     }
 
@@ -89,6 +92,7 @@ struct LinkSpeed {
         guard sentAt >= since else { return }
         if bytes >= Self.shortAnswer { largeCame = now }
         let trip = max(0, now - sentAt), mayBeLong = mayBeLong || sentAt < largeCame
+        if shortestTrip.map({ trip < $0 }) ?? !(mayBeLong || bytes >= Self.shortAnswer) { shortestTrip = trip }
         if let read { cameBack(read, after: trip, mayBeLong: mayBeLong) }
         judge(trip, from: sentAt, to: now, mayBeLong: mayBeLong)
     }
