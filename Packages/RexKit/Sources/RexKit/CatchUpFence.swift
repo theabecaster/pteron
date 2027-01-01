@@ -22,7 +22,8 @@ import Foundation
 ///    resize came back in the stream, while the program redraws for its new size. When that
 ///    resize changed the size (`resizeEchoed(changedSize:)`, `expectRedraw`) over a screen the
 ///    user saw, the quiet before the redraw's first byte is `redrawStart` (700 ms): an agent lays
-///    out its whole transcript before it reprints it, and a key must not land in that reprint;
+///    out its whole transcript before it reprints it, and a key must not land in that reprint. Once the
+///    stream has shown that no size changed (`expectsNoRedraw`), nothing is waited for;
 /// 4. the sink has parsed everything it was given (`drained`), and nothing came meanwhile.
 ///
 /// 3 is left out for a stream that never left its socket and brought nothing (`arrived(still:)`), and a
@@ -203,11 +204,21 @@ final class CatchUpFence {
 
     /// Our resize was applied while the fence is up and may have changed the size, though the
     /// stream can't show it: a fresh stream's snapshot already has the new size, and the
-    /// program's redraw comes after it. Waits for that redraw as for one the echo showed. A
-    /// resize to the size the pane had costs `redrawStart` once, with nothing lost.
+    /// program's redraw comes after it. Waits for that redraw as for one the echo showed.
     func expectRedraw() {
         guard !resized else { return }
         awaitRedraw()
+    }
+
+    /// It did not change the size after all, so the program has nothing to redraw: what is left to wait for is
+    /// what any return waits for.
+    func expectsNoRedraw() {
+        guard isUp, resized else { return }
+        resized = false
+        redrawing = false
+        guard ready else { return }
+        armCap()
+        armQuiet(restart: true)
     }
 
     /// Only over a screen the user saw: a pane that opens has nothing to keep still, and its

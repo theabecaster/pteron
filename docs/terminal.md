@@ -474,8 +474,13 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   the user saw (its echo shows another size than the stream had, or the claim's answer came while
   the fence was up, as when a fresh snapshot already has the new size), the fence waits for that
   redraw: up to 700 ms for its first byte, then 60 ms quiet, 2.5 s after the resize at most. The
-  screen holds still and draws the redraw as one frame. A resize to the size the pane had costs
-  those 700 ms once, losing nothing. A pane that opens does not wait.
+  screen holds still and draws the redraw as one frame. A pane that opens does not wait.
+  - A resize to the size the pane had redraws nothing, and the stream shows it: after a RESUME, or on a stream
+    that never left, every change of size comes as a `resize` message, in order and before the resize's answer. So
+    the data socket is pinged after that answer (`TerminalStream.askAfterResize`), and with the pong, if no size
+    changed since the fence went up, whoever's it was, the fence waits for what any return waits for. A pong to an
+    earlier ping proves nothing. A fresh start and a screen read may have missed a change, so they wait, and a
+    change that still comes after the pong brings the wait back.
   - Why: with only the 60 ms quiet wait the fence fell while the program was still laying out its
     reprint; a key typed then reached the program first, and the reprint scrolled under the
     user's typing.
