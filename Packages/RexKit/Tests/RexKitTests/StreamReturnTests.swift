@@ -537,7 +537,7 @@ final class StreamReturnTests: XCTestCase {
             let link = FakeLink()
             let (s, sink, _) = await current(link)
             sink.screenItHeld = same
-            link.startsNow = false
+            link.failures[Self.write] = [RexError.unsent("socket is not connected")]
             s.send(text: "a")
             link.disconnect()
             let up = await eventually { s.isFenced }
@@ -556,8 +556,8 @@ final class StreamReturnTests: XCTestCase {
         }
     }
 
-    /// The connection broke as something left that is not sent later. The key behind it is judged by itself.
-    func testAKeyBehindInputThatNeverLeftIsJudged() async {
+    /// The connection broke as something left that is not sent later. The key behind it goes with it.
+    func testAKeyBehindInputThatNeverLeftGoesWithIt() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
         link.startsNow = false
@@ -565,10 +565,8 @@ final class StreamReturnTests: XCTestCase {
         s.sendOnce(text: "1") { ended.append($0) }
         s.send(text: "a")
         link.disconnect()
-        let up = await eventually { s.isFenced }
-        XCTAssertTrue(up)
-        link.sockets[0].push([0x61])
-        await settle()
+        let told = await eventually { !self.notices.isEmpty }
+        XCTAssertTrue(told)
         link.connect()
         await settle()
         link.sockets[0].pong()
@@ -576,8 +574,8 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertTrue(down)
         await settle()
         XCTAssertEqual(ended, [.unsent])
-        XCTAssertFalse(link.written.contains("a"))
-        XCTAssertEqual(notices, [.paneChanged])
+        XCTAssertEqual(link.written, [])
+        XCTAssertEqual(notices, [.stillReconnecting])
     }
 
     /// Whatever acts on the screen as it is now is refused until the socket has answered.

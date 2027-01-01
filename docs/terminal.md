@@ -285,8 +285,9 @@ else is refused.
 or the item is a Ctrl-C that may pass. It is asked as an item's turn comes, and again right before every
 request that did not leave in that turn (`request`): a server action, a forwarded key, `sendOnce` after its
 hold, a report, and text on a link that couldn't take it. There the stream's `inputStamp` must also be the
-one of its turn. What fails there never leaves: typed text waits again, a message and `sendOnce` end unsent,
-an action and a forwarded key are refused with what was typed behind them.
+one of its turn. What fails there never leaves and never waits again, and what was typed behind it goes with
+it, with one notice: typed text is dropped, a message and `sendOnce` end unsent, an action and a forwarded key
+are refused. Without a connection that holds for what is typed next, too (`TerminalStream.dropTurned`).
 
 - **Up**: from `start()` until the first screen, and on every data socket drop, wake, return from
   the park and fresh restart. Raising it while up keeps the same fence, and withdraws an arrival: the
@@ -333,10 +334,10 @@ an action and a forwarded key are refused with what was typed behind them.
       types, Caps Lock, Num Lock and other layouts, and `CSI 27;5;99~`. Not with Shift, Alt or Command, nor in a
       paste or a message from Compose, whatever that holds.
     - The permission is for that fence, and ends with the next boundary, without the connection and under a picture:
-      a Ctrl-C that still waits behind a write then waits like any key. A new client, a restart, a picture and a closed
-      pane drop it.
+      a Ctrl-C that still waits behind a write then waits like any key, and one that had its turn and has not left
+      is dropped. A new client, a restart, a picture and a closed pane drop it.
     - Its release (`CSI 99;5:3u`) shares its press's fate: it goes right behind one that passed, waits with one
-      that waits, and is left out when that was dropped.
+      that waits, and is left out when that was dropped, however many boundaries come before it.
   - **One check** asks (`SocketCheck`). A new boundary puts its question in place of the last one, and
     only a return begins a new check. Its end is set as it begins, 60 s later, whatever comes and however
     often it is asked again.
@@ -381,13 +382,15 @@ an action and a forwarded key are refused with what was typed behind them.
     dropped ("Not sent: the pane was still reconnecting."). Keys typed during a fresh start go
     only if its snapshot restores the screen they were typed at.
 - **Input still queued when it goes up** (behind a request that is out, or never taken by a connection
-  that broke) is part of that batch: a Return never arrives without its line under "Nothing was sent". A
-  request that had left is never sent again.
+  that broke) is part of that batch: a Return never arrives without its line under "Nothing was sent". Typed
+  text that is out shows the fence too, as the link may still say that it never took it. A request that had
+  left is never sent again.
 - **Under a picture** (`screenCovered`; Start, The early picture) what waits is dropped,
   with the notice, and nothing more is taken or sent until the fence is down, also when the picture
   goes first and even if the screen comes back the same.
 - **Refused while the screen isn't current, never held**: mouse and wheel reports and the keys a tap or
-  drag makes (`engineSendReport`, `TerminalStream.send(report:)`), silently; key-bound server
+  drag makes (`engineSendReport`, `TerminalStream.send(report:)`), silently, and those that waited behind a
+  write are dropped as the fence goes up; key-bound server
   actions, forwarded keys, palette runs and Insert Path, with the notice, and what was typed before them
   is dropped with them (`TerminalStream.noteFenceDrop`): what follows an action assumes that it ran.
   `sendOnce` (the watch) is told it never left. A focus report is dropped behind a fence that shows.
@@ -894,7 +897,9 @@ call's response before you send the second").
 - **Nothing leaves behind the fence.** The queue is not pumped while the fence is up.
 - **Never sent twice.** A request that fails:
   - never left this client (no connection, or the socket didn't take it; `RexError.neverSent`):
-    it stays first in the queue and is judged as what is typed offline;
+    it stays first in the queue and is judged as what is typed offline. Only on the same client, and only
+    if no fence came and went since (`TerminalStream.goesAgain`): else it is dropped with the fence's notice. If the
+    connection still stands, the data socket is asked and the fence shows until it has answered;
   - was refused by the server (the pane closed): dropped;
   - was sent and the connection broke before the answer: nobody knows whether it ran. Sending
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with

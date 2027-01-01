@@ -409,6 +409,63 @@ final class StreamCurrentTests: XCTestCase {
         XCTAssertTrue(sent)
     }
 
+    /// It had its turn past the fence. The next boundary takes its permission, wherever it is by then.
+    func testACtrlCThatHadItsTurnIsStoppedByTheNextBoundary() async {
+        for boundary in ["wake", "restart", "client"] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            s.wake()
+            link.sockets[0].push([0x61])
+            await settle()
+            pass(.milliseconds(1100), s)
+            sink.screenItHeld = true
+            link.startsNow = false
+            s.send(text: Self.press)
+            switch boundary {
+            case "wake": s.wake()
+            case "restart": s.restart()
+            default:
+                link.clientGeneration += 1
+                link.disconnect()
+                link.connect()
+            }
+            await settle()
+            XCTAssertEqual(link.written, [], boundary)
+            XCTAssertEqual(notices.count, 1, boundary)
+            s.send(text: Self.release)
+            if boundary != "wake" { link.sockets[1].push(Wire.opening) }
+            let back = await eventually {
+                while link.sockets.last!.waitingPings > 0 { link.sockets.last!.pong() }
+                return s.isCurrent
+            }
+            XCTAssertTrue(back, boundary)
+            await settle()
+            XCTAssertEqual(link.written, [], "\(boundary): nor does its release go")
+        }
+    }
+
+    /// The press is dropped with an action that was refused, and the key let go only after the reconnect.
+    func testAReleaseBehindALaterBoundaryStillGoesWithItsDroppedPress() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.disconnect()
+        s.send(text: Self.press)
+        s.perform(action: "pane.clear", args: nil, origin: .palette, title: "Clear") { _ in }
+        link.connect()
+        await settle()
+        link.sockets[0].pong()
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+        s.send(text: Self.release)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        s.send(text: Self.press)
+        s.send(text: Self.release)
+        let sent = await eventually { link.written.joined() == Self.press + Self.release }
+        XCTAssertTrue(sent)
+    }
+
     func testADroppedPressTakesOneReleaseAlong() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
@@ -434,7 +491,7 @@ final class StreamCurrentTests: XCTestCase {
     private enum Went: CaseIterable { case key, action, once, report, text }
 
     /// What had its turn, and not left yet, as the stream learned that its screen is behind. It doesn't go,
-    /// whatever it is; typed text alone waits for the same screen.
+    /// whatever it is, and doesn't wait for a screen either.
     func testNothingLeavesOnceTheScreenMayBeBehind() async {
         for went in Went.allCases {
             for behind in ["wake", "drop", "frame", "reconnect"] {
@@ -460,6 +517,7 @@ final class StreamCurrentTests: XCTestCase {
                 default:
                     link.disconnect()
                     link.connect()
+                    XCTAssertEqual(s.isFenced, went == .text, "\(what): only typed text has a screen to keep")
                 }
                 if behind == "drop" { s.wake() }
                 await settle()
@@ -468,7 +526,7 @@ final class StreamCurrentTests: XCTestCase {
                 XCTAssertEqual(ended, went == .once ? [.unsent] : [], what)
                 XCTAssertEqual(ran, went == .action ? [false] : [], what)
                 switch went {
-                case .key: XCTAssertEqual(notices, [.stillReconnecting], what)
+                case .key, .text: XCTAssertEqual(notices, [.stillReconnecting], what)
                 case .action: XCTAssertEqual(notices, [.actionNotSent(action: "dev_layout", title: nil)], what)
                 default: XCTAssertEqual(notices, [], what)
                 }
@@ -479,8 +537,7 @@ final class StreamCurrentTests: XCTestCase {
                 }
                 XCTAssertTrue(back, what)
                 await settle()
-                // A focus report goes again only where no fence showed: as one comes down the sink says it anew.
-                XCTAssertEqual(link.written, went == .text ? ["x"] : went == .report && behind == "reconnect" ? ["\u{1b}[I"] : [], what)
+                XCTAssertEqual(link.written, [], what)
                 XCTAssertFalse(s.hasPendingInput, what)
             }
         }
@@ -567,6 +624,124 @@ final class StreamCurrentTests: XCTestCase {
         XCTAssertEqual(link.written, [])
         s.send(text: "z")
         XCTAssertEqual(link.written, ["z"])
+    }
+
+    /// The link says only after a boundary that it never took a key. The key goes again if the screen it was typed
+    /// at is there still, and nothing but that fence stood between.
+    func testAKeyTheLinkNeverTookGoesOnlyOverItsOwnScreen() async {
+        for since in ["nothing", "a question", "a fence", "a client"] {
+            notices = []
+            let link = FakeLink()
+            let (s, sink, _) = await current(link)
+            link.held = [Self.write]
+            s.send(text: "y")
+            await settle()
+            if since == "a client" {
+                sink.screenItHeld = true
+                link.clientGeneration += 1
+            }
+            link.connect()
+            XCTAssertTrue(s.isFenced, "\(since): its screen is kept")
+            if since == "a question" { link.sockets[0].push([0x3f]) }
+            await settle()
+            if since == "a fence" {
+                link.sockets[0].pong()
+                let down = await isDown(s)
+                XCTAssertTrue(down, since)
+            }
+            link.held = []
+            link.fail(RexError.unsent("socket is not connected"))
+            await settle()
+            if since == "a client" { link.sockets[1].push(Wire.opening) }
+            let back = await eventually {
+                while link.sockets.last!.waitingPings > 0 { link.sockets.last!.pong() }
+                return s.isCurrent
+            }
+            XCTAssertTrue(back, since)
+            await settle()
+            // The fake counts the first time too.
+            XCTAssertEqual(link.written, since == "nothing" ? ["y", "y"] : ["y"], since)
+            XCTAssertEqual(notices.count, since == "nothing" ? 0 : 1, since)
+            if since == "a question" || since == "a fence" { XCTAssertEqual(notices, [.paneChanged], since) }
+        }
+    }
+
+    /// An action had its turn, and the connection went before it left. The Return that is typed next was meant to
+    /// follow it.
+    func testAReturnTypedBehindAnActionRefusedAtItsTurnGoesWithIt() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        s.perform(action: "dev_layout", args: nil, first: { link.disconnect() }) { _ in }
+        await settle()
+        XCTAssertEqual(notices, [.actionNotSent(action: "dev_layout", title: nil)])
+        s.send(text: "\r")
+        link.connect()
+        await settle()
+        link.sockets[0].pong()
+        let back = await eventually { s.isCurrent }
+        XCTAssertTrue(back)
+        await settle()
+        XCTAssertEqual(link.inputTrace, [])
+        XCTAssertEqual(notices.count, 1)
+        s.send(text: "y")
+        XCTAssertEqual(link.written, ["y"])
+    }
+
+    /// Compose opens again with a message that had its turn: the notice says why.
+    func testAMessageRefusedAtItsTurnSaysSo() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.startsNow = false
+        var ended: [TerminalStream.Delivery] = [], noticesThen = 0
+        s.send(Array("hello".utf8), thenAlone: [0x0d], ended: {
+            ended.append($0)
+            noticesThen = self.notices.count
+        })
+        s.wake()
+        await settle()
+        XCTAssertEqual(ended, [.unsent])
+        XCTAssertEqual(noticesThen, 0, "the notice comes last, or the sender's own would take its place")
+        XCTAssertEqual(notices, [.stillReconnecting])
+        XCTAssertEqual(link.written, [])
+    }
+
+    /// A click or a turn of the wheel is right for its own screen only. It waits for no other, takes nothing typed
+    /// along and is worth no notice, in the queue or at its turn.
+    func testAReportIsGoneOnceItsScreenMayBeBehind() async {
+        let click = "\u{1b}[<0;1;1M"
+        for hadItsTurn in [false, true] {
+            for over in ["wake", "reconnect", "park"] {
+                let what = "turn: \(hadItsTurn), \(over)"
+                notices = []
+                let link = FakeLink()
+                let (s, sink, _) = await current(link)
+                sink.screenItHeld = true
+                if hadItsTurn { link.startsNow = false } else {
+                    link.held = [Self.write]
+                    s.send(text: "a")
+                    await settle()
+                }
+                XCTAssertTrue(s.send(report: Array(click.utf8)), what)
+                switch over {
+                case "wake": s.wake()
+                case "reconnect": link.connect()
+                default: s.park()
+                }
+                if over != "park" { s.send(text: "b") }
+                link.held = []
+                if !hadItsTurn { link.release() }
+                await settle()
+                if over == "park" { s.unpark() }
+                let back = await eventually {
+                    while link.sockets.last!.waitingPings > 0 { link.sockets.last!.pong() }
+                    return s.isCurrent
+                }
+                XCTAssertTrue(back, what)
+                await settle()
+                XCTAssertEqual(link.written, (hadItsTurn ? [] : ["a"]) + (over == "park" ? [] : ["b"]), what)
+                XCTAssertEqual(notices, [], what)
+            }
+        }
     }
 
     /// The first of those who waited types, or takes the screen away: the next one is asked about anew.

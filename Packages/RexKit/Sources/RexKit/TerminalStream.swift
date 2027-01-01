@@ -805,7 +805,12 @@ public final class TerminalStream {
     private func raiseFence(quietly: Bool = false) {
         closed = false
         revokeInterrupts()
-        fence.raise(exact: hasScreen, quietly: quietly && !queueHoldsInput)
+        if inputQueue.contains(where: \.isReport) {
+            inputQueue.removeAll(where: \.isReport)
+            echoCleared(.fence)
+        }
+        // Text that is out may come back, if the link never took it: this is the screen it was typed at.
+        fence.raise(exact: hasScreen, quietly: quietly && !queueHoldsInput && !(inFlight && textIsOut))
         inputChanged()
         armWait()
     }
@@ -2376,7 +2381,8 @@ public final class TerminalStream {
     // made, one request at a time, and each is sent at most once after it has left this client:
     //
     // - Not sent (no connection, or the socket didn't take the message; `RexError.neverSent`):
-    //   the item stays at the front and goes out when the control connection is back.
+    //   the item stays at the front and goes out when the control connection is back, over the screen it
+    //   was typed at (`goesAgain`). One that had its turn and was refused here (`Outdated`) never does.
     // - Refused by the server (the pane closed, say): dropped; sending it again can't help.
     // - Sent, and the connection broke before the answer: nobody can know whether the server ran
     //   it. Sending it again could run `rm x⏎` twice, which is worse than losing a keystroke the
@@ -2407,14 +2413,20 @@ public final class TerminalStream {
         /// to the queue unsent, so nothing renews its deadline.
         var waits: ContinuousClock.Instant?
 
-        var isText: Bool { if case .text = body { true } else { false } }
-        var isFocusReport: Bool { if case .work(let work) = body { work.focusReport } else { false } }
-        /// The fence judges it. A focus report is no input.
-        var isJudged: Bool { !passes && !isFocusReport }
+        /// Text that describes a place on the screen (`send(report:)`). It goes at once or not at all.
+        var isReport = false
 
-        /// Whether what is typed as `other` goes in one write with it.
+        /// Text that was typed.
+        var isText: Bool { if case .text = body { !isReport } else { false } }
+        var isFocusReport: Bool { if case .work(let work) = body { work.focusReport } else { false } }
+        /// `sendOnce`, or a report of its own: whoever sent it hears what became of it.
+        var goesOnce: Bool { if case .work(let work) = body { work.once != nil } else { false } }
+        /// The fence judges it. A report is nothing typed.
+        var isJudged: Bool { !passes && !isFocusReport && !isReport }
+
+        /// Whether what comes as `other` goes in one write with it.
         func joins(_ other: InputItem) -> Bool {
-            isText && other.isText && message == nil && other.message == nil
+            (isText && other.isText || isReport && other.isReport) && message == nil && other.message == nil
                 && isInterrupt == other.isInterrupt && passes == other.passes
         }
     }
@@ -2498,11 +2510,14 @@ public final class TerminalStream {
     private var textIsOut = false
     /// The message whose piece left last; it is out while `inFlight`.
     private var messageOut: Message?
+    /// The fence and the client as the item that left last had its turn.
+    private var turn = (fence: 0, client: 0)
+    /// The Ctrl-C that left last, let past the fence, may still go (`revokeInterrupts`).
+    private var passIsOut = false
     /// Counts `stop()`s. An answer for an item sent before the last one changes nothing.
     private var inputEpoch = 0
     /// How often input was lost or arrived in part (`InputStamp`).
     private var losses = 0
-    private var inputRetryScheduled = false
     /// A slow action (a Lua function may run for seconds) holds typing back at most this long.
     /// A write (`sendOnce`, a report of its own) holds it until its answer, as typed text does.
     var actionHold: Duration = .milliseconds(1500)
@@ -2611,14 +2626,15 @@ public final class TerminalStream {
 
     /// Bytes for the program that describe a place or a state of the screen, not a key: a
     /// mouse or wheel report, a focus report, a tap that moves the cursor. They are right only
-    /// for the screen they were made on, so while it isn't current they are dropped, never held. A focus
-    /// report is dropped only behind a fence that shows. Returns false when they were dropped.
+    /// for the screen they were made on, so while it isn't current they are dropped, never held, and nobody is
+    /// told. They go in a write of their own, apart from what is typed. A focus report is dropped only behind a
+    /// fence that shows. Returns false when they were dropped.
     @discardableResult
     public func send(report bytes: [UInt8]) -> Bool {
         // Losing one loses nothing typed, so it never goes as text.
         if Self.isFocusReport(bytes) { return send(report: bytes, left: {}) }
         guard isCurrent, let text = String(bytes: bytes, encoding: .utf8) else { return false }
-        append(InputItem(body: .text(text), through: noteInput(EchoInputClassifier.boundary(bytes))))
+        append(InputItem(body: .text(text), through: noteInput(EchoInputClassifier.boundary(bytes)), isReport: true))
         return true
     }
 
@@ -2689,10 +2705,12 @@ public final class TerminalStream {
     private var mayInterrupt: Bool { fence.letsInterrupt && link.isConnected && owesNothing && !keptFrame }
 
     /// The permission of `letPast` is for one fence and one client, and until the next boundary. What had it
-    /// waits like any key from here on, and its release with it.
+    /// waits like any key from here on, and its release with it. A press that was dropped still takes its
+    /// release along.
     private func revokeInterrupts() {
         for i in inputQueue.indices where inputQueue[i].passes { inputQueue[i].passes = false }
-        lastInterrupt = inputQueue.contains(where: \.isInterrupt) ? .waits : nil
+        passIsOut = false
+        if lastInterrupt != .dropped { lastInterrupt = inputQueue.contains(where: \.isInterrupt) ? .waits : nil }
     }
 
     /// Whether Ctrl-C, and nothing else, may go now though the fence is up: it has waited for its pong for a
@@ -2741,7 +2759,7 @@ public final class TerminalStream {
     /// flight before its request starts, and its end goes through `finished`.
     private func pump() {
         guard !inFlight, !isOver, let first = inputQueue.first else { return }
-        if queueHoldsInput { fenceTyped() }
+        if inputWaits { fenceTyped() }
         guard mayLeave(first) else { return }
         if let message = first.message, !message.isWanted {
             dropFirst(message)
@@ -2754,6 +2772,8 @@ public final class TerminalStream {
         let item = inputQueue.removeFirst()
         textIsOut = item.isText
         messageOut = item.message
+        turn = (fence.epoch, link.clientGeneration)
+        passIsOut = item.passes
         leftThrough = item.through
         flightID += 1
         let id = flightID, epoch = inputEpoch
@@ -2791,11 +2811,11 @@ public final class TerminalStream {
 
     /// Makes the request of `item`, whose turn it is, in a task. Whatever it waited for, the gate is asked last.
     private func request(_ item: InputItem, _ work: Work, _ ended: @escaping @MainActor (Error?) -> Void) {
-        let turn = inputStamp
+        let stamp = inputStamp
         Task {
             do {
                 try await work.first?()
-                guard self.inputStamp == turn, self.mayLeave(item) else { throw Outdated() }
+                guard self.inputStamp == stamp, !item.passes || self.passIsOut, self.mayLeave(item) else { throw Outdated() }
                 if let leaves = work.leaves, !leaves() { throw RexError.unsent("no longer wanted") }
                 let reply = try await self.link.call(work.method, work.payload)
                 await work.then?(reply)
@@ -2886,19 +2906,21 @@ public final class TerminalStream {
         // Typed text that did not arrive, or may not have. Not text that goes again (below), which
         // a message never does.
         // One out at a `park()` was told of then (`dropInput`): what is typed since is not lost.
-        let again = failure.map { current && !isOver && item.message == nil && Self.fate(of: $0) == .unsent } ?? false
+        let unsent = failure.map { Self.fate(of: $0) == .unsent } ?? false
+        let again = unsent && current && !isOver && !(failure is Outdated) && goesAgain(item)
         if failure != nil, item.isText, epoch == inputEpoch, !again {
             onInputDropped?()
         }
+        // It had its turn, and was refused before it left, or the link never took it and it may not go again.
+        // A message that the link never took says so itself, and so does what goes once. A report says nothing.
+        let refused = unsent && !again && epoch == inputEpoch && !item.isReport && !item.isFocusReport
+            && (failure is Outdated || item.message == nil && !item.goesOnce)
+        let why = refused && (!item.goesOnce || queueHoldsInput) ? dropTurned(item, current: current) : nil
         if let message = item.message,
            pieceEnded(of: message, item, failure: failure, live: current && epoch == inputEpoch) {
+            if let why, !message.arrived { say(why) }
             if current { pump() }
             return
-        }
-        if case .work(let work) = item.body, work.focusReport, again, epoch == inputEpoch, failure is Outdated, !fence.isShown {
-            // Nobody sees that fence, so nobody says the focus anew as it comes down.
-            inputQueue.insert(item, at: 0)
-            return pump()
         }
         if case .work(let work) = item.body, let once = work.once {
             // Told whatever happened since, a `stop()` too: its request did leave, or didn't.
@@ -2911,6 +2933,7 @@ public final class TerminalStream {
                 echoCleared(delivery == .unknown ? .unknown : .refused, through: acknowledged(by: item))
             }
             once(delivery)
+            if let why { say(why) }
             if current { pump() }
             return
         }
@@ -2920,14 +2943,11 @@ public final class TerminalStream {
             if current { pump() }
             return
         }
-        if case .work(let work) = item.body, failure is Outdated {
-            // Refused as its turn came, as `perform` and `forward` refuse. What was typed behind it goes too.
-            let told = fence.hasRefused, changed = isCurrent || fence.hasChanged
-            if current { dropBehind(.dropped) } else { echoCleared(.refused, through: acknowledged(by: item)) }
-            if let action = work.action {
+        if refused {
+            if case .work(let work) = item.body, let action = work.action {
                 onActionFailed?(.actionNotSent(action: action, title: work.title))
-            } else if !told {
-                say(changed ? .paneChanged : .stillReconnecting)
+            } else if let why {
+                say(why)
             }
             if current { pump() }
             return
@@ -2951,8 +2971,9 @@ public final class TerminalStream {
             }
             revokeInterrupts()
             // Normally the connection is down, and a fence judges it with what is typed until the next one.
-            // If the socket refused one message and the connection still stands, try again shortly.
-            if link.isConnected, !fence.isUp { retryInputSoon() } else { pump() }
+            // If the socket refused one message and the connection still stands, a fence does so all the same.
+            if link.isConnected, !fence.isUp { ask(after: .reconnect) }
+            pump()
             armWait()
         case .unsent, .refused:
             // Dropped: text writes go silently, so the guesses for them go too.
@@ -2971,6 +2992,29 @@ public final class TerminalStream {
             }
             if current { pump() }
         }
+    }
+
+    /// Whether `item`, which the link never took, waits again, for the fence to judge it: not for another client,
+    /// and only if the screen it was typed at was followed since, or is the one that the fence kept which went up
+    /// while it was out. A Ctrl-C that was let past had its permission for that one time.
+    private func goesAgain(_ item: InputItem) -> Bool {
+        guard item.message == nil, !item.isReport, !item.passes, turn.client == link.clientGeneration else { return false }
+        return fence.epoch == turn.fence || fence.isUp && fence.epoch == turn.fence + 1 && item.isText
+    }
+
+    /// `item` had its turn and never left, and goes no more. What was typed behind it goes with it, also what is
+    /// typed from here on without a connection. Returns the notice for all of it, if nobody told the user yet.
+    private func dropTurned(_ item: InputItem, current: Bool) -> Notice? {
+        if live, !link.isConnected, !fence.isUp { raiseFence(quietly: true) }
+        let why: Notice? = fence.isUp && fence.hasRefused ? nil : closed || isCurrent || fence.hasChanged ? .paneChanged : .stillReconnecting
+        guard current else {
+            echoCleared(.refused, through: acknowledged(by: item))
+            return why
+        }
+        if item.isInterrupt { revokeInterrupts() }
+        dropBehind(.dropped)
+        if item.isInterrupt { lastInterrupt = .dropped }
+        return why
     }
 
     /// A piece of `message` was answered, or failed. True when the message is over without having
@@ -3025,17 +3069,6 @@ public final class TerminalStream {
         guard let e = error as? RexError else { return .unknown }
         if e.neverSent { return .unsent }
         return e.code == "client" ? .unknown : .refused
-    }
-
-    private func retryInputSoon() {
-        guard !inputRetryScheduled else { return }
-        inputRetryScheduled = true
-        let sleep = self.sleep
-        Task { [weak self] in
-            await sleep(.milliseconds(250))
-            self?.inputRetryScheduled = false
-            self?.pump()
-        }
     }
 
     private func dropInput() {
