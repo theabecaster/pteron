@@ -878,13 +878,22 @@ Two words say what a link is, and each has its own uses:
   round trips on the control socket, which are there anyway: the hello's answer, every call's, every ping's.
   - Until a route was measured, cellular is slow and Wi-Fi is not. The first round trip on a connection or a route
     decides, slow from 150 ms, and that is the hello's: a fast 5G is known to be fast at the welcome, before the sync
-    holds anything. Between connections the last verdict stays, unless the phone went between cellular and Wi-Fi.
-  - One answer in under 100 ms ends a slow verdict, in that turn. A link that was fast is slow only after three round
-    trips one after another, over 5 s or more, with none under 150 ms: a busy main thread, one call that takes the
-    server long, or a burst of answers isn't the link. An answer of 4 KB or more, and one a program makes
-    (`client.perform`), count only when they are quick.
+    holds anything. Between connections the last verdict stays.
+  - One answer in under 100 ms ends a slow verdict, in that turn, and so do three in a row under 150 ms. A link that
+    was fast is slow only after three round trips one after another, over 5 s or more, with none under 150 ms and no
+    gap of more than 5 s between two: a busy main thread, one call that takes the server long, or a burst of answers
+    isn't the link.
+  - What may take long for another reason counts only when it is quick: an answer of 4 KB or more, what came while a
+    long answer was out or left before one was in, a timeout, and what a program or a person answers
+    (`client.perform`, `client.action`, `client.key`).
+  - Another route (`RexControl.pathChanged`) is measured at once, by one ping that ends no connection. Until it is
+    back a fast verdict stays only from one Wi-Fi to another. The first report of the path is no change of route, and
+    a lost path is no other kind of path.
+  - As the app leaves the front, and as it is back, the count begins anew. On cellular the verdict is gone, so the link
+    is slow until one trip says otherwise; on Wi-Fi it stays. The ping of the return can show a fast link and never a
+    slow one: the radio may still be waking.
   - Times are taken where the socket calls back, before the main thread has its turn, and a question that left before
-    the route changed doesn't count.
+    the route changed, on another socket or before the app was away doesn't count.
 
 Under a VPN such as Tailscale `NWPath.isExpensive` says no on cellular, so the phone's interfaces
 are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired interface leads out.
@@ -963,9 +972,11 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   read, asked by the same client at the same revision. The client counts because the server keeps
   the actions the app declares with this call by client. A server without a file, or one that named no client, is always asked.
 - **On a slow link a sync's reads take turns** (`CallGate`, `ServerConnection.syncCalls`): four at a time on a new
-  connection or route, then twice as many as came back together without waiting for each other, sixteen at most
-  (`RexControl.callWidth`, `LinkSpeed.together`), in the turn that shows it. So 3G has sixteen under way after two or three
-  round trips, and a link of one bar, where each answer waits for the one before, stays near four. They are: one `session.attach` for each session the sync's answer lacks, then `program_status`,
+  connection or route and after a return, sixteen at most (`RexControl.callWidth`, `LinkSpeed.width`). The width doubles
+  each time as many reads as it lets through came back with none that waited behind the others (100 ms over the shortest
+  trip), and halves when one did wait, in the turn that shows it. Only the gate's own short reads say so, never another
+  call or a long one such as an attach. So 3G has sixteen under way after two round trips of them, and a link of one bar,
+  where each answer waits for the one before, stays near four. They are: one `session.attach` for each session the sync's answer lacks, then `program_status`,
   `title` and `process` for each pane on screen, `program_status` for every other pane, their
   `title` and `process`, the creators' list, and each pane's `ports`. A pane's statuses are applied
   when they are in, its title and process when all three are. Whether a batch of reads is gated is asked once where

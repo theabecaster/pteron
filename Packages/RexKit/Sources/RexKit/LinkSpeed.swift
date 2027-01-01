@@ -9,60 +9,111 @@
 struct LinkSpeed {
     /// A trip this long is a slow link's. 3G takes 200 ms and more.
     static let slowTrip = 0.15
-    /// A trip under this ends a slow verdict. Between the two a verdict stays, so a link at the limit doesn't flicker.
+    /// A trip under this ends a slow verdict. Between the two it takes `inARow`, so a link at the limit doesn't flicker.
     static let fastTrip = 0.1
-    /// A link that was fast is slow after so many trips one after another, over so long, with none under `slowTrip`.
-    static let slowTrips = 3
+    /// So many trips one after another, all on one side of `slowTrip`, turn a verdict.
+    static let inARow = 3
+    /// The slow ones take this long at least, with no longer gap between two of them.
     static let slowSpell = 5.0
     /// An answer this much later than the shortest trip waited behind others.
     static let queued = 0.1
-    /// A longer answer says nothing of a trip: it takes its own time on the line.
+    /// A longer answer takes its own time on the line, and the time of those right behind it.
     static let shortAnswer = 4096
 
     /// Nil until this route was measured.
     private(set) var isSlow: Bool?
-    /// The most calls that were out together when one of them came back with no wait. 0: none since the connection
-    /// was made.
-    private(set) var together = 0
+    /// How many of the gate's reads the link takes at once, as far as it has shown.
+    private(set) var width: Int
+    private let least: Int, most: Int
+    /// The gate's reads that are out, by request, and those of them that have yet to come back for the width to
+    /// double: all that were out as it was full.
+    private var reads: Set<String> = [], window: Set<String> = []
     private var shortest = Double.infinity
-    /// What was sent before this says nothing: it went another way, or over another socket.
+    /// What was sent before this says nothing: it went another way, over another socket, or before the app was away.
     private var since = -Double.infinity
+    /// When the last large answer was in.
+    private var largeCame = -Double.infinity
     /// The next trip decides alone.
     private var isNew = true
-    /// The slow trips since the last other one: when they began, how many came one after another, and when the last
-    /// of those was back.
-    private var spell: (began: Double, trips: Int, back: Double)?
+    /// The last trips, one after another and all on one side of `slowTrip`: when they began, how many they are, and
+    /// when the last was back.
+    private var row: (slow: Bool, began: Double, trips: Int, back: Double)?
 
-    /// A new socket. The route's verdict stays until the first trip over it.
-    mutating func connects(at now: Double) { starts(at: now) }
-
-    /// Another route. `kindChanged`: between a costly path and another, which makes the verdict worth nothing.
-    mutating func rerouted(at now: Double, kindChanged: Bool) {
-        starts(at: now)
-        if kindChanged { isSlow = nil }
+    /// `least`: the width until the link has shown more. `most`: the widest it gets.
+    init(least: Int = ReconnectPolicy.standard.syncCalls, most: Int = ReconnectPolicy.standard.syncCallsMost) {
+        (self.least, self.most, width) = (least, most, least)
     }
 
-    private mutating func starts(at now: Double) {
-        (since, isNew, spell, shortest, together) = (now, true, nil, .infinity, 0)
+    /// A new socket, whose first trip decides. The route's verdict stays until then.
+    mutating func connects(at now: Double) {
+        forget(at: now)
+        isNew = true
     }
 
-    /// Whether a trip that began then tells of this route and this socket.
-    func counts(sentAt: Double) -> Bool { sentAt >= since }
+    /// Another route, whose first trip decides. Until then a verdict stays only between two that cost nothing: what was
+    /// fast on one cellular route is not known to be on the next, and Wi-Fi and cellular say nothing of each other.
+    mutating func rerouted(at now: Double, costly: Bool, kindChanged: Bool) {
+        connects(at: now)
+        if costly || kindChanged { isSlow = nil }
+    }
 
-    /// A question that left at `sentAt` is answered at `now`. `out`: so many were out as it left, itself included.
-    /// `mayBeLong`: its time may be the answer's or a program's, so only a short trip says something.
-    mutating func answered(sentAt: Double, at now: Double, out: Int = 1, mayBeLong: Bool = false) {
-        guard counts(sentAt: sentAt) else { return }
-        let trip = now - sentAt
+    /// The app leaves the front, or is back: the time between is no trip, and the phone may be in another place. Wi-Fi
+    /// keeps its verdict as if nothing had been, cellular has to show again that it is fast.
+    mutating func away(at now: Double, costly: Bool) {
+        forget(at: now)
+        if costly { (isSlow, isNew) = (nil, true) }
+    }
+
+    private mutating func forget(at now: Double) {
+        (since, row, shortest) = (now, nil, .infinity)
+        narrow(to: least)
+    }
+
+    /// What is out now tells nothing of the new width.
+    private mutating func narrow(to width: Int) { (self.width, reads, window) = (max(least, width), [], []) }
+
+    /// A read of the gate leaves, as request `id`.
+    mutating func leaves(_ id: String) {
+        reads.insert(id)
+        if window.isEmpty, reads.count >= width { window = reads }
+    }
+
+    /// A question that left at `sentAt` is answered at `now`, with `bytes`; `read`: one the gate let through, by its
+    /// request. `mayBeLong`: its time may be a program's or another answer's, so only a short trip says something.
+    mutating func answered(sentAt: Double, at now: Double, bytes: Int = 0, mayBeLong: Bool = false, read: String? = nil) {
+        guard sentAt >= since else { return }
+        let trip = max(0, now - sentAt), large = bytes >= Self.shortAnswer
         shortest = min(shortest, trip)
-        if trip <= shortest + Self.queued { together = max(together, out) }
-        if trip < Self.slowTrip { spell = nil }
-        if trip < Self.fastTrip || isNew && trip < Self.slowTrip {
-            (isSlow, isNew) = (false, false)
-        } else if trip >= Self.slowTrip, !mayBeLong {
-            if isNew { (isSlow, isNew) = (true, false) }
-            if spell == nil { spell = (sentAt, 1, now) } else if sentAt >= spell!.back { spell!.trips += 1; spell!.back = now }
-            if let spell, spell.trips >= Self.slowTrips, now - spell.began >= Self.slowSpell { isSlow = true }
+        if large { largeCame = now }
+        if let read { cameBack(read, waited: trip > shortest + Self.queued, large: large) }
+        judge(trip, from: sentAt, to: now, mayBeLong: mayBeLong || sentAt < largeCame)
+    }
+
+    /// The width doubles once a whole window is back with no read that waited, and halves as soon as one did.
+    private mutating func cameBack(_ read: String, waited: Bool, large: Bool) {
+        guard reads.remove(read) != nil else { return }
+        let counted = window.remove(read) != nil
+        if !waited {
+            if counted, window.isEmpty { width = min(most, 2 * width) }
+        } else if large {
+            if counted { window = [] }
+        } else {
+            narrow(to: width / 2)
         }
+    }
+
+    private mutating func judge(_ trip: Double, from sentAt: Double, to now: Double, mayBeLong: Bool) {
+        let slow = trip >= Self.slowTrip
+        if slow, mayBeLong { return }
+        if let last = row, last.slow == slow, !slow || sentAt - last.back <= Self.slowSpell {
+            // One that was out together with the last of them is no trip of its own.
+            if sentAt >= last.back { row = (slow, last.began, last.trips + 1, now) }
+        } else {
+            row = (slow, sentAt, 1, now)
+        }
+        let turns = row.map { $0.trips >= Self.inARow && (!slow || $0.back - $0.began >= Self.slowSpell) } ?? false
+        guard isNew || trip < Self.fastTrip || turns else { return }
+        if slow, isSlow == false { narrow(to: least) }
+        (isSlow, isNew) = (slow, false)
     }
 }

@@ -959,8 +959,9 @@ final class ServerConnection: Identifiable {
             return
         }
         started = true
-        // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt.
-        tellPath(interfaceChanged: false)
+        // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt. One that isn't known
+        // yet is told when it is (`pathStarted`).
+        if network?.isKnown == true { tellPath(interfaceChanged: false) }
         LinkMarks.mark("connect")  // PERF
         // In this turn: at a launch the first layout of the window comes behind it, and takes long. Every welcome
         // starts a sync, and RexControl keeps retrying with backoff (`controlChanged`).

@@ -15,8 +15,24 @@ import Foundation
 /// A call that waits its turn starts when one ahead of it ends, and a control call always ends:
 /// with its answer, or with the connection (`RexControl` fails every waiting call on a drop). So
 /// the gate needs no timer.
+///
+/// The order is the order in which the gate lets them through. Where one call's end or a wider limit lets several
+/// through in one turn, one of `each` may reach the socket a turn after a `run` that stood behind it: no read of a
+/// sync depends on another's place.
 @MainActor
 public final class CallGate {
+    /// What a sync's read has of the gate while it is out.
+    @MainActor private final class Place { var hasAsked = false }
+    @TaskLocal private static var place: Place?
+
+    /// Whether the call made now is the one a sync's read has its place for: what it starts besides, or makes of the
+    /// answer, is no read of the gate. True once for each place.
+    static func takesPlace() -> Bool {
+        guard let place, !place.hasAsked else { return false }
+        place.hasAsked = true
+        return true
+    }
+
     /// How many may be under way. Raised, those that wait start in this turn; lowered, those under way end first.
     public var limit: Int {
         didSet {
@@ -64,7 +80,7 @@ public final class CallGate {
         }
         await enter()
         defer { leave() }
-        return try await body()
+        return try await Self.$place.withValue(Place()) { try await body() }
     }
 
     /// Runs `body` for every item, starting them in the items' order with at most `limit` under
@@ -75,7 +91,7 @@ public final class CallGate {
         for item in items {
             await enter()
             tasks.append(Task { @MainActor in
-                await body(item)
+                await Self.$place.withValue(Place()) { await body(item) }
                 self.leave()
             })
         }

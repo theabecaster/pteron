@@ -24,12 +24,12 @@ final class NetworkWatch {
         override = Self.debugOverride
         if let override {
             snapshot = override
+            primed = true
             #if DEBUG
             // `-simulateTailnetAfter <seconds>` (testing): an `offPrivate` iPhone joins the tailnet
             // that long after launch, as when Tailscale is turned on.
             let after = UserDefaults.standard.double(forKey: "simulateTailnetAfter")
             if after > 0, override.onPrivateNetwork == false {
-                primed = true
                 Task { [weak self] in
                     try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
                     self?.apply(NetworkSnapshot(reachable: true, onPrivateNetwork: true))
