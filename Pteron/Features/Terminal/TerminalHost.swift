@@ -1777,7 +1777,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// The launch's splash hides the pane, or begins to open (`WindowPanes.setUnderSplash`). Hidden, the pane takes
-    /// no key, text or paste, none of it is kept, and its program doesn't hear that it has the focus.
+    /// no key, text or paste, none of it is kept, and its program doesn't hear that it has the focus. What was typed
+    /// is said to be lost once the person sees the pane.
     ///
     /// With a hardware keyboard the pane has the keyboard all the same, with its key bar unseen: the bar takes rows, and
     /// one that came only now would resize the pane on the computer as the person begins to read and type.
@@ -1787,7 +1788,25 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.underSplash = on
         showKeyBar()
         refreshProgramFocus()
-        if !on { reclaimKeyboard() }
+        term.unseenKeyHook = !on ? nil : { [weak self] key in self?.lostUnderSplash(key.map { KeyInput.Press($0) }) }
+        if on { return }
+        reclaimKeyboard()
+        guard losesKeys else { return }
+        losesKeys = false
+        Notice.shared.show(Messages.stillReconnecting, style: .neutral)
+    }
+
+    /// Something was typed under the splash.
+    private var losesKeys = false
+
+    /// A key went down under the splash; nil for text from elsewhere. One that would have typed nothing is no loss:
+    /// a modifier alone, and a shortcut of the app's or of Rex's keymap.
+    func lostUnderSplash(_ press: KeyInput.Press?) {
+        if let press {
+            let isModifier = UIKeyboardHIDUsage(rawValue: press.usage).map(KeyInput.isModifierKey) ?? false
+            if isModifier || press.flags.contains(.command) || keymap?.resolve(press: press, in: stream.creator) != nil { return }
+        }
+        losesKeys = true
     }
 
     /// The lock's cover hides the key bar (`TerminalHostPool.setKeyBarsHidden`).

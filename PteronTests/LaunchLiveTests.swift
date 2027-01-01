@@ -383,6 +383,37 @@ final class LaunchLiveTests: XCTestCase {
         XCTAssertEqual(sink.sent, 1, "the new key alone, and none from before")
     }
 
+    /// Once for all of them, as the person begins to see the pane.
+    func testKeysTypedUnderTheSplashAreSaidToBeLostOnce() async throws {
+        let r = try rig()
+        r.w.underSplash = true
+        let host = try await pane(r)
+        Notice.shared.show("before")
+        let press = try XCTUnwrap(KeyInput.press(typing: "a", mods: []))
+        host.lostUnderSplash(press)
+        host.lostUnderSplash(press)
+        host.term.insertText("b")
+        XCTAssertEqual(Notice.shared.message, "before", "nobody would see it yet")
+        r.w.underSplash = false
+        XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+        Notice.shared.show("after")
+        r.w.underSplash = true
+        r.w.underSplash = false
+        XCTAssertEqual(Notice.shared.message, "after")
+    }
+
+    /// A modifier alone, a shortcut, and no key at all.
+    func testWhatTypesNothingUnderTheSplashSaysNothing() async throws {
+        let r = try rig()
+        r.w.underSplash = true
+        let host = try await pane(r)
+        Notice.shared.show("before")
+        host.lostUnderSplash(.init(usage: UIKeyboardHIDUsage.keyboardLeftShift.rawValue, flags: .shift, characters: "", charactersIgnoringModifiers: ""))
+        host.lostUnderSplash(try XCTUnwrap(KeyInput.press(typing: "w", mods: .cmd)))
+        r.w.underSplash = false
+        XCTAssertEqual(Notice.shared.message, "before")
+    }
+
     /// The bar takes rows: were the keyboard taken only as the splash opens, the pane would be resized on the
     /// computer then.
     func testTheKeyboardIsNotWhatTheOpeningChanges() async throws {

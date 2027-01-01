@@ -163,6 +163,8 @@ final class GhosttyTerminalView: UIView {
     }
     /// The launch's splash hides the pane (`TerminalHost.setUnderSplash`). The keyboard stays here too.
     var underSplash = false
+    /// Hears of a hardware key that went down meanwhile, and of other text (nil).
+    var unseenKeyHook: ((UIKey?) -> Void)?
     /// Nothing typed or pasted is this pane's.
     var takesNothing: Bool { covered || locked || saving || underSplash }
 

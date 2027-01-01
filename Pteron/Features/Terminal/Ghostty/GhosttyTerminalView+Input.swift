@@ -321,6 +321,7 @@ extension GhosttyTerminalView {
     /// about 20 ms. Only a Return and an over-long line reset the shadow and tell it. One plain
     /// key (`GhosttyPlainInsertion`) is sent at once, with nothing else asked.
     func insertText(_ text: String) {
+        if underSplash { unseenKeyHook?(nil) }
         guard !takesNothing, !repeatsHeldKey else { return }
         if takeCommandKey(text) { return }
         if text == "\n" {
@@ -446,6 +447,11 @@ extension GhosttyTerminalView {
 extension GhosttyTerminalView {
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         // Covered: no key is this pane's, bound or not. They go on up the responder chain.
+        // Under the splash they end here, so none comes back as `insertText`.
+        if underSplash {
+            for press in presses { if let key = press.key { unseenKeyHook?(key) } }
+            return
+        }
         guard !takesNothing else { return super.pressesBegan(presses, with: event) }
         var rest = Set<UIPress>()
         for press in presses {
