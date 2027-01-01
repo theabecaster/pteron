@@ -1101,6 +1101,9 @@ public final class TerminalStream {
         runSilenceWatch()
     }
 
+    /// Off screen, and it brings nothing: it takes no part of the link that another stream would have to wait for.
+    var isUnseenAndQuiet: Bool { !isOnScreen && !isLoading && now() - lastByte >= Self.restLimit }
+
     /// Its snapshot is on its way.
     var isLoading: Bool { live && snapshotState != .none }
 
@@ -2190,9 +2193,9 @@ public final class TerminalStream {
                 screenGiven()
             }
 
-            // On a slow link, the unseen panes of a host get their fresh snapshots one at a time
-            // (`SnapshotTurns`). A pane on screen never waits here, and on a fast link nothing does.
-            if fromSnapshot, control.linkIsSlow, !isOnScreen {
+            // On a slow link, the panes that left the screen get their fresh snapshots one at a time
+            // (`SnapshotTurns`). A pane on screen never waits here, nor one that is loaded ahead: who loads it counts them.
+            if fromSnapshot, control.linkIsSlow, !isOnScreen, wasShown {
                 let turn = SnapshotTurns.Turn()
                 snapshotTurn = turn
                 // It would grow too old behind another's snapshot, with nobody to close it.

@@ -1514,15 +1514,16 @@ public final class RexControl {
         if streams[stream.blockID]?.stream === stream { streams[stream.blockID] = nil }
     }
 
-    /// The data sockets that carry a stream now, and those of them whose snapshot is on its way.
-    var streamsLive: Int { streams.values.count { $0.stream?.isLive == true } }
+    /// The data sockets that may hold up another one now: each that carries a stream, but for those off screen that bring
+    /// nothing. And those of them whose snapshot is on its way.
+    var streamsLive: Int { streams.values.count { $0.stream.map { $0.isLive && !$0.isUnseenAndQuiet } ?? false } }
     var streamsLoading: Int { streams.values.count { $0.stream?.isLoading == true } }
 
     /// On a link that was measured to be fast, nothing but `stream` can have a large message under way: one shows
     /// nothing before it is whole, and the others wait behind it.
     func carriesOnly(_ stream: TerminalStream) -> Bool {
         link.isSlow == false && sentAt.isEmpty && (transport?.heard ?? 0) == 0
-            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isLive } ?? false }
+            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isLive && !$0.isUnseenAndQuiet } ?? false }
     }
 
     /// The running stream of a pane that is or was on screen here, whose queue every input to that pane goes through.

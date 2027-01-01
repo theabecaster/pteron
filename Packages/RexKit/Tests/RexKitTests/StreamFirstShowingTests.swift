@@ -246,4 +246,16 @@ final class StreamFirstShowingTests: XCTestCase {
         await wait("the held key") { self.link.written == ["held"] }
         XCTAssertEqual(display.asked, 1)
     }
+
+    // MARK: Who shares the link
+
+    func testQuietStreamsOffScreenDontCountForTheOthersPatience() async {
+        await load()
+        XCTAssertEqual(s.control.streamsLive, 1, "it brought bytes a moment ago")
+        let later = ContinuousClock.now + .seconds(11)
+        s.now = { later }
+        XCTAssertEqual(s.control.streamsLive, 0)
+        s.firstShown()
+        XCTAssertEqual(s.control.streamsLive, 1)
+    }
 }
