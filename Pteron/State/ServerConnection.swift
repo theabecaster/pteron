@@ -454,8 +454,15 @@ final class ServerConnection: Identifiable {
     /// began at the gate stays there when the link turns out to be fast, and the gate is then wide open.
     var gatesSync: Bool { control.linkIsSlow }
     /// On a slow link a sync's reads for anything but the panes on screen wait for those panes' first
-    /// screens: so much of the wait is left on this connection, or the one being made.
-    @ObservationIgnored private(set) var holdLeft = ServerConnection.longestHold
+    /// screens: so much of the wait is left on this connection, or the one being made. It runs by the clock from the
+    /// connection's first wait on, once for all of its syncs.
+    var holdLeft: Duration {
+        guard !holdIsOver else { return .zero }
+        return max(.zero, Self.longestHold - (holdBegan.map { holdNow() - $0 } ?? .zero))
+    }
+    @ObservationIgnored private var holdBegan: ContinuousClock.Instant?
+    /// Nobody waits any more (`readNow`).
+    @ObservationIgnored private var holdIsOver = false
     /// The hard end of the wait, and how much of it only a first screen that is arriving gets: the reads would go in
     /// front of its last bytes, and a stream that brings nothing holds them no longer than this.
     static let longestHold: Duration = .seconds(6)
@@ -463,6 +470,8 @@ final class ServerConnection: Identifiable {
     /// How long of it goes by with no pane up yet, as right after the tabs came in.
     static let mountWait: Duration = .milliseconds(500)
     static let holdStep: Duration = .milliseconds(50)
+    /// The wait's clock. Tests put their own here.
+    @ObservationIgnored var holdNow: @MainActor () -> ContinuousClock.Instant = { .now }
     /// One step of the wait. Tests end it.
     @ObservationIgnored var holdSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// A sync on a slow link keeps the ports' reads for its end, whoever asks for them meanwhile.
@@ -472,7 +481,7 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var panesForSync: Set<String>?
 
     /// The person went for something a sync reads: it waits for no pane, on this connection or the one being made.
-    func readNow() { holdLeft = .zero }
+    func readNow() { holdIsOver = true }
 
     /// A full read may be asked for: the connection is up and the app is in front. Without either the next
     /// connection's sync reads, or the return's.
@@ -492,8 +501,8 @@ final class ServerConnection: Identifiable {
         while goesOn(sync), holdLeft > .zero, control.linkIsSlow,
               holdLeft > Self.arrivingHold ? control.firstScreenOwed ?? (holdLeft > Self.longestHold - Self.mountWait)
               : control.linkIsMeasuredSlow && control.firstScreenArrives {
+            holdBegan = holdBegan ?? holdNow()
             await holdSleep(Self.holdStep)
-            if goesOn(sync) { holdLeft -= Self.holdStep }
         }
         return goesOn(sync)
     }
@@ -845,7 +854,7 @@ final class ServerConnection: Identifiable {
     private func connectionEnded() {
         guard listed else { return }
         listed = false
-        holdLeft = Self.longestHold
+        (holdBegan, holdIsOver) = (nil, false)
     }
 
     /// The problem as shown: the server's own, or the tunnel's while that shows and this server

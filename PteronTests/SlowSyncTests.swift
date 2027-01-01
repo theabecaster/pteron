@@ -60,6 +60,8 @@ final class SlowSyncTests: XCTestCase {
             rig.fake.reply("data.connect", .none)
             rig.fake.reply("\(SlowSyncTests.terminal).ports", ["ports": [JSONObject]()])
             rig.server.shownSession = { "session:1" }
+            let began = ContinuousClock.now
+            rig.server.holdNow = { [steps] in began + ServerConnection.holdStep * steps.taken }
             rig.server.holdSleep = { [steps] _ in await steps.sleep() }
         }
 
@@ -226,6 +228,21 @@ final class SlowSyncTests: XCTestCase {
         l.rig.server.scheduleResync(after: 0)
         await l.rig.settle(keymapLoads: 2)
         XCTAssertEqual(l.steps.taken, 10)
+    }
+
+    /// A step can take seconds, as with the app suspended, and two syncs of one connection share the wait.
+    func testTheWaitRunsByTheClock() async throws {
+        let l = try await Launch()
+        defer { l.stop() }
+        var now = ContinuousClock.now
+        l.rig.server.holdNow = { now }
+        await l.held()
+        now += .seconds(4)
+        await l.steps.pass()
+        await assertWhole(l.rig, "one step of four seconds, and no screen arrives")
+        XCTAssertEqual(l.rig.server.holdLeft, .seconds(2))
+        now += .seconds(10)
+        XCTAssertEqual(l.rig.server.holdLeft, .zero)
     }
 
     func testThePersonEndsItAlsoBeforeItBegan() async throws {
