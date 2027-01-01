@@ -231,7 +231,8 @@ final class SocketWatchTests: XCTestCase {
                             if typesLast, !b.isFenced { for e in [Event.leaves, .answered] { b.happens(e) } }
                             let isWatched = b.watch.isOpen
                             if typesLast { XCTAssertTrue(isWatched || b.isDropped, what) }
-                            b.pass(62)
+                            // A pong that took 12 s says that the way is that long: six such trips, twice.
+                            b.pass(200)
                             XCTAssertEqual(b.isDropped, isWatched || b.isDropped, what)
                             XCTAssertEqual(b.wrong, [], what)
                             runs += 1
