@@ -439,7 +439,7 @@ final class ControlTimingTests: XCTestCase {
         XCTAssertEqual(control.state, .connected)
         await clock.advance(by: 0.1)
         XCTAssertEqual(control.state, .failed(.timedOut()))
-        XCTAssertTrue(s.cancelled)
+        XCTAssertFalse(s.cancelled, "kept until the next welcome (KeptControlTests)")
         XCTAssertEqual(clock.liveTimers, 0, "a dropped connection sends no more pings")
     }
 

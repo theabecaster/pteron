@@ -75,7 +75,7 @@ final class ControlPongWaitTests: XCTestCase {
         let took = await secondsToDrop { _ in sockets.heardElsewhere += 1 }
         XCTAssertEqual(took, 30)
         XCTAssertEqual(socket.pings, 1)
-        XCTAssertTrue(socket.cancelled)
+        XCTAssertFalse(socket.cancelled, "kept until the next welcome (KeptControlTests)")
         XCTAssertEqual(retries, [0.5], "then as at any drop")
     }
 
