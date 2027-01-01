@@ -270,4 +270,25 @@ final class StreamUnseenTests: XCTestCase {
         let went = await eventually { self.link.written == ["y\r"] }
         XCTAssertTrue(went)
     }
+
+    /// A reply looks at the pane only once nothing is on its way there, and a long read goes on only then.
+    func testAWriteThatWentPastTheStreamIsInputOnItsWay() async {
+        let activity = InputActivity()
+        var answer: CheckedContinuation<Void, Never>?
+        let past = Task { await activity.writePast("block:1") { await withCheckedContinuation { answer = $0 } } }
+        let out = await eventually { answer != nil }
+        XCTAssertTrue(out)
+        XCTAssertTrue(activity.busy && activity.busy(in: "block:1") && !activity.busy(in: "another"))
+        var settled = false
+        let waiter = Task {
+            await activity.settle("block:1", within: .seconds(60))
+            settled = true
+        }
+        await settle()
+        XCTAssertFalse(settled)
+        answer?.resume()
+        await past.value
+        await waiter.value
+        XCTAssertFalse(activity.busy || activity.busy(in: "block:1"))
+    }
 }

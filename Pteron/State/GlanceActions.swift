@@ -735,19 +735,40 @@ final class OneShotActionChannel: ActionChannel {
                mayWrite: @escaping @MainActor () -> Bool, leaving: @escaping @MainActor () -> Void) async -> TerminalStream.Delivery {
         guard await attached(session) == true else { return .unsent }
         var other = false
-        let delivery = await ActionCalls.write(control, text, session: session, block: block, mayWrite: { [self] in
-            let activity = activity()
-            if let typedBefore, activity?.typed(in: block) != typedBefore { other = true }
-            // A message for this pane is being saved, and goes first.
-            if activity?.expects(in: block) == true { other = true }
-            return !other && mayWrite()
-        }, leaving: leaving)
+        let call = { [self] in
+            await ActionCalls.write(control, text, session: session, block: block, mayWrite: { [self] in
+                let activity = activity()
+                if let typedBefore, activity?.typed(in: block) != typedBefore { other = true }
+                // A message for this pane is being saved, and goes first.
+                if activity?.expects(in: block) == true { other = true }
+                return !other && mayWrite()
+            }, leaving: leaving)
+        }
+        isWriting = true
+        // The person may open the app and the pane before the answer: what is typed there waits for it.
+        let delivery = if let activity = activity() { await activity.writePast(block, call) } else { await call() }
+        isWriting = false
+        if isClosing { control.invalidate() }
         return other ? .refused : delivery
     }
 
+    /// A write is out, and the job has ended meanwhile (`close`).
+    private var isWriting = false
+    private var isClosing = false
+    /// How long the connection may outlast its job for a write that is out.
+    var writeLimit = Duration.seconds(30)
+
+    /// Ends whatever still waits on the connection, and never retries. But what is typed in the pane waits for a write that is
+    /// out, also when the job no longer does: then the connection lasts until that is answered, no pong comes, or
+    /// `writeLimit` is over.
     func close() {
-        // Ends whatever still waits on it, and never retries.
-        control.invalidate()
+        guard isWriting else { return control.invalidate() }
+        isClosing = true
+        control.checkLiveness()
+        Task { [control, writeLimit] in
+            try? await Task.sleep(for: writeLimit)
+            control.invalidate()
+        }
     }
 }
 
