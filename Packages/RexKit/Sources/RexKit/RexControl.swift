@@ -758,12 +758,11 @@ public final class RexControl {
     }
 
     /// How long a data socket to this host may wait for the answer to its handshake: the
-    /// connect deadline of the path the phone is on, and longer while bytes come on a connection
-    /// it shares with other sockets.
+    /// connect deadline of the path the phone is on, also when that is reported during the wait, and
+    /// longer while bytes come on a connection it shares with other sockets.
     var dataHandshakeWait: ProgressWait {
-        ProgressWait(seconds: policy.connectDeadline(expensive: pathExpensive), cap: policy.pongDeadlineHeard) { [weak transport] in
-            transport?.heard ?? 0
-        }
+        ProgressWait(seconds: { [weak self, policy] in policy.connectDeadline(expensive: self?.pathExpensive ?? false) },
+                     cap: policy.pongDeadlineHeard) { [weak transport] in transport?.heard ?? 0 }
     }
 
     private func receiveLoop(_ t: any ControlSocket, gen: Int) {

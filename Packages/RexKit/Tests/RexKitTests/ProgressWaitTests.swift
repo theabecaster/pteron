@@ -72,6 +72,18 @@ final class ProgressWaitTests: XCTestCase {
         }
     }
 
+    /// As the connection's own: a launch hands a HELLO over before the phone's path is reported.
+    func testADataHandshakeHasTheLongerDeadlineOfAPathThatIsReportedAsCellular() async {
+        let control = RexControl(address: "https://desk.example.ts.net", client: client, clock: FakeControlClock(), transport: FakeControlSockets())
+        var asked: [Duration] = []
+        _ = try? await FakeSocket(.silent).handshake(Data([1]), within: control.dataHandshakeWait, sleep: {
+            asked.append($0)
+            control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+            await pump(5)
+        })
+        XCTAssertEqual(asked, [.seconds(10), .seconds(5)])
+    }
+
     func testATunnelsHandshakeIsRenewedByBytesUpToItsCap() async throws {
         for (comes, least, most) in [(true, 0.4, 5.0), (false, 0.1, 0.35)] {
             let sockets = FakeControlSockets()
