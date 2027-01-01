@@ -382,7 +382,7 @@ final class GhosttyInputState {
     /// The text key of a keyboard that is down, by HID usage: UIKit repeats it.
     var textKey: Int?
     /// Any key a keyboard says is down: a ⌘ shortcut can come without its press.
-    var keyDown: @MainActor () -> Int? = KeyRepeater.keyDown
+    var keyDown: @MainActor () -> Int? = { KeyRepeater.keyDown() }
     /// Runs, and sends nothing, while a key that was down as the screen changed still is (`repeatsHeldKey`).
     var heldOver = KeyRepeater()
     /// Last point of a space-bar trackpad drag.

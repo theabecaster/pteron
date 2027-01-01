@@ -90,8 +90,9 @@ Restoring the snapshot).
   - The screens have numbers (`GhosttyInputState.screens`). A finger that lifts from a key of the bar at another
     screen than it came down at does nothing, unless it came down on a key of Compose's message and still edits
     it (`KeyCap.counts`). Photos, files, a paste, a drop and a path from the browser go only to the screen they
-    were picked at: asked as they are sent, after they were read and the pane was waited for, with Try Again for
-    files. So does what a Rex action's late answer types; what only moves panes and tabs in it runs.
+    were picked at, which is the one their picker opened at: asked as they are sent, after they were read and the
+    pane was waited for, with Try Again for files. So does what a Rex action's late answer types; what only moves
+    panes and tabs in it runs.
 - **Compose is there.** On the active pane that had no screen a tap brings the keyboard and the key bar
   up, as on a live pane, and the picture stays. A message can be written meanwhile, and stays open over
   the change to the live screen (Compose, Open until closed), with its composition, its dictation and the

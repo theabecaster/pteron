@@ -94,9 +94,10 @@ final class KeyRepeater: NSObject {
         return button.isPressed
     }
 
-    /// A key of the main block or an arrow that the keyboard says is down. No modifier, and no Caps Lock,
-    /// which may count as down while it is on.
-    static func keyDown() -> Int? { (Array(0x04...0x38) + Array(0x4F...0x52)).first { keyboardSays($0) == true } }
+    /// A key that the keyboard says is down, of those a ⌘ shortcut can be on.
+    static func keyDown(_ isDown: @MainActor (Int) -> Bool? = KeyRepeater.keyboardSays) -> Int? {
+        KeyInput.commandUsages.first { isDown($0) == true }
+    }
 
     /// Starts repeating `fire` for the key that just went down (the press itself is the caller's).
     /// `allowed` is asked before every repeat; false ends it.

@@ -313,29 +313,36 @@ final class PaneFilesTests: XCTestCase {
         files.cancel()
     }
 
-    /// A photo takes a while to read, and a send may wait for the pane: meanwhile a picture came and went. Try
-    /// Again sends to the screen that is there now.
+    /// A photo takes a while to read, a send may wait for the pane, and a picker covers it: meanwhile a picture
+    /// came and went. Try Again sends to the screen that is there now.
     func testWhatWasPickedAtAnotherScreenIsNotSent() async throws {
         let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { _ in }
-        let ways: [(name: String, pick: @MainActor (PaneFiles) throws -> Void)] = [
-            ("paste", {
+        let inPlace = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        defer { FileStaging.discard([inPlace]) }
+        let view = UIView()
+        let ways: [(name: String, open: (@MainActor (AttachPicker) -> Void)?, pick: @MainActor (PaneFiles) throws -> Void)] = [
+            ("paste", nil, {
                 $0.send(providers: [NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier)],
                         unnamed: "Pasted Image", empty: "Nothing on the clipboard to send.")
             }),
-            ("camera", {
+            ("camera", { $0.takePhoto(over: view) }, {
                 $0.picker.imagePickerController(UIImagePickerController(), didFinishPickingMediaWithInfo: [.originalImage: UIImage(data: png) as Any])
             }),
-            ("file", {
+            ("file", { $0.pickFiles(over: view) }, {
                 let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
                 $0.picker.documentPicker(UIDocumentPickerViewController(forOpeningContentTypes: [.item]), didPickDocumentsAt: [copy.url])
             }),
-            ("file in place", { $0.picker.onPickedInPlace?([Outgoing(try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt"))]) }),
-            ("waiting", { files in
+            ("file in place", { $0.pickFiles(over: view, folders: true) }, {
+                $0.picker.documentPicker(UIDocumentPickerViewController(forOpeningContentTypes: [.item]), didPickDocumentsAt: [inPlace.url])
+            }),
+            ("waiting", nil, { files in
                 files.whenCurrent = { turn in Task { @MainActor in turn() } }
                 files.send([try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")])
             }),
         ]
-        for (name, pick) in ways {
+        let cases = ways.map { ($0, false) } + ways.filter { $0.open != nil }.map { ($0, true) }
+        for (way, whileOpen) in cases {
+            let name = way.name + (whileOpen ? ", the picker open" : "")
             let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
             defer { rig.stop(); Notice.shared.dismiss() }
             files.checkSupport()
@@ -343,7 +350,9 @@ final class PaneFilesTests: XCTestCase {
             files.screen = { screen }
             files.refusesUnseen = { $0 ?? screen != screen }
             Notice.shared.dismiss()
-            try pick(files)
+            way.open?(files.picker)
+            if whileOpen { screen = 3 }
+            try way.pick(files)
             screen = 3
             let said = await eventually { Notice.shared.actionTitle == "Try Again" }
             XCTAssertTrue(said, name)
@@ -353,6 +362,13 @@ final class PaneFilesTests: XCTestCase {
             XCTAssertTrue(went, name)
             files.cancel()
         }
+        // What Photos gives can't be made here: only which screen it is for.
+        let photos = AttachPicker()
+        var screen = 1
+        photos.screen = { screen }
+        photos.pickPhotos(over: view)
+        screen = 3
+        XCTAssertEqual(photos.opened, 1)
     }
 
     /// A parked pane has no fence, so its turn would come at once: a new send, or a Try Again, is refused

@@ -156,9 +156,9 @@ final class PaneFiles {
         }
         picker.screen = { [weak self] in self?.screen() ?? 0 }
         picker.onPicked = { [weak self] files, screen in self?.send(files, at: screen) }
-        picker.onPickedInPlace = { [weak self] urls in
+        picker.onPickedInPlace = { [weak self] urls, screen in
             guard let self else { return Outgoing.release(urls) }
-            self.send(urls, staged: [])
+            self.send(urls, staged: [], at: screen)
         }
         let withFsBlock: (_ body: @escaping @MainActor (String, @escaping FsOpen) async throws -> Void) async throws -> Void = {
             [weak self, weak server] body in
