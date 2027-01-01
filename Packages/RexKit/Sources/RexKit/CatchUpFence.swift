@@ -166,7 +166,7 @@ final class CatchUpFence {
         if !isShown {
             capSerial += 1
             lowerWhenDrained(epoch: epoch, cap: capSerial)
-        } else if still, !hasChanged, ready {
+        } else if still, !hasChanged, ready, !awaitsRedraw {
             lowerWhenDrained(epoch: epoch, activity: activity)
         }
     }

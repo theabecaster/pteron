@@ -995,12 +995,22 @@ public final class TerminalStream {
     /// not (`returned`, which comes after this). A socket that said nothing for `restLimit` may have died
     /// unseen: it is asked behind a quiet fence, which costs a key typed at once one round trip.
     public func returnedWarm() {
-        guard !stopped, owesNothing, check == nil, !readingPaused, link.isConnected, !control.awaitsVerdict,
-              now() - lastByte >= Self.restLimit else { return }
-        raiseFence(quietly: true)
-        askSilent()
+        guard !stopped, owesNothing, maySilenceWatch, link.isConnected, !control.awaitsVerdict else { return }
+        if let open = check {
+            guard open.after == .silence else { return }
+            // What was asked after typed text is asked anew for this return.
+            if open.isFenced { return ping() }
+        } else {
+            guard now() - lastByte >= Self.restLimit else { return }
+            raiseFence(quietly: true)
+            askSilent(fenced: true)
+        }
+        fenceSilent()
         runSilenceWatch()
     }
+
+    /// Its snapshot is on its way.
+    var isLoading: Bool { live && snapshotState != .none }
 
     /// The stream is live, with no snapshot and no screen read out.
     private var owesNothing: Bool { live && snapshotState == .none && !resyncing }
@@ -1106,8 +1116,8 @@ public final class TerminalStream {
     /// connection's verdict. Once that connection has answered, a data socket that still has
     /// not gets this long, then it is dropped.
     var wakeGrace: Duration = .milliseconds(500)
-    /// The end of every check, however alive its socket is. A RESUME then costs one handshake, and
-    /// brings nothing twice.
+    /// The end of a check, however alive its socket is. Not of one after typed text: its pong can be behind minutes
+    /// of output, and the socket's own bytes keep it.
     private static let checkLife: Duration = .seconds(60)
 
     /// The one check of the data socket: whether it works, and whether the stream is current. It begins
@@ -1128,12 +1138,12 @@ public final class TerminalStream {
             case silence
         }
         var after: Boundary
-        /// When it began, and `received` and `signs` then.
+        /// When it began, and `received` then.
         let began: ContinuousClock.Instant
         let from: UInt64
-        let signs: UInt64
-        /// After `.silence`: the control connection was asked too, and its pong came with nothing in front
-        /// of it.
+        /// After `.silence`: the fence went up for it, the control connection was asked too, and that answered
+        /// with nothing in its way.
+        var isFenced = false
         var askedControl = false
         var linkIsFree = false
         /// The ping whose pong counts.
@@ -1373,7 +1383,9 @@ public final class TerminalStream {
         guard boundary == .wake || !control.suspended || control.policy.worksInBackground else { return check = nil }
         // One that waited for the verdict since the return had its time until now.
         let waited = check.map { $0.after == .wake && $0.wait == nil } == true && snapshotState == .none
-        var next = SocketCheck(after: boundary, began: now(), from: received, signs: signs)
+        // The silence watch looks out for typed text, and this answers for that too.
+        if snapshotState == .none { endSilenceWatch() }
+        var next = SocketCheck(after: boundary, began: now(), from: received)
         if boundary != .wake, let open = check {
             next = open
             next.after = boundary
@@ -1403,6 +1415,7 @@ public final class TerminalStream {
                 return self.dropFailed(socket)
             }
             self.pongs &+= 1
+            self.lastByte = self.now()
             let took = self.now() - left, late = self.latest
             // Without output in front of it, or shorter than any other.
             if self.routes == route, self.received == before || took < self.shortest ?? .zero { self.shortest = min(self.shortest ?? took, took) }
@@ -1410,6 +1423,14 @@ public final class TerminalStream {
             if self.fence.isUp, self.owesNothing, self.received != before, took > late, check.repeats < Self.pongRepeats {
                 self.check?.repeats += 1
                 return self.ping()
+            }
+            // It left before the fence went up, and the screen may have changed behind it. Or a write is still out:
+            // its answer asks anew (`textEnded`).
+            let textIsOut = self.inFlight && self.textIsOut
+            if check.after == .silence, self.fence.isUp, !check.isFenced || textIsOut {
+                self.check?.isFenced = true
+                if !textIsOut { self.ping() }
+                return
             }
             self.check = nil
             if check.after == .silence { self.endSilenceWatch() }
@@ -1442,27 +1463,32 @@ public final class TerminalStream {
     /// each have one under way. So a return has its short patience only outside a snapshot.
     private var patience: Duration {
         let deadline = Duration.seconds(control.dataHandshakeWait.seconds())
-        guard check?.after == .wake else { return deadline * 2 }
+        // It holds two such messages at 8 KB/s.
+        guard check?.after == .wake else { return deadline * 2 * max((control.streamsLive + 1) / 2, 1) }
         return snapshotState == .none ? wakeTimeout : max(wakeTimeout, deadline)
     }
 
     /// Drops the checked socket once it was silent for a whole wait: `first`, then `patience` each time.
-    /// While its bytes come its pong is behind them, until the check's own end. A newer wait takes the
-    /// place of this one.
+    /// While its bytes come its pong is behind them, until the check's own end (`checkLife`). A newer wait takes
+    /// the place of this one.
     private func judge(after first: Duration) {
-        guard let end = check.map({ $0.began + Self.checkLife }) else { return }
+        guard let open = check else { return }
+        let end = open.began + Self.checkLife, isTyped = open.after == .silence
         checkSerial += 1
         check?.wait = checkSerial
         let mine = checkSerial, sleep = self.sleep
-        var next = min(first, end - now()), seen = signs
+        var next = isTyped ? first : min(first, end - now()), seen = (all: signs, own: received)
         Task { [weak self] in
             while true {
                 await sleep(next)
                 // No pong comes past a message that nobody reads: `resumeReading()` starts over.
                 guard let self, self.check?.wait == mine, !self.readingPaused, let socket = self.ws else { return }
-                guard self.signs != seen, self.now() < end else { return self.drop(socket, gen: self.gen) }
-                seen = self.signs
-                next = min(self.patience, end - self.now())
+                let left = end - self.now()
+                guard isTyped && self.received != seen.own || self.signs != seen.all && left > .zero else {
+                    return self.drop(socket, gen: self.gen)
+                }
+                seen = (self.signs, self.received)
+                next = isTyped ? self.patience : min(self.patience, left)
             }
         }
     }
@@ -1505,8 +1531,12 @@ public final class TerminalStream {
     /// The wait of the silence watch. Apart from `sleep`, which tests skip: skipping this one would take
     /// every socket for silent.
     var silenceSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
-    /// The first text typed since the last byte came: when it left, and `received` then.
-    private var unanswered: (at: ContinuousClock.Instant, received: UInt64)?
+    /// Typed text was delivered at this time, and nothing came on this socket since it left.
+    private var typedAt: ContinuousClock.Instant?
+    /// `received` as the text that left last did.
+    private var receivedAtSend: UInt64 = 0
+    /// Text longer than this takes its time on a slow link, and so does what the program writes to it.
+    private static let shortText = 1024
     /// The one timer behind `silenceStep`. It sleeps on when a byte came and more is typed.
     private var silenceWatch: Task<Void, Never>?
     /// When the last message or WELCOME came on the data socket, or reading went on.
@@ -1517,29 +1547,46 @@ public final class TerminalStream {
     /// How long after its ping a silent socket is dropped, when the control connection works.
     private static let silenceLimit: Duration = .seconds(10)
 
-    /// How long typed text, and then the ping, may go without an answer: a program answers a key within
+    /// How long delivered text, and then the ping, may go without an answer: a program answers a key within
     /// a round trip, or not at all.
     private var silenceWait: Duration { max(.seconds(3), (shortest ?? .zero) * 6) }
 
+    /// Nothing waits or asks in the background, nor while a pong could only come behind a message that nobody reads.
+    private var maySilenceWatch: Bool { !readingPaused && (!control.suspended || control.policy.worksInBackground) }
+
     private func endSilenceWatch() {
-        unanswered = nil
+        typedAt = nil
         silenceWatch?.cancel()
         silenceWatch = nil
     }
 
-    /// Text the person typed has left. A program may have nothing to say to it, so this only watches.
-    private func watchTyped() {
-        if let open = check, open.after == .silence, !fence.isUp, open.from != received {
-            check = nil
-            endSilenceWatch()
-        }
-        guard live, check == nil, !readingPaused, unanswered?.received != received else { return }
-        unanswered = (now(), received)
+    /// The socket brought something: it lives. A fence that is up still waits for the pong behind what came.
+    private func heardSomething() {
+        lastByte = now()
+        typedAt = nil
+        if check?.after == .silence, check?.isFenced == false { check = nil }
+    }
+
+    /// Text leaves. Nobody watches while a long one is on its way.
+    private func textLeaves(_ text: String) {
+        receivedAtSend = received
+        guard text.utf8.count > Self.shortText else { return }
+        typedAt = nil
+        if check?.after == .silence, check?.isFenced == false { check = nil }
+    }
+
+    /// A write is answered. A program may have nothing to say to its text, so this only watches.
+    private func textEnded(_ text: String, delivered: Bool) {
+        // The fence went up while it was out. What it does to the screen comes behind this answer.
+        if check?.after == .silence, check?.isFenced == true { return ping() }
+        guard delivered, typedAt == nil, live, check == nil, snapshotState == .none, received == receivedAtSend, maySilenceWatch,
+              text.utf8.count <= Self.shortText else { return }
+        typedAt = now()
         runSilenceWatch()
     }
 
     private func runSilenceWatch() {
-        guard silenceWatch == nil else { return }
+        guard silenceWatch == nil, maySilenceWatch else { return }
         let sleep = silenceSleep
         silenceWatch = Task { [weak self] in
             while !Task.isCancelled, let wait = self?.silenceStep() { await sleep(wait) }
@@ -1549,84 +1596,85 @@ public final class TerminalStream {
 
     /// What the silence has come to, and how long until the next look; nil when there is nothing to watch.
     ///
-    /// Typed text that nothing came after for `silenceWait` costs one ping, with no fence: most often the
-    /// program has nothing to say. Without a pong for as long again the fence goes up quietly, and the
-    /// control connection is asked. If that answers as fast as the link can, nothing is on its way on the
-    /// link, and once the ping is `silenceLimit` old the socket is dead. A later answer is none: the link
-    /// was away, and each connection recovers in its own time, or it carries a message that shows nothing
-    /// before it is whole. Then, and where all sockets share one connection, the socket has the patience
-    /// of any other check.
+    /// Delivered text that nothing came after for `silenceWait` costs one ping, with no fence: most often the
+    /// program has nothing to say. From that ping on the socket has the patience of any check (`judge`). Without a
+    /// pong for `silenceWait` the fence goes up quietly, with a ping of its own, and the control connection is
+    /// asked, once. Only where that proves that nothing else is on the line is the socket dropped sooner
+    /// (`dropSilent`).
     private func silenceStep() -> Duration? {
         if snapshotState != .none { return snapshotStep() }
-        if check == nil, let typed = unanswered {
-            guard typed.received == received, !readingPaused else {
-                unanswered = nil
-                return nil
-            }
-            let left = typed.at + silenceWait - now()
+        guard maySilenceWatch else { return nil }
+        if let typed = typedAt {
+            let left = typed + silenceWait - now()
             guard left <= .zero else { return left }
             askSilent()
         }
-        guard let open = check, open.after == .silence, open.wait == nil else { return nil }
-        guard open.from == received, !readingPaused || fence.isUp else {
-            // It lives. A fence that is up still waits for the pong behind what came.
-            if fence.isUp { judge(after: patience) } else { check = nil }
-            return nil
-        }
-        let waited = now() - open.began
+        guard let open = check, open.after == .silence else { return nil }
         if !open.askedControl {
-            guard waited >= silenceWait else { return silenceWait - waited }
-            if !fence.isUp { raiseFence(quietly: true) }
+            let left = open.began + silenceWait - now()
+            guard left <= .zero else { return left }
+            fenceSilent()
             check?.askedControl = true
-            if control.dataHandshakeWait.heard() == 0 { askControl(for: open.ping) }
+            askControl()
         }
-        guard waited >= Self.silenceLimit else { return Self.silenceLimit - waited }
-        // What delayed the first answer may have been something else.
-        if !open.linkIsFree, control.dataHandshakeWait.heard() == 0 { askControl(for: open.ping) }
-        if !dropSilent() { judge(after: open.signs == signs ? max(patience - waited, .zero) : patience) }
+        let left = open.began + Self.silenceLimit - now()
+        guard left <= .zero else { return left }
+        dropSilent()
         return nil
     }
 
     /// The same for a snapshot on its way. Nothing is asked: a pong would come behind the message under
-    /// way, and says no more than that message does. So the socket is dropped once nothing came for the
-    /// connect deadline and then for the patience of any check.
+    /// way, and says no more than that message does. So the socket is dropped once nothing came for three
+    /// connect deadlines, and as often that as streams of this connection load: each may have a message of 64 KB
+    /// under way, and they share the line.
     private func snapshotStep() -> Duration? {
-        guard live, !readingPaused, let socket = ws else { return nil }
+        guard live, maySilenceWatch, let socket = ws else { return nil }
         let heard = control.dataHandshakeWait.heard()
         if heard != linkHeard {
             linkHeard = heard
             lastByte = now()
         }
-        let left = lastByte + .seconds(control.dataHandshakeWait.seconds()) * 3 - now()
+        let left = lastByte + .seconds(control.dataHandshakeWait.seconds()) * 3 * max(control.streamsLoading, 1) - now()
         guard left <= .zero else { return left }
         drop(socket, gen: gen)
         return nil
     }
 
-    /// Pings the data socket, and leaves the fence as it is.
-    private func askSilent() {
-        unanswered = nil
-        check = SocketCheck(after: .silence, began: now(), from: received, signs: signs)
+    /// Pings the data socket, and leaves the fence as it is. `fenced`: that went up for it, just now.
+    private func askSilent(fenced: Bool = false) {
+        typedAt = nil
+        check = SocketCheck(after: .silence, began: now(), from: received, isFenced: fenced)
+        ping()
+        judge(after: patience)
+    }
+
+    /// The fence goes up for a silent socket, with a ping of its own: an older one's pong says nothing of what the
+    /// program wrote since.
+    private func fenceSilent() {
+        guard check?.isFenced == false else { return }
+        check?.isFenced = true
+        raiseFence(quietly: true)
         ping()
     }
 
-    /// Asks the control connection, behind the data socket's unanswered `ping`, whether the link is free.
-    private func askControl(for ping: Int) {
+    /// Asks the control connection, behind the data socket's unanswered ping, whether the link is free: it
+    /// answers as fast as the link can, and nothing large is on its way. A later answer is none: the link was
+    /// away, and each connection recovers in its own time.
+    private func askControl() {
+        guard control.carriesOnly(self), let asked = check?.ping else { return }
         let link = self.link, left = now()
         Task { [weak self] in
-            guard await link.paceProbe() == .answered, let self, self.check?.ping == ping,
+            guard await link.paceProbe() == .answered, let self, self.check?.ping == asked,
                   self.now() - left <= self.latest else { return }
             self.check?.linkIsFree = true
-            _ = self.dropSilent()
         }
     }
 
-    /// Drops the socket if it is silent on a free link. Never one that is not read, or that owes a screen.
-    private func dropSilent() -> Bool {
-        guard let open = check, open.after == .silence, open.linkIsFree, open.from == received,
-              now() - open.began >= Self.silenceLimit, owesNothing, !readingPaused, let socket = ws else { return false }
+    /// Drops the silent socket before its patience ends, if nothing but its end explains the silence.
+    private func dropSilent() {
+        guard let open = check, open.linkIsFree, open.from == received, owesNothing, control.carriesOnly(self),
+              let socket = ws else { return }
         drop(socket, gen: gen)
-        return true
     }
 
     /// Ends a socket that stopped answering, if it is still this stream's: its `receive` fails,
@@ -1648,16 +1696,18 @@ public final class TerminalStream {
     public func resumeReading() {
         // Its pong could not come while a message was unread.
         if readingPaused, let open = check {
-            if open.after == .silence, !fence.isUp {
+            if open.after == .silence, !open.isFenced {
                 check = nil
-            } else if open.wait != nil || open.after == .silence {
-                if open.after == .silence { check?.after = .stream }
+                typedAt = now()
+            } else if open.wait != nil {
+                check?.linkIsFree = false
                 judge(after: patience)
             }
         }
+        if typedAt != nil { typedAt = now() }
         lastByte = now()
         readingPaused = false
-        if live, snapshotState != .none { runSilenceWatch() }
+        if typedAt != nil || live && snapshotState != .none { runSilenceWatch() }
         wakeReader()
     }
 
@@ -2357,7 +2407,7 @@ public final class TerminalStream {
                 guard let message else { continue }
                 // Counted as it is used: a RESUME must give exactly the bytes taken so far.
                 self.received += UInt64(message.count)
-                self.lastByte = self.now()
+                self.heardSomething()
                 self.consume(message)
                 // The sink may have stopped or restarted the stream from inside a callback.
                 guard myGen == self.gen else { return }
@@ -2946,15 +2996,16 @@ public final class TerminalStream {
         leftThrough = item.through
         flightID += 1
         let id = flightID, epoch = inputEpoch
-        if item.isText { watchTyped() }
         if let observer = writeObserver { observer.left(through: seq(item)) }
         switch item.body {
         case .text(let text):
+            textLeaves(text)
             // The round trip runs from here, so time spent waiting in the queue never counts.
             // Without a gate nothing is timed.
             let timed = echoGate.map { _ in Flight(started: echoNow(), syncMark: syncCalls?.mark) }
             let ended: @MainActor (Error?) -> Void = { failure in
                 if failure == nil { self.onWritten?() }
+                if epoch == self.inputEpoch { self.textEnded(text, delivered: failure == nil) }
                 self.finished(item, failure: failure, id: id, epoch: epoch, timed: timed)
             }
             let write = writeRequest(text)

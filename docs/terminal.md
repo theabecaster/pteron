@@ -268,30 +268,36 @@ socket to a host whose control connection has no welcome; it waits on
   Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one that is
   being checked already.
 - **A data socket that died while the control connection works** is found by typing
-  (`TerminalStream.silenceStep`). Text the person typed starts one timer; reports and focus reports
-  don't. Any byte ends the watch, and so do the background, a park and a stop.
+  (`TerminalStream.silenceStep`). One timer starts when the control connection has answered a write
+  of typed text and the data socket has brought nothing since the text left. Reports and focus reports
+  start none, and neither does text of more than 1 KB, whose own way may be long. Any byte ends the
+  watch, and so do another check, the background, a park and a stop.
   1. Nothing came for 3 s, or for 6 of the link's round trips if that is longer: one ping on the
      data socket, and no fence. Most often the program has nothing to say, as at a password prompt,
-     and the pong ends the matter.
+     and the pong ends the matter. From this ping on the socket has the patience of any check, 20 s
+     (30 s on cellular), and more where several panes share the link (The catch-up fence, below).
   2. No pong for as long again: the quiet fence goes up, so nothing more is typed blind (about 6 s
-     after the key), and the control connection is asked.
-  3. 10 s after the data socket's ping it is dropped and a RESUME follows, if the control
-     connection's pong came within its round trip and 150 ms. Then nothing else is on its way on
-     the link. After an outage, or beside messages that show nothing before they are whole, that
-     pong is late: the socket then has the patience of any check, 20 s (30 s on cellular) from its
-     ping. So has one over SSH, and one whose reading is paused starts over.
+     after the key), and a second ping goes with it. Only a pong to a ping that left after the fence
+     went up, and after the answer to the last write, lowers it: an older one may have passed a
+     prompt that the program wrote since. The control connection is asked too, once.
+  3. 10 s after the first ping the socket is dropped, and its patience cut short, only where nothing
+     else explains the silence (`RexControl.carriesOnly`): the link was measured to be fast, this is
+     the connection's only live stream, no call is out, nothing shares the connection (so not over
+     SSH), and the control connection answered within a round trip and 150 ms. A message shows
+     nothing before it is whole, and after an outage each connection recovers in its own time.
 
-  The text that began it was written once and is never written again. Where programs answer, this
-  costs one sleeping task and no packet.
+  While reading is paused nothing is asked or judged, and the watch starts over when it goes on. The
+  text that began it was written once and is never written again. Where programs answer, this costs
+  one sleeping task and no packet.
 - **Rex refuses the RESUME of a socket that swallowed output** (REJECT `0x03`, seen with Rex 1.0.1):
   it keeps what a stream says while no socket is there, but not what it had already sent. So a dead
   socket on which the program answered costs a fresh start, with its snapshot, and one that swallowed
   nothing doesn't.
 - **A snapshot that falls silent** is watched from the WELCOME to its end by one timer
   (`TerminalStream.snapshotStep`), and nothing is asked: a pong would come behind the message under
-  way. Nothing for 30 s (45 s on cellular), which is the connect deadline and then the patience of
-  any check, drops the socket, and a RESUME follows, or the fresh start after its refusal. Any message
-  starts the time over, and over SSH any byte of the link. It doesn't run while reading is paused,
+  way. Nothing for 30 s (45 s on cellular), times the number of streams of this connection that load at
+  that moment, drops the socket: four messages of 64 KB at once take 32 s at 8 KB/s. Then a RESUME
+  follows, or the fresh start after its refusal. Any message starts the time over, and over SSH any byte of the link. It doesn't run while reading is paused,
   nor in the background.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
   host is dropped at once, without a status 1000 close: the fence goes up and
@@ -374,11 +380,14 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
       that waits, and is left out when that was dropped, however many boundaries come before it.
   - **One check** asks (`SocketCheck`). A new boundary puts its question in place of the last one, and
     only a return begins a new check. Its end is set as it begins, 60 s later, whatever comes and however
-    often it is asked again.
+    often it is asked again. Only the check after typed text has no end while the socket's own bytes come:
+    Rex refuses the RESUME of a socket dropped with output on its way, and the whole history would come
+    again.
   - **A socket that stays silent** is dropped, and a RESUME follows. At a return that is after the short
     waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
-    connect deadline (20 s, 30 s on cellular): panes that share a slow link can each have a message of
-    65,536 bytes under way, of which nothing shows before it is whole. Over SSH the pong waits behind
+    connect deadline (20 s, 30 s on cellular), for every two live streams of the connection: panes that
+    share a slow link can each have a message of 65,536 bytes under way, 8 s at 8 KB/s, of which nothing
+    shows before it is whole. Over SSH the pong waits behind
     everything the computer sends, and those bytes count as life.
   - What is left: the program may have written in the last round trip, as for any key typed on that
     link, or in the 150 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
@@ -593,8 +602,10 @@ is not a cold start.
     always, and a fitted pane still holding its claim at the size that fits, inside its 10 s
     grace. It streamed at that size throughout, so typing goes at once, even on a busy pane. If
     nothing came for 10 s or more, its socket may have died unseen: it is asked behind a quiet fence
-    (`TerminalStream.returnedWarm`), which a key typed at once waits out for one round trip. A dead
-    one is dropped 10 s after that ping, as for typed text (Reconnect). A
+    (`TerminalStream.returnedWarm`), which a key typed at once waits out for one round trip. Typed
+    text that is already being asked after gets that fence and a ping of this return. A pong counts as
+    a byte, so the next return soon after asks nothing. A dead socket is dropped as for typed text
+    (Reconnect). A
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
