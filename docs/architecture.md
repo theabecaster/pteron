@@ -976,6 +976,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     hosts, version and whoami together, then the keymap. What closed during the wait isn't read, and
     what came is read with the others, and a new pane whose statuses can't be read then is asked once more, as at
     any other time.
+  - **Then the tabs of the open session load** ([terminal.md](terminal.md), Parking, Which panes are loaded ahead). While they
+    do, or are about to, the sync reads the metadata of that session alone; the other sessions' and everything behind it wait,
+    for 8 s on a connection at most (`ServerConnection.loadsAhead`, `aheadHold`). `readNow` ends that wait too.
   - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
     after the other.
 - **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when
