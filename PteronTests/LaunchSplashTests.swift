@@ -9,6 +9,8 @@ final class LaunchSplashTests: XCTestCase {
     private var splash: LaunchSplashView!
     private var opened: [CFTimeInterval] = [], ended: [CFTimeInterval] = []
     private var live: LaunchLive { app.front.launchLive }
+    private var steps: [String] = []
+    private var isLive = false
 
     override func setUp() async throws {
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
@@ -18,7 +20,8 @@ final class LaunchSplashTests: XCTestCase {
         splash = LaunchSplashView(frame: window.bounds)
         window.addSubview(splash)
         splash.layoutIfNeeded()
-        (opened, ended) = ([], [])
+        (opened, ended, steps, isLive) = ([], [], [], false)
+        live.isLive = { [unowned self] in self.isLive }
     }
 
     override func tearDown() async throws {
@@ -35,7 +38,12 @@ final class LaunchSplashTests: XCTestCase {
             try XCTSkipUnless(kit.artScale == scale, "the art isn't at this screen's scale")
             let timeline = StickerPeelTimeline(art: splash.artRect, size: splash.bounds.size, outline: LaunchArt.silhouette)
             let t0 = CACurrentMediaTime() + 0.3
-            renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: t0, slow: 1) { _ in }
+            renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: t0, slow: 1) { [weak splash] stats in
+                DispatchQueue.main.async {
+                    splash?.peelFinished(stats)
+                    self.steps.append("sticker gone")
+                }
+            }
             animate(t0, renderer)
             return t0
         }
@@ -49,6 +57,11 @@ final class LaunchSplashTests: XCTestCase {
                        completion: { self.ended.append(CACurrentMediaTime()) })
     }
 
+    private func paneIsLive() {
+        isLive = true
+        live.look()
+    }
+
     private func pause(until time: CFTimeInterval) async {
         try? await Task.sleep(for: .seconds(max(time - CACurrentMediaTime(), 0)))
     }
@@ -59,6 +72,8 @@ final class LaunchSplashTests: XCTestCase {
         let end = start + (peel ? LaunchSplashView.metalIris : LaunchSplashView.foldIris)
         await wait("the end", { !ended.isEmpty }, line: line)
         XCTAssertGreaterThan(ended[0], t0 + pace.time(of: end) - 0.03, line: line)
+        // A hurried one is over well before the plain one would be.
+        XCTAssertLessThan(ended[0], t0 + (pace.hurried == nil ? end + 0.25 : (pace.time(of: end) + end) / 2), line: line)
         XCTAssertGreaterThan(opened.first ?? 0, t0 + pace.time(of: start) - 0.01, line: line)
         XCTAssertLessThanOrEqual(opened.first ?? .infinity, ended[0], line: line)
         XCTAssertNil(splash.superview, line: line)
@@ -77,29 +92,123 @@ final class LaunchSplashTests: XCTestCase {
     func testALivePaneDuringThePeelShortensTheRestAndEndsItOnce() async throws {
         let t0 = try start()
         await pause(until: t0 + 0.25)
-        live.came()
+        paneIsLive()
         let pace = try XCTUnwrap(splash.running?.pace)
         XCTAssertGreaterThan(try XCTUnwrap(pace.hurried), 0.25)
-        live.came()
+        live.look()
         XCTAssertEqual(splash.running?.pace, pace)
         XCTAssertNotNil(splash.superview)
         await checkTheEnd(t0, pace)
     }
 
+    /// The pace is set first, and the animations are put on once.
     func testAPaneThatWasLiveBeforeThePeelIsNotForgotten() async throws {
-        live.came()
+        paneIsLive()
         let t0 = try start()
         let pace = try XCTUnwrap(splash.running?.pace)
         XCTAssertEqual(pace.hurried, 0)
+        XCTAssertEqual(splash.running?.serial, 1)
         await checkTheEnd(t0, pace)
     }
 
     func testALivePaneWhileTheHoleOpensDoesNotOpenItTwice() async throws {
         let t0 = try start()
         await wait("the opening") { !opened.isEmpty }
-        live.came()
-        let pace = splash.running?.pace ?? LaunchPace()
+        paneIsLive()
+        let pace = try XCTUnwrap(splash.running?.pace)
+        XCTAssertNotNil(pace.hurried)
         await checkTheEnd(t0, pace)
+    }
+
+    func testALivePaneAfterTheStickerHasGoneShortensTheRestOfTheHole() async throws {
+        let t0 = try start()
+        await wait("the sticker to go") { !steps.isEmpty }
+        let late = CACurrentMediaTime() - t0
+        try XCTSkipUnless(late < StickerPeelTimeline.flightStart + LaunchSplashView.metalIris * 0.85 - 0.05, "too slow here")
+        paneIsLive()
+        let pace = try XCTUnwrap(splash.running?.pace)
+        XCTAssertNotNil(pace.hurried)
+        await wait("the end") { !ended.isEmpty }
+        XCTAssertLessThan(ended[0], t0 + StickerPeelTimeline.flightStart + LaunchSplashView.metalIris)
+    }
+
+    /// The ordinary opening is drawn as it was before there was a faster one.
+    func testOnlyAHurryPutsOtherAnimationsOn() async throws {
+        let content = UIView(frame: window.bounds), t0 = CACurrentMediaTime() + 0.1
+        window.addSubview(content)
+        defer { content.removeFromSuperview() }
+        splash.animate(t0: t0, renderer: nil, content: content, live: nil, opens: {}, completion: {})
+        XCTAssertTrue(content.layer.animation(forKey: "launchZoom") is CASpringAnimation)
+        let iris = splash.layer.sublayers?.compactMap { $0.animation(forKey: "iris") as? CAKeyframeAnimation }.first
+        XCTAssertEqual(iris?.values?.count, 49)
+        XCTAssertEqual(iris?.keyTimes?.count, 49)
+        XCTAssertEqual(iris?.beginTime ?? 0, t0 + 0.45, accuracy: 1e-6)
+        XCTAssertEqual(iris?.duration ?? 0, LaunchSplashView.foldIris, accuracy: 1e-6)
+    }
+
+    /// Nobody means a pane they can't see, and what is touched as it begins to show is the app's.
+    func testTheSplashTakesEveryTouchUntilItOpens() async throws {
+        let middle = CGPoint(x: 200, y: 400), t0 = try start()
+        XCTAssertTrue(window.hitTest(middle, with: nil) === splash)
+        await pause(until: t0 + 0.3)
+        XCTAssertTrue(window.hitTest(middle, with: nil) === splash)
+        await wait("the opening") { !opened.isEmpty }
+        XCTAssertNotNil(splash.superview)
+        XCTAssertFalse(window.hitTest(middle, with: nil) === splash)
+    }
+
+    /// Its view has no opacity of its own from the start of the fade on, and would let touches through.
+    func testTheFadeOfReduceMotionTakesTouchesToo() async {
+        splash.run(content: nil, live: live, reduceMotion: true, opens: { self.opened.append(CACurrentMediaTime()) }, completion: {})
+        XCTAssertTrue(window.hitTest(CGPoint(x: 200, y: 400), with: nil) === splash)
+        await wait("the opening") { !opened.isEmpty }
+        XCTAssertFalse(window.hitTest(CGPoint(x: 200, y: 400), with: nil) === splash)
+    }
+
+    /// Also where the end comes before the time to open.
+    func testReduceMotionOpensBeforeItEndsAlsoWhenItsFadeIsTakenAway() async {
+        splash.run(content: nil, live: nil, reduceMotion: true, opens: { self.steps.append("opens") }, completion: { self.steps.append("done") })
+        try? await Task.sleep(for: .milliseconds(50))
+        splash.layer.removeAllAnimations()
+        await wait("the end") { steps.contains("done") }
+        try? await Task.sleep(for: .seconds(0.7))
+        XCTAssertEqual(steps, ["opens", "done"])
+    }
+
+    func testTakenOffItsWindowItOpensAndEndsToo() async throws {
+        let t0 = try start()
+        splash.removeFromSuperview()
+        XCTAssertEqual([opened.count, ended.count], [1, 1])
+        await pause(until: t0 + 1.7)
+        XCTAssertEqual([opened.count, ended.count], [1, 1])
+    }
+
+    /// Its opening is due half a second later and holds on to nothing.
+    func testASplashThatHasGoneIsFreed() async {
+        weak var gone: LaunchSplashView?
+        var opens = 0
+        autoreleasepool {
+            let view = LaunchSplashView(frame: window.bounds)
+            gone = view
+            view.animate(t0: CACurrentMediaTime() + 30, renderer: nil, content: nil, live: nil, opens: { opens += 1 }, completion: {})
+        }
+        await wait("the splash to go") { gone == nil }
+        XCTAssertEqual(opens, 0)
+    }
+
+    /// The link of a layer that is in no window never calls.
+    func testAStickerThatIsCancelledUnseenLeavesItsThread() async throws {
+        weak var gone: StickerPeelRenderer?
+        try autoreleasepool {
+            let kit = try StickerPeelKit(), scale = window.traitCollection.displayScale
+            try XCTSkipUnless(kit.artScale == scale, "the art isn't at this screen's scale")
+            let timeline = StickerPeelTimeline(art: splash.artRect, size: splash.bounds.size, outline: LaunchArt.silhouette)
+            let renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: CACurrentMediaTime(), slow: 1) { _ in }
+            gone = renderer
+            renderer.start()
+            renderer.cancel()
+        }
+        await wait("the thread's end") { gone == nil }
     }
 
     /// The system takes the animations away, as it does when the app leaves the screen.
@@ -111,15 +220,17 @@ final class LaunchSplashTests: XCTestCase {
             for l in layer.sublayers ?? [] { l.removeAllAnimations() }
         }
         await wait("the end") { !ended.isEmpty }
-        live.came()
+        XCTAssertLessThan(ended[0], t0 + 0.5)
+        paneIsLive()
         await pause(until: t0 + 1.7)
         XCTAssertEqual([opened.count, ended.count], [1, 1])
         XCTAssertNil(splash.superview)
     }
 
     func testTheFoldTakesItsTimeAlsoOverALivePane() async throws {
-        live.came()
         let t0 = try start(peel: false)
+        XCTAssertFalse(live.isWaiting, "nobody waits for a pane")
+        paneIsLive()
         XCTAssertNil(splash.running?.pace.hurried)
         await checkTheEnd(t0, LaunchPace(), peel: false)
     }
@@ -128,7 +239,7 @@ final class LaunchSplashTests: XCTestCase {
     func testReduceMotionFadesAsItAlwaysDid() async {
         for isLive in [true, false] {
             (opened, ended) = ([], [])
-            if isLive { live.came() }
+            self.isLive = isLive
             let view = LaunchSplashView(frame: window.bounds), now = CACurrentMediaTime()
             window.addSubview(view)
             view.run(content: nil, live: isLive ? live : nil, reduceMotion: true, opens: { self.opened.append(CACurrentMediaTime()) },
@@ -136,6 +247,7 @@ final class LaunchSplashTests: XCTestCase {
             await wait("the end") { !ended.isEmpty }
             XCTAssertGreaterThan(opened[0], now + LaunchSplashView.handoff - 0.01)
             XCTAssertGreaterThan(ended[0], now + LaunchSplashView.handoff + 0.27)
+            XCTAssertLessThan(ended[0], now + LaunchSplashView.handoff + 0.8)
             XCTAssertEqual([opened.count, ended.count], [1, 1])
             XCTAssertNil(view.superview)
         }

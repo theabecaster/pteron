@@ -63,10 +63,9 @@ struct LaunchPaceTests {
 
     @Test func theHoleGrowsFromTheArtToTheWholeScreen() {
         let h = Self.hole
-        for t in [-1, 0, h.start] { #expect(h.scale(at: t) == 1 && h.cover(at: t) == 1 && h.zoom(at: t) == 1.2) }
-        #expect(abs(h.scale(at: h.end) - 14) < 1e-9 && abs(h.cover(at: h.end)) < 1e-9)
+        for t in [-1, 0, h.start] { #expect(h.scale(at: t) == 1 && h.zoom(at: t) == 1.2) }
+        #expect(abs(h.scale(at: h.end) - 14) < 1e-9)
         #expect(abs(h.scale(at: h.start + h.duration / 2) - 14.0.squareRoot()) < 1e-9)
-        #expect(h.cover(at: h.start + h.duration * 0.85) == 1)
         #expect(h.zoom(at: h.settled) == 1 && h.zoom(at: h.settled - 0.001) < 1.0002)
     }
 

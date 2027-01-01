@@ -170,8 +170,7 @@ private struct WindowRoot: View {
         if window.later {
             RootView(mode: prefs.sidebarMode)
         } else {
-            RootView(launchHold: window.launchHold, mode: prefs.sidebarMode)
-                .launchTransition(live: window.launchLive) { window.savedTabs.splashOpens() }
+            RootView(launchHold: window.launchHold, mode: prefs.sidebarMode).launchTransition(of: window)
         }
     }
 

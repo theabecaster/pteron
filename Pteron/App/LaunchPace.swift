@@ -44,7 +44,14 @@ struct LaunchHole: Sendable, Equatable {
     /// How large it is when it has cleared the screen (`LaunchClearing`).
     let clear: Double
 
+    /// When its depth is all there.
+    static let deep = 0.05
+
     var end: Double { start + duration }
+    /// The hole's bitmap is soft at a large scale; by then its edge is leaving the screen, so the last bit fades.
+    var fades: Double { start + duration * 0.85 }
+    /// Nothing of the hole's depth is left.
+    var lifted: Double { start + duration * 0.45 }
     /// The app has come to rest.
     var settled: Double { start + duration * 1.5 }
 
@@ -57,14 +64,11 @@ struct LaunchHole: Sendable, Equatable {
         return exp(log(clear) * u * u * (3 - 2 * u))
     }
 
-    /// The hole's bitmap is soft at a large scale; by then its edge is leaving the screen, so the last bit fades.
-    func cover(at position: Double) -> Double { 1 - max(opened(position) - 0.85, 0) / 0.15 }
-
     /// The hole's depth: in as the sticker starts to lift, there for the whole peel, then lifting while the hole
     /// opens, so the app comes up into the light and nothing of it is left by the time the edge is large and soft.
     func depth(at position: Double) -> Double {
-        let gone = min(max((position - start) / (duration * 0.45), 0), 1)
-        return min(max(position / 0.05, 0), 1) * (1 - StickerPeelTimeline.cubicBezier(0.42, 0, 1, 1, gone))
+        let gone = min(max((position - start) / (lifted - start), 0), 1)
+        return min(max(position / Self.deep, 0), 1) * (1 - StickerPeelTimeline.cubicBezier(0.42, 0, 1, 1, gone))
     }
 
     /// The app behind it settles from 1.2 to its size: a spring without bounce.

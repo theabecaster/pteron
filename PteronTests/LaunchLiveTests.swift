@@ -1,3 +1,4 @@
+import GlanceModel
 import XCTest
 @testable import Pteron
 @testable import RexKit
@@ -38,19 +39,20 @@ final class LaunchLiveTests: XCTestCase {
     }
 
     /// A launch with the tab `w1` on screen and no pane yet.
-    private func rig(lock: AppLock? = nil) throws -> Rig {
+    private func rig(lock: AppLock? = nil, blocks: [String] = ["bw1"]) throws -> Rig {
         let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "LaunchLiveTests-\(UUID().uuidString)")))
         let app = AppModel(prefs: prefs, connect: false, lock: lock)
         let s = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                  prefs: prefs, notifier: app.notifier, deviceID: "a1b2c3d4")
         app.servers.append(s)
         s.sessions = [SessionEntry(id: "work", label: "work")]
-        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"])
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": blocks])
         s.phase = .online
         s.synced = true
         app.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w1")
         let panes = WindowPanes()
         app.front.panes = panes
+        app.front.uiWindow = window
         return Rig(app: app, server: s, panes: panes)
     }
 
@@ -81,89 +83,309 @@ final class LaunchLiveTests: XCTestCase {
 
     private func pause() async { try? await Task.sleep(for: .milliseconds(300)) }
 
-    /// A screen behind the fence may be old: only the current one counts, and it is said once it is drawn.
-    func testALivePaneIsToldOnce() async throws {
-        let r = try rig(), host = try await pane(r)
-        var told = 0
-        r.w.launchLive.whenLive { told += 1 }
-        r.w.launchLive.look()
-        await pause()
-        XCTAssertEqual(told, 0, "not current yet")
-        let drawn = host.term.renderer.framesDrawn
+    /// The frames a pane is asked for, on the display when the test says so.
+    @MainActor
+    private final class Display {
+        private(set) var due: [@MainActor () -> Void] = []
+        private(set) var asked = 0
+
+        init(_ host: TerminalHost) {
+            host.drawLive = { [weak self, weak host] shown in
+                self?.due.append(shown)
+                self?.asked += 1
+                host?.term.setCatchingUp(false, hold: false)
+            }
+        }
+
+        func show() {
+            let now = due
+            due = []
+            for shown in now { shown() }
+        }
+    }
+
+    /// Counts the word that the tab is live.
+    @MainActor
+    private final class Word {
+        private(set) var told = 0
+        init(_ w: WindowModel) { w.launchLive.whenLive { [weak self] in self?.told += 1 } }
+    }
+
+    /// Everything but the frame's being on the display.
+    private func drawn(_ r: Rig) async throws -> (host: TerminalHost, display: Display, word: Word) {
+        let host = try await pane(r), display = Display(host), word = Word(r.w)
         await isCurrent(host)
-        await wait("the word") { told == 1 }
-        XCTAssertGreaterThan(host.term.renderer.framesDrawn, drawn)
+        XCTAssertEqual(display.asked, 1)
+        await pause()
+        XCTAssertEqual(word.told, 0, "not on the display yet")
+        return (host, display, word)
+    }
+
+    // MARK: Live
+
+    /// A screen behind the fence may be old: only the current one counts, and it is said once it is on the display.
+    func testALivePaneIsToldOnce() async throws {
+        let r = try rig(), host = try await pane(r), word = Word(r.w)
         r.w.launchLive.look()
         await pause()
-        XCTAssertEqual(told, 1)
+        XCTAssertEqual(word.told, 0, "not current yet")
+        await isCurrent(host)
+        await wait("the word") { word.told == 1 }
+        XCTAssertEqual(host.liveFrame, .shown)
+        r.w.launchLive.look()
+        await pause()
+        XCTAssertEqual(word.told, 1)
+    }
+
+    func testAFrameThatIsOnlyHandedOverIsNotSeen() async throws {
+        let r = try rig(), (_, display, word) = try await drawn(r)
+        display.show()
+        await wait("the word") { word.told == 1 }
+        XCTAssertEqual(display.asked, 1, "one frame did")
     }
 
     /// The pane was faster than the splash.
     func testOneThatCameBeforeAnybodyAskedIsKept() async throws {
         let r = try rig(), host = try await pane(r)
         await isCurrent(host)
-        await wait("the frame") { !r.w.launchLive.isWaiting }
-        var told = 0
-        r.w.launchLive.whenLive { told += 1 }
-        XCTAssertEqual(told, 1)
+        await wait("the frame") { host.liveFrame == .shown }
+        XCTAssertEqual(Word(r.w).told, 1)
     }
 
-    func testThePaneOfATabThatWasLeftSaysNothing() async throws {
-        let r = try rig(), host = try await pane(r)
-        var told = 0
-        r.w.launchLive.whenLive { told += 1 }
-        r.w.selection = r.sel("w2")
-        await isCurrent(host)
-        r.w.selection = r.sel("w1")
-        r.w.launchLive.look()
+    /// The stream fell behind while its frame was on its way: the next current one counts.
+    func testAPaneThatFellBehindMeanwhileIsAskedAgain() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        host.stream.fence.raise(exact: true)
+        display.show()
         await pause()
-        XCTAssertEqual(told, 0)
+        XCTAssertEqual(word.told, 0)
+        host.stream.fence.arrived()
+        await wait("the next frame") { display.asked == 2 }
+        display.show()
+        await wait("the word") { word.told == 1 }
     }
 
-    /// Chosen between the pane's being current and its frame.
-    func testAnotherTabInTheFramesPlaceSaysNothing() async throws {
+    /// Current when its frame was on the display, and behind by the time the splash asks.
+    func testOneThatWasLiveAndIsBehindIsNotLive() async throws {
         let r = try rig(), host = try await pane(r)
-        var told = 0
-        r.w.launchLive.whenLive { told += 1 }
         await isCurrent(host)
-        r.w.launchLive.look()
-        r.w.selection = r.sel("w2")
-        await pause()
-        XCTAssertEqual(told, 0)
+        await wait("the frame") { host.liveFrame == .shown }
+        host.stream.fence.raise(exact: true)
+        XCTAssertEqual(Word(r.w).told, 0)
     }
 
+    func testAPaneInAnotherWindowIsNotThisOnes() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r), other = UIWindow(frame: window.bounds)
+        other.windowScene = window.windowScene
+        other.isHidden = false
+        defer { other.isHidden = true }
+        r.w.uiWindow = other
+        display.show()
+        await pause()
+        XCTAssertTrue(host.window === window)
+        XCTAssertEqual(word.told, 0)
+    }
+
+    func testUnderAnEarlyPictureAlsoOneThatFadesItWaits() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r), picture = UIView()
+        host.early.leaving = picture
+        display.show()
+        await pause()
+        XCTAssertEqual(word.told, 0)
+        host.early.leaving = nil
+        host.windowPanes?.screenNews()
+        await wait("the word") { word.told == 1 }
+    }
+
+    /// The saved text goes by the same frame, and only then is the live screen seen.
     func testUnderTheSavedTextItWaitsForThatToGo() async throws {
         let r = try rig()
         r.w.saved = .init(tab: SavedTab(selection: r.sel("w1"), address: r.server.config.url, active: "bw1", title: "zsh", canvas: .zero,
                                         reach: 0, look: .init(font: "", size: 12), date: Date(),
                                         panes: [.init(block: "bw1", rect: nil, text: "old", cols: 40, rows: 10)]))
-        let host = try await pane(r)
+        let host = try await pane(r), display = Display(host)
         var told: [Bool] = []
         r.w.launchLive.whenLive { told.append(r.w.saved == nil) }
         await isCurrent(host)
+        await pause()
+        XCTAssertNotNil(r.w.saved)
+        XCTAssertEqual(told, [])
+        display.show()
         await wait("the word") { !told.isEmpty }
         XCTAssertEqual(told, [true])
+        XCTAssertEqual(display.asked, 1)
     }
 
-    func testUnderTheAppsCoverItSaysNothing() async throws {
-        let lock = AppLock(on: true, parts: .init(check: { _ in .refused }, cancel: {}, method: { .faceID }))
-        let r = try rig(lock: lock), host = try await pane(r)
-        XCTAssertTrue(lock.hides)
-        var told = 0
-        r.w.launchLive.whenLive { told += 1 }
-        await isCurrent(host)
-        await pause()
-        XCTAssertEqual(told, 0)
-        XCTAssertFalse(r.w.launchLive.isWaiting)
-    }
-
-    func testNothingIsSaidOnceTheSplashHasGone() async throws {
-        let r = try rig(), host = try await pane(r)
-        var told = 0
-        r.w.launchLive.whenLive { told += 1 }
+    /// A pane that nobody waits to see draws nothing for it.
+    func testWithNobodyWaitingNoFrameIsAskedFor() async throws {
+        let r = try rig(), host = try await pane(r), display = Display(host)
         r.w.launchLive.end()
         await isCurrent(host)
         await pause()
-        XCTAssertEqual(told, 0)
+        XCTAssertEqual(display.asked, 0)
+        XCTAssertEqual(host.liveFrame, .none)
+    }
+
+    // MARK: Not to hurry
+
+    /// Each of them between the frame and its being on the display, and none is forgotten.
+    private func checkItTakesItsTime(after change: (Rig) throws -> Void, line: UInt = #line) async throws {
+        let r = try rig(), (_, display, word) = try await drawn(r)
+        try change(r)
+        display.show()
+        await pause()
+        r.w.launchLive.look()
+        await pause()
+        XCTAssertEqual(word.told, 0, line: line)
+        XCTAssertFalse(r.w.launchLive.isWaiting, line: line)
+    }
+
+    func testAnotherTabAlsoOneThatWasLeftAgainTakesItsTime() async throws {
+        try await checkItTakesItsTime { $0.w.selection = $0.sel("w2") }
+        try await checkItTakesItsTime {
+            $0.w.selection = $0.sel("w2")
+            $0.w.selection = $0.sel("w1")
+        }
+        try await checkItTakesItsTime {
+            $0.w.selection = nil
+            $0.w.selection = $0.sel("w1")
+        }
+    }
+
+    func testAnotherPaneOfTheTabTakesItsTime() async throws {
+        let r = try rig(blocks: ["bw1", "b2"])
+        r.app.focusedPane["w1"] = "bw1"
+        let (_, display, word) = try await drawn(r)
+        r.app.focusedPane["w1"] = "b2"
+        r.app.focusedPane["w1"] = "bw1"
+        display.show()
+        await pause()
+        XCTAssertEqual(word.told, 0)
+        XCTAssertFalse(r.w.launchLive.isWaiting)
+    }
+
+    func testALinkOrANotificationStillToBeOpenedTakesItsTime() async throws {
+        try await checkItTakesItsTime { r in
+            Task { await r.app.open(PushRoute(server: "https://attic-rex.tail1234.ts.net", sessionID: "x"), timeout: 1) }
+            RunLoop.main.run(until: Date() + 0.05)
+        }
+        try await checkItTakesItsTime { $0.app.openLink(DeepLink.waiting.url) }
+    }
+
+    /// It opens the app, which it has done by then.
+    func testTheLinkThatOnlyOpensTheAppChangesNothing() async throws {
+        let r = try rig(), (_, display, word) = try await drawn(r)
+        r.app.openLink(DeepLink.open.url)
+        display.show()
+        await wait("the word") { word.told == 1 }
+    }
+
+    /// Under something of the app's nobody sees the pane. It counts once that has gone.
+    func testUnderASheetTheGuideTheDrawerAndTheBoardItIsNotSeen() async throws {
+        let covers: [(WindowModel, Bool) -> Void] = [
+            { $0.showSettings = $1 }, { $0.drawerUp = $1 }, { $0.boardShown = $1 }, { $0.guide = $1 ? .welcome : nil },
+        ]
+        for (n, cover) in covers.enumerated() {
+            let r = try rig(), (_, display, word) = try await drawn(r)
+            cover(r.w, true)
+            display.show()
+            await pause()
+            XCTAssertEqual(word.told, 0, "\(n)")
+            cover(r.w, false)
+            r.w.launchLive.look()
+            XCTAssertEqual(word.told, 1, "\(n)")
+        }
+    }
+
+    private func lock(_ answer: AppLock.Answer) -> AppLock {
+        AppLock(on: true, parts: .init(isActive: { true }, check: { _ in answer }, cancel: {}, method: { .faceID }))
+    }
+
+    func testUnderTheAppsCoverItSaysNothing() async throws {
+        let lock = lock(.refused), r = try rig(lock: lock), host = try await pane(r), word = Word(r.w)
+        XCTAssertTrue(lock.hides)
+        await isCurrent(host)
+        await pause()
+        XCTAssertEqual(word.told, 0)
+        XCTAssertFalse(r.w.launchLive.isWaiting)
+    }
+
+    /// Unlocked before anybody asked.
+    func testALaunchThatStartedLockedTakesItsTimeAlsoOnceUnlocked() async throws {
+        let lock = lock(.passed), r = try rig(lock: lock)
+        lock.becameActive()
+        await wait("the app unlocked") { !lock.hides }
+        XCTAssertFalse(r.w.launchLive.isWaiting)
+        let host = try await pane(r)
+        await isCurrent(host)
+        await pause()
+        XCTAssertEqual(Word(r.w).told, 0)
+    }
+
+    func testNothingIsSaidOnceTheSplashHasGone() async throws {
+        let r = try rig(), (_, display, word) = try await drawn(r)
+        r.w.launchLive.end()
+        display.show()
+        await pause()
+        XCTAssertEqual(word.told, 0)
+    }
+
+    // MARK: Under the splash
+
+    /// Typed blind, and not kept either.
+    func testUnderTheSplashAPaneTakesNoKeyAndItsProgramNoFocus() async throws {
+        let r = try rig()
+        r.w.underSplash = true
+        let host = try await pane(r)
+        host.term.feed(text: "\u{1b}[?1004h")
+        host.term.core.sync()
+        host.isActive = true
+        host.appActiveChanged(true)
+        await isCurrent(host)
+        await pause()
+        let stream = host.stream
+        XCTAssertFalse(stream.hasPendingInput)
+        XCTAssertFalse(host.term.programFocus.front)
+        XCTAssertEqual(host.keyBar.alpha, 0)
+        host.term.insertText("a")
+        host.term.deleteBackward()
+        XCTAssertFalse(host.term.hardwareKeyDown(usage: 0x52, flags: [], characters: "", charactersIgnoringModifiers: ""))
+        XCTAssertFalse(host.term.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+        XCTAssertFalse(stream.hasPendingInput, "nothing is sent, and nothing waits")
+
+        r.w.underSplash = false
+        XCTAssertTrue(host.term.programFocus.front, "as on coming to the front")
+        XCTAssertEqual(host.keyBar.alpha, 1)
+        host.term.insertText("a")
+        XCTAssertTrue(stream.hasPendingInput)
+    }
+
+    /// The bar takes rows: were the keyboard taken only as the splash opens, the pane would be resized on the
+    /// computer then.
+    func testTheKeyboardIsNotWhatTheOpeningChanges() async throws {
+        let r = try rig()
+        r.w.underSplash = true
+        let host = try await pane(r)
+        host.hardwareKeyboard = { true }
+        XCTAssertTrue(host.term.becomeFirstResponder())
+        host.layoutIfNeeded()
+        let size = host.term.frame.size
+        r.w.underSplash = false
+        await pause()
+        host.layoutIfNeeded()
+        XCTAssertTrue(host.term.isFirstResponder)
+        XCTAssertEqual(host.term.frame.size, size)
+        host.term.resignFirstResponder()
+    }
+
+    /// The Mac's shortcuts go by the menus, not by the pane.
+    func testUnderTheSplashNoShortcutOfTheAppRuns() throws {
+        let r = try rig()
+        r.w.underSplash = true
+        AppShortcutCommands.run(.closeTab, r.app)
+        XCTAssertNil(r.w.lastCommand)
+        r.w.underSplash = false
+        AppShortcutCommands.run(.closeTab, r.app)
+        XCTAssertEqual(r.w.lastCommand?.command, .closeTab)
     }
 }
