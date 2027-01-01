@@ -129,7 +129,7 @@ final class FirstMessageTests: XCTestCase {
     }
 
     /// The welcomes as Rex 1.0.1 (revision 31) sent them to a token it knew and to one it didn't, as its API page
-    /// has them, and as a server that can't go on with a client does. What was attached lasts as long as the client.
+    /// has them, and as a server that can't go on with a client does.
     func testAContinuedClientIsKnownFromItsWelcome() async throws {
         func welcome(_ rest: String) -> String {
             #"{"type":"welcome","protocol":"rex.control.v1","limits":{"max_message_bytes":1048576}\#(rest),"api_revision":31,"api_server_revision":31}"#
@@ -160,7 +160,7 @@ final class FirstMessageTests: XCTestCase {
             XCTAssertEqual(control.state, .connected, c.why)
             XCTAssertEqual(control.continuesClient, c.goesOn, c.why)
             XCTAssertEqual(control.clientGeneration, c.newClient ? 1 : 0, c.why)
-            XCTAssertEqual(control.attachWaits.mayCall("session:1"), c.goesOn, c.why)
+            XCTAssertFalse(control.attachWaits.mayCall("session:1"), c.why)
         }
     }
 

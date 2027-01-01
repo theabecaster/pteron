@@ -228,11 +228,9 @@ socket to a host whose control connection has no welcome; it waits on
   again yet) waits for that attach and asks again the moment it is answered
   (`TerminalStream.awaitAttach`, `AttachWaits`), not every 250 ms. `RexControl` learns of an
   attach from the answer to its own `session.attach` or `session.bootstrap`, which lists the
-  sessions it attached; a new client is
-  attached to nothing. A client that goes on after a gap was attached before it, but that is no proof:
-  a session closed and brought back meanwhile has nobody attached. So its ticket leaves at once, and one
-  that is refused waits for this connection's own attach like any other. `session_destroyed` ends the
-  session's attachment.
+  sessions it attached. Every welcome starts with nothing attached, also where the client goes on after a gap:
+  a session closed and brought back meanwhile has nobody attached. `session_destroyed` ends the
+  session's attachment, and an attach asked before it counts for nothing.
   - The wait only waits: nothing is opened or asked until the ticket, which goes through the
     usual gate. The refused start's early socket stays open while young enough and takes the
     HELLO after the attach (Start, The early socket).
@@ -646,7 +644,7 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     250 ms, up to 8 times; a server's no ends the claim with the chip; a server from before
     ownership (`method_not_found`) is resized only.
   - No take, resize or disown leaves before the pane's session is attached on the connection
-    (`AttachGatedFitTransport`, `RexControl.call(attachedTo:)`, `AttachWaits`). After a reconnect that
+    (`AttachGatedFitTransport`, `RexControl.mayCall`, `AttachWaits`). After a reconnect that
     started a new client, the server answers an early take with `conflict` before the app's
     `session.bootstrap`, and with a plain `bad_request` between the bootstrap and the attach,
     which can't be told from a real no and would end the claim. So the call waits for the attach's
@@ -654,9 +652,6 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     (connection dropped, background, cap) counts as `conflict`. After a wait that hit its cap the
     next call for that session is not held, so an attach the connection's calls don't show (an
     older server) still ends in a take. With no connection nothing waits: the call fails unsent.
-    After a reconnect that went on with its client the call leaves at once; if it is refused it
-    waits for the attach and is made once more. Only a call that may be made twice goes this way,
-    never typed input.
   - Answered is not applied. 1 s after a claim's answer, a size from another client, or the fence
     coming down (`checkFit`, `FitCheck`), a pane on screen with nothing on its way checks its
     grid: a claimed size the server doesn't have, or another owner in the session's view, shows

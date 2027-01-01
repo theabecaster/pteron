@@ -1412,15 +1412,11 @@ public final class RexControl {
             continuesClient = sentToken && resumed == true
             if ClientContinuity.ended(sentToken: sentToken, resumed: resumed, previousID: clientID, id: id) {
                 clientGeneration += 1
-                attachWaits.newClient()
                 onNote?(.client(continued: false))
             } else if continuesClient {
-                attachWaits.sameClient()
                 onNote?(.client(continued: true))
-            } else {
-                // A first welcome, or a server that doesn't say: what was attached is not known.
-                attachWaits.newClient()
             }
+            attachWaits.newConnection()
             clientID = id
             reconnectToken = client?.str("reconnect_token")
             if let lim = m.obj("limits"), let mx = lim.int("max_message_bytes") { maxMessageBytes = mx }
@@ -1498,13 +1494,16 @@ public final class RexControl {
         fileprivate let method: String
         fileprivate let payload: JSONObject?
         fileprivate let generation: Int
+        /// See `AttachWaits.endings`.
+        fileprivate let endings: [String: Int]
         private var reply: Result<DecodedJSON, Error>?
         private var waiter: CheckedContinuation<DecodedJSON, Error>?
 
-        fileprivate init(_ method: String, _ payload: JSONObject?, generation: Int) {
+        fileprivate init(_ method: String, _ payload: JSONObject?, on control: RexControl) {
             self.method = method
             self.payload = payload
-            self.generation = generation
+            generation = control.generation
+            endings = control.attachWaits.endings
         }
 
         fileprivate func answered(_ r: Result<DecodedJSON, Error>) {
@@ -1522,7 +1521,7 @@ public final class RexControl {
     /// Hands a request to the socket before this returns, so that nothing of a later turn leaves before it.
     /// Its answer, or why it never left, comes from `answer(to:)`, which is asked once.
     public func callNow(_ method: String, _ payload: JSONObject? = nil) -> SentCall {
-        let call = SentCall(method, payload, generation: generation), isGated = CallGate.takesPlace()
+        let call = SentCall(method, payload, on: self), isGated = CallGate.takesPlace()
         // `neverSent`: a caller that must not repeat a request (typed input) may send this one again.
         if let t = task, state == .connected {
             // A method newer than this connection's revision: the answer is known, so don't ask.
@@ -1543,6 +1542,7 @@ public final class RexControl {
         let reply = try await call.answer()
         // The server attached a session on this connection: a stream that waited for it goes on.
         let attached = AttachWaits.attaches(method: call.method, payload: call.payload, answer: reply.value as? JSONObject)
+            .filter { call.endings[$0] == attachWaits.endings[$0] }
         if !attached.isEmpty, call.generation == generation { attachWaits.attach(attached) }
         let delay = linkDelay
         if !delay.isZero { try? await Task.sleep(for: delay.oneWay) }
@@ -1562,7 +1562,7 @@ public final class RexControl {
     }
 
     /// Whether a call that the server refuses until `session` is attached on this connection
-    /// may leave now. Right after a reconnect that started a new client the app attaches its
+    /// may leave now. Right after a reconnect the app attaches its
     /// sessions again, and a call that leaves in between is refused; one that left after
     /// `session.bootstrap` and before the attach is refused with a plain `bad_request`, which
     /// is not told apart from a real no. So the caller waits here for the attach's answer.
@@ -1586,25 +1586,6 @@ public final class RexControl {
                 attachWaits.giveUp(id)
             }
         }
-    }
-
-    /// Makes a call that the server refuses until `session` is attached on this connection, as soon as it may leave
-    /// (`mayCall`). Nil when it may not.
-    ///
-    /// `call` must be one that may be made twice, never typed input: where it left by an attachment from before the
-    /// connection was lost and `refused` says so of its answer, that attachment is gone. Then it waits for this
-    /// connection's own attach, and is made once more.
-    public func call<Answer>(attachedTo session: String, cap: Duration = TerminalStream.attachWaitCap,
-                             sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-                             refused: (Answer) -> Bool, _ call: @MainActor () async -> Answer) async -> Answer? {
-        guard await mayCall(attachedTo: session, cap: cap, sleep: sleep) else { return nil }
-        let isOld = attachWaits.before.contains(session), gen = generation
-        let answer = await call()
-        guard isOld, gen == generation, refused(answer) else { return answer }
-        // Unless this connection's own attach is in by now.
-        if attachWaits.before.contains(session) { attachWaits.ended(session) }
-        guard await mayCall(attachedTo: session, cap: cap, sleep: sleep) else { return nil }
-        return await call()
     }
 
     /// `callAny` would wait for or refuse before the send is left to it.
