@@ -611,7 +611,10 @@ final class LiveActionChannel: ActionChannel {
             return !movedOn && mayWrite()
         }
         guard let stream = server.control.stream(block: block) else {
-            let delivery = await ActionCalls.write(server.control, text, session: current(session, block), block: block, mayWrite: still, leaving: leaving)
+            // The pane may come on screen before the answer: what is typed there waits for it.
+            let delivery = await server.control.inputActivity.writePast(block) {
+                await ActionCalls.write(server.control, text, session: current(session, block), block: block, mayWrite: still, leaving: leaving)
+            }
             return movedOn ? .refused : delivery
         }
         guard still() else { return movedOn ? .refused : .unsent }
