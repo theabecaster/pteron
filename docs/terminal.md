@@ -381,6 +381,8 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
       socket has none yet.
     - The pong decides as before after a RESUME, a screen read or the second HELLO of one start, with no round trip
       measured, with a claim out or answered since the HELLO, and with a server below revision 24.
+    - It decides too when iOS reported another path since the HELLO (`RexControl.pathReports`), if only a
+      suspicion: the age would be held to one route's trip on another. Such a report also forgets the shortest trip.
     - Everything else the fence waits for stays, the 40 ms of quiet for what comes right behind the end too.
     - URLSession takes a message before its socket is open and doesn't say when it sends it. So the HELLO
       is held until then (`SocketOpening`). Over SSH the time counts from before the channel opens, and the pong

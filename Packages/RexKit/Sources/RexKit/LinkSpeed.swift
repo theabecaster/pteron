@@ -64,6 +64,9 @@ struct LinkSpeed {
         if costly || kindChanged { isSlow = nil }
     }
 
+    /// This may be another route by now: no trip from before is the shortest here. The verdict stays until that is sure.
+    mutating func doubted() { shortestTrip = nil }
+
     /// The app leaves the front, or is back: the time between is no trip, and the phone may be in another place. Wi-Fi
     /// keeps its verdict as if nothing had been, cellular has to show again that it is fast.
     mutating func away(at now: Double, costly: Bool) {

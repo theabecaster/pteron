@@ -194,7 +194,8 @@ Rex takes a terminal's snapshot as the HELLO arrives, not as `data.connect` give
 snapshot is from about one way before the WELCOME was read, also with 1.5 s between ticket and HELLO. Measured
 on 2027-01-01 with a program that writes its clock every 5 ms, on 0.1.0-preview.25 (revision 24), 1.0.1 (31) and
 1.1.0-preview.2 (64). The server's page doesn't say it, so below 24 nothing relies on it
-(`RexAPI.snapshotAtHello`; [terminal.md](terminal.md), The arrival's pong).
+(`RexAPI.snapshotAtHello`; [terminal.md](terminal.md), The arrival's pong). From 24 on the app does, also on revisions
+nobody measured, so measure it again on a new server.
 
 ## Undo Close (revision 20)
 

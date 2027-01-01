@@ -1067,8 +1067,9 @@ public final class TerminalStream {
         ask(after: .stream)
     }
 
-    /// When this fresh stream's HELLO was handed to its socket. Nil for a RESUME and a second HELLO of one start.
-    private var askedForScreen: ContinuousClock.Instant?
+    /// When this fresh stream's HELLO was handed to its socket, and the phone's path by then
+    /// (`RexControl.pathReports`). Nil for a RESUME and a second HELLO of one start.
+    private var askedForScreen: (at: ContinuousClock.Instant, path: Int)?
     /// When the last claim was answered or given up. One answered before the HELLO left is in the snapshot; after that
     /// the pane may have changed its size behind it.
     private var claimEnded: ContinuousClock.Instant?
@@ -1078,11 +1079,14 @@ public final class TerminalStream {
     /// The snapshot has ended. The server takes it as the HELLO arrives, so it has all the program wrote until then,
     /// and a HELLO is as good a question as a ping: an end that comes as soon as a pong may (`latest`) is the arrival,
     /// with no round trip more. The time counts from the HELLO. A WELCOME and an end that come together say nothing, as
-    /// both may have sat in one stall. Without a trip measured on this route, or with anything else open, the socket is asked.
+    /// both may have sat in one stall. Without a trip measured on this route, with any word of another route since the
+    /// HELLO, or with anything else open, the socket is asked.
     private func arriveWithSnapshot() {
         guard owesNothing else { return }
-        guard let asked = askedForScreen, let trip = control.shortestTrip, now() - asked <= trip + Self.latePong,
-              claimEnded.map({ $0 < asked }) ?? true, control.serverRevision >= RexAPI.snapshotAtHello, fence.isUp, !fence.claimPending, check == nil, !inFlight, !keptFrame,
+        guard let asked = askedForScreen, asked.path == control.pathReports,
+              let trip = control.shortestTrip, now() - asked.at <= trip + Self.latePong,
+              claimEnded.map({ $0 < asked.at }) ?? true, control.serverRevision >= RexAPI.snapshotAtHello,
+              fence.isUp, !fence.claimPending, check == nil, !inFlight, !keptFrame,
               !control.suspended || control.policy.worksInBackground else { return arriveIfCurrent() }
         // What a first pong would have told of this socket.
         shortest = trip
@@ -1526,11 +1530,11 @@ public final class TerminalStream {
         }
     }
 
+            if check.after == .stream, self.showsNoRedraw(since: resize) { self.fence.expectsNoRedraw() }
     /// The ping of `socket` failed, so the socket did. `receive` hands out what came before that, then fails
     /// too and handles the drop. An `abort` now would throw those messages away, and the RESUME ask for them
     /// again. Nothing renews the time it has for that, and a reader that is paused doesn't stop it.
     private func dropFailed(_ socket: any StreamSocket) {
-            if check.after == .stream, self.showsNoRedraw(since: resize) { self.fence.expectsNoRedraw() }
         let myGen = gen, sleep = self.sleep, grace = wakeGrace
         Task { [weak self] in
             await sleep(grace)
@@ -2429,7 +2433,7 @@ public final class TerminalStream {
         handshakeClock = clock
         ws = socket
         times.hello = now()
-        askedForScreen = isFirst && !inFlight ? now() : nil
+        askedForScreen = isFirst && !inFlight ? (now(), control.pathReports) : nil
         defer { if handshakeClock === clock { handshakeClock = nil } }
         do {
             // `stop()` or `restart()` may run during either wait. A handshake that finishes
@@ -2442,7 +2446,7 @@ public final class TerminalStream {
                 return try await socket.receive()
             }
             guard let d = answer else { throw RexError.local("bad handshake") }
-            if askedForScreen != nil, let left = socket.firstLeft { askedForScreen = left }
+            if let left = socket.firstLeft { askedForScreen?.at = left }
             try acceptWelcome([UInt8](d), gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
         } catch {
             // Whatever moved the stream on has ended the socket, and so has the deadline.

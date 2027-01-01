@@ -31,6 +31,8 @@ final class StreamSnapshotArrivalTests: XCTestCase {
         link.onOpen = { $0.pingPlan = .held }
         link.plans = plans
         s.control.serverRevision = revision
+        // Where the phone is, as the app is told at its start.
+        s.control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
         if let trip { s.control.measureForTesting(trip) }
         s.restart()
         let out = await eventually { link.sockets.count == 1 + plans.count && link.sockets.last?.sent.count == 1 }
@@ -221,6 +223,72 @@ final class StreamSnapshotArrivalTests: XCTestCase {
             XCTAssertEqual(link.written, redraws ? [] : ["x"])
             XCTAssertEqual(notices, redraws ? [.paneChanged] : [])
         }
+    }
+
+    /// The redraw's 700 ms, from the resize's answer, are over 5 ms after an end that came in time. What the program
+    /// writes right behind that end still starts the quiet over, and the key is held to the screen that leaves.
+    func testTheEndOfTheRedrawsTimeLeavesTheQuietAfterTheArrival() async {
+        for writes in [true, false] {
+            notices = []
+            let (s, socket, log, link) = await starting()
+            let sink = log.sink as? Sink, timing = s.fence.timing, quiets = [timing.quiet, timing.resizeQuiet]
+            log.held.formUnion([timing.redrawStart, timing.redrawCap] + quiets)
+            s.setClaimPending(true)
+            s.resizedBehindFence(cols: 60, rows: 24)
+            s.setClaimPending(false)
+            pass(.milliseconds(490), s)
+            socket.firstLeft = s.now()
+            pass(.milliseconds(205), s)
+            socket.push(FakeLink.welcome())
+            socket.push(Wire.snapshot + Wire.resize(cols: 60, rows: 24, owner: "client:mac"))
+            await settle()
+            XCTAssertEqual(socket.pings, 0, "the end was the arrival")
+            log.release(timing.redrawStart)
+            await settle()
+            XCTAssertTrue(s.isFenced, "5 ms of quiet")
+            XCTAssertEqual(link.written, [])
+            if writes {
+                sink?.screenItHeld = false
+                socket.push(Array("Delete all? [y/N]".utf8))
+                await settle()
+                XCTAssertTrue(s.isFenced, "the quiet began again")
+            }
+            for quiet in quiets { log.release(quiet) }
+            let down = await settled(s)
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(link.written, writes ? [] : ["x"])
+            XCTAssertEqual(notices, writes ? [.paneChanged] : [])
+        }
+    }
+
+    /// The HELLO left over Wi-Fi, and the phone is on 3G now: that route's longer trip doesn't excuse an end that
+    /// was stuck on the old one. A report whose change hasn't settled yet counts as much.
+    func testAChangeOfRouteSinceTheHelloIsAskedAfter() async {
+        for settledChange in [true, false] {
+            let (s, socket, log, link) = await starting(trip: 0.02)
+            s.control.pathChanged(satisfied: true, expensive: settledChange, interfaceChanged: false)
+            log.held.insert(.seconds(s.control.dataHandshakeWait.seconds()) * 2)
+            if settledChange { s.control.measureForTesting(0.3) }
+            pass(settledChange ? .milliseconds(400) : .milliseconds(100), s)
+            socket.push(FakeLink.welcome())
+            socket.push(Wire.opening)
+            await asks(s, socket, link, "settled: \(settledChange)")
+        }
+    }
+
+    /// What was measured before such a report may be another route's, for a HELLO that leaves after it too.
+    func testATripFromBeforeAReportOfThePathCountsNoMore() async {
+        let (s, _, _, link) = await starting(trip: 0.4)
+        s.control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+        link.plans = [.silent]
+        s.restart()
+        let out = await eventually { link.sockets.count == 3 && link.sockets[2].sent.count == 1 }
+        XCTAssertTrue(out)
+        pass(.milliseconds(500), s)
+        link.sockets[2].push(FakeLink.welcome())
+        link.sockets[2].push(Wire.opening)
+        await asks(s, link.sockets[2], link, "500 ms on a route nobody measured")
     }
 
     /// What the program wrote behind the snapshot comes in the same message or right after it.

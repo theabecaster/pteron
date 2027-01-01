@@ -230,6 +230,8 @@ public final class RexControl {
     public var linkIsMeasuredSlow: Bool { link.isSlow == true }
     /// The shortest round trip measured on the route the phone is on now.
     var shortestTrip: Duration? { link.shortestTrip.map { .seconds($0) } }
+    /// Counts the path's reports after the first. Each may be another route, long before `RouteWatch` is sure of it.
+    private(set) var pathReports = 0
     /// How many reads of a sync this connection takes at once (`CallGate.limit`). On a slow link it doubles each time
     /// as many came back together without waiting for each other, and halves when one did, so a thin one stays narrow
     /// and 3G is at its most after two round trips.
@@ -1195,8 +1197,10 @@ public final class RexControl {
         let moved = interfaceChanged || kindChanged && !first
         pathIsKnown = true
         pathSatisfied = satisfied
+        if !first { pathReports += 1 }
         measure {
             if satisfied { pathExpensive = expensive }
+            if !first { $0.doubted() }
             if moved { $0.rerouted(at: clock.uptime, costly: pathExpensive, kindChanged: kindChanged) }
         }
         if satisfied { beganWithoutPath = nil }
