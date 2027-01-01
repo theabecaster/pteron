@@ -45,6 +45,8 @@ struct LinkSpeed {
     /// The shortest trip on this route, of this socket, since the app was last away. Nil until there was one that was
     /// nobody else's time.
     private(set) var shortestTrip: Double?
+    /// What was sent before this may have gone another way, so its trip is no shortest one.
+    private var doubtedAt = -Double.infinity
 
     /// `least`: the width until the link has shown more. `most`: the widest it gets.
     init(least: Int = ReconnectPolicy.standard.syncCalls, most: Int = ReconnectPolicy.standard.syncCallsMost) {
@@ -65,7 +67,7 @@ struct LinkSpeed {
     }
 
     /// This may be another route by now: no trip from before is the shortest here. The verdict stays until that is sure.
-    mutating func doubted() { shortestTrip = nil }
+    mutating func doubted(at now: Double) { (shortestTrip, doubtedAt) = (nil, now) }
 
     /// The app leaves the front, or is back: the time between is no trip, and the phone may be in another place. Wi-Fi
     /// keeps its verdict as if nothing had been, cellular has to show again that it is fast.
@@ -95,7 +97,7 @@ struct LinkSpeed {
         guard sentAt >= since else { return }
         if bytes >= Self.shortAnswer { largeCame = now }
         let trip = max(0, now - sentAt), mayBeLong = mayBeLong || sentAt < largeCame
-        if shortestTrip.map({ trip < $0 }) ?? !(mayBeLong || bytes >= Self.shortAnswer) { shortestTrip = trip }
+        if sentAt >= doubtedAt, shortestTrip.map({ trip < $0 }) ?? !(mayBeLong || bytes >= Self.shortAnswer) { shortestTrip = trip }
         if let read { cameBack(read, after: trip, mayBeLong: mayBeLong) }
         judge(trip, from: sentAt, to: now, mayBeLong: mayBeLong)
     }

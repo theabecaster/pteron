@@ -399,6 +399,24 @@ final class SlowLinkTests: XCTestCase {
         XCTAssertNil(link.shortestTrip, "it left on the route before")
     }
 
+    /// A call is out as the path is reported anew, with no word yet of another route.
+    func testATripFromBeforeASuspectedRouteIsNoShortestOne() async {
+        path(cellular: false)
+        await connect(answer: 0.02)
+        XCTAssertEqual(control.shortestTrip, .seconds(0.02))
+        let before = await send()
+        await clock.advance(by: 0.25)
+        path(cellular: false)
+        XCTAssertNil(control.shortestTrip)
+        await clock.advance(by: 0.5)
+        await answer(before)
+        XCTAssertNil(control.shortestTrip, "it left before the report")
+        let after = await send()
+        await clock.advance(by: 0.25)
+        await answer(after)
+        XCTAssertEqual(control.shortestTrip, .seconds(0.25))
+    }
+
     func testASlowSpellIsFiveSecondsOfTripsWithNoLongGap() {
         var link = LinkSpeed()
         link.answered(sentAt: 0, at: 0.03)

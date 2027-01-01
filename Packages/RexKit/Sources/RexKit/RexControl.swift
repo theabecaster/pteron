@@ -1200,7 +1200,7 @@ public final class RexControl {
         if !first { pathReports += 1 }
         measure {
             if satisfied { pathExpensive = expensive }
-            if !first { $0.doubted() }
+            if !first { $0.doubted(at: clock.uptime) }
             if moved { $0.rerouted(at: clock.uptime, costly: pathExpensive, kindChanged: kindChanged) }
         }
         if satisfied { beganWithoutPath = nil }
