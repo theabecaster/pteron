@@ -173,6 +173,56 @@ final class TabsAheadTests: XCTestCase {
         XCTAssertEqual(loading, [], "the tapped one isn't current yet")
     }
 
+    /// Each switch cuts the loads, and none of them is a try. The next ones wait until the tab has been current for a second.
+    func testThreeQuickSwitchesTakeNoTry() async throws {
+        try await open(["7", "8"], slow: true)
+        pool.onShows?(key("1a"))
+        look(after: 2)
+        look(after: 2)
+        XCTAssertEqual(loading, ["block:7", "block:8"])
+        for n in 1...3 {
+            pool.onShows?(key("1a"))
+            XCTAssertEqual(loading, [], "switch \(n)")
+            look()
+            look(after: 0.9)
+            XCTAssertEqual(loading, [], "switch \(n), within the second")
+            look(after: 0.2)
+            XCTAssertEqual(loading, ["block:7", "block:8"], "after switch \(n)")
+        }
+    }
+
+    func testWhatSwitchesCutCountsAsData() async throws {
+        try await open(["7"], slow: true)
+        pool.expensiveNetwork = { true }
+        for _ in 0..<3 {
+            look(after: 2)
+            look(after: 2)
+            XCTAssertEqual(loading, ["block:7"])
+            pool.onUnseenBytes?(key("7"), 7 << 19, false)
+            pool.onShows?(key("1a"))
+        }
+        look(after: 2)
+        look(after: 2)
+        XCTAssertEqual(loading, [], "11 MB came, and all of it was lost")
+        XCTAssertTrue(pool.unseenSpent)
+    }
+
+    /// What loads may be what the pane on screen waits behind.
+    func testAPaneThatFallsBehindBesideTheLoadsHasTenSecondsWithout() async throws {
+        try await open(["7"], slow: true)
+        look()
+        let stream = try XCTUnwrap(pool.shown.first).stream
+        stream.fence.raise(exact: true)
+        look()
+        XCTAssertEqual(loading, [])
+        stream.fence.arrived()
+        await wait("it to be current again") { stream.isCurrent }
+        look(after: 9)
+        XCTAssertEqual(loading, [])
+        look(after: 2)
+        XCTAssertEqual(loading, ["block:7"])
+    }
+
     func testAMemoryWarningKeepsLoadsAwayForAWhile() async throws {
         try await open(["7"])
         look()

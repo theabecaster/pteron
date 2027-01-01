@@ -688,9 +688,10 @@ is not a cold start.
     turn. A tab that was loading as it is opened goes on alone. Nothing begins within 3 s of a key; after typing cut a load,
     not until 10 s without one, then 30, then 60. Going to another tab makes that no shorter. The keyboard alone holds
     nothing back, nor does Compose before Send: people read an agent with the keyboard up, and go to the next tab from there.
+    A pane on screen that falls behind while something loads ends the loads and holds the next back as a key does.
   - **One that writes too much** (`WarmPolicy.rateLimit`) parks as a warm pane does, and isn't gone on with until it is opened. Without a screen it is let go.
-  - **A load that fails twice in an hour**, or is cut by anything but typing, isn't tried again. All loads together bringing less than 15 KB/s over 10 s
-    end them on this connection.
+  - **A load that fails by itself twice in an hour** isn't tried again; one that was cut is, and counts as data.
+    All loads together bringing less than 15 KB/s over 10 s end them on this connection.
   - **On a paid network** (`NetworkSnapshot.expensive`) everything that comes for panes off screen counts, lost loads too:
     10 MB in an hour, as it is once unpacked, since nobody tells the app how well a connection compresses. Then every pane off screen
     parks, until the hour has gone by. One busy pane (over 1 KB/s on average over 30 s) stays live there, and the others park.

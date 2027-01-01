@@ -8,13 +8,13 @@ enum AheadPolicy {
         /// Loads at the same time. On a slow link each one makes the next key and the next visit wait for what is under
         /// way, and a load that is cut is lost whole.
         static let atOnce = 6, atOnceSlow = 2
-        /// How often the load of a pane may fail, or be cut by anything but typing, in an hour.
+        /// How often the load of a pane may fail by itself in an hour.
         static let tries = 2
         /// The person did nothing for this long, and on a slow link the tab they went to has been current for it.
         static let rest: TimeInterval = 1
         /// On a slow link, no key, paste or message for so long.
         static let typing: TimeInterval = 3
-        /// The same after typing cut a load, longer each time.
+        /// The same after typing, or the pane on screen that fell behind, cut a load: longer each time.
         static let cooldowns: [TimeInterval] = [10, 30, 60]
         /// All loads together bring less than this a second: the link is too slow for any.
         static let least = 15 * 1024
@@ -59,7 +59,7 @@ enum AheadPolicy {
         var usedAt = -TimeInterval.infinity
         /// When the tab the person went to became current.
         var settledAt = -TimeInterval.infinity
-        /// The end of the wait after typing.
+        /// The end of the wait after typing, or after the pane on screen fell behind.
         var quietUntil = -TimeInterval.infinity
         /// Places and memory left for panes off screen, without what the loads under way will take.
         var places = 12
@@ -200,7 +200,7 @@ final class TabsAhead {
 
     /// The loads under way, and what each brought.
     private var loads: [Key: Int] = [:]
-    /// When loads of a pane failed or were cut, but for those that typing cut.
+    /// When loads of a pane failed by themselves.
     private var failed: [Key: [TimeInterval]] = [:]
     /// What a pane took last time.
     private var sizes: [Key: (snapshot: Int, memory: Int?)] = [:]
@@ -211,7 +211,8 @@ final class TabsAhead {
     /// The connection all of these are about: another one begins anew.
     private var connection: (server: UUID, serial: Int)?
     private var cuts = 0
-    private var typedAt = -TimeInterval.infinity
+    /// The last key, or the last cut that was no switch.
+    private var quietFrom = -TimeInterval.infinity
     private var tooSlow = false
     /// Since when loads are judged, what had come by then, and which were under way.
     private var judged: (at: TimeInterval, loads: Set<Key>)?
@@ -250,9 +251,9 @@ final class TabsAhead {
     func typed(on computer: ServerConnection) {
         guard computer === server else { return }
         touched()
-        typedAt = usedAt
+        quietFrom = usedAt
         guard computer.control.linkIsSlow, !loads.isEmpty else { return }
-        for key in loads.keys { drop(key, counts: false) }
+        for key in loads.keys { drop(key) }
         cuts += 1
     }
 
@@ -267,11 +268,10 @@ final class TabsAhead {
         lookSoon()
     }
 
-    /// The load of a pane ends, and with it all that came. `counts`: as one of its tries.
-    private func drop(_ key: Key, counts: Bool = true) {
+    /// The load of a pane ends, and with it all that came.
+    private func drop(_ key: Key) {
         if loads[key] != nil {
             loads[key] = nil
-            if counts { fails(key) }
             if pool.expensiveNetwork() { spend(limits.cut) }
         }
         pool.dropAhead(key)
@@ -370,7 +370,7 @@ final class TabsAhead {
         f.shownIsReady = !shown.isEmpty && shown.allSatisfy { $0.hasScreen && $0.stream.isCurrent } && !server.control.inputActivity.busy
         f.othersBusy = pool.warm.contains(where: busy.contains)
         (f.now, f.usedAt, f.settledAt) = (time, usedAt, settledAt)
-        f.quietUntil = typedAt + (cuts > 0 ? limits.cooldowns[min(cuts, limits.cooldowns.count) - 1] : limits.typing)
+        f.quietUntil = quietFrom + (cuts > 0 ? limits.cooldowns[min(cuts, limits.cooldowns.count) - 1] : limits.typing)
         f.places = room.panes
         f.bytes = room.bytes - loads.reduce(0) { $0 + max(limits.reserve, $1.value) }
         return f
@@ -420,7 +420,12 @@ final class TabsAhead {
         }
         guard let server else { return }
         judge()
-        let plan = self.plan(facts(server), keys)
+        let facts = self.facts(server), plan = self.plan(facts, keys)
+        // The loads may be why it fell behind: they would be cut and start again in turn.
+        if facts.slow, !facts.shownIsReady, plan.drop.contains(where: { loads[$0] != nil }) {
+            quietFrom = now()
+            cuts += 1
+        }
         for key in plan.drop { drop(key) }
         for key in plan.park { pool.hostToShow(for: key)?.parkAhead() }
         for key in plan.resume { pool.hostToShow(for: key)?.resumeAhead() }
@@ -452,6 +457,7 @@ final class TabsAhead {
                 loads[key] = nil
                 sizes[key] = (bytes, host.keptBytes)
             } else if host.isParked {
+                fails(key)
                 drop(key)
             }
         }
