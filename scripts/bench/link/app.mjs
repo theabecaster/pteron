@@ -79,11 +79,11 @@ async function open(p) { const t = clock(); sim('openurl', o.sim, link(p)); awai
 async function settled() { const t = launch(); await mark('current', t, pane('shell').block); await mark('metadata', t); await sleep(1000); }
 
 const SCENARIOS = {
-  async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t, pane('shell').block); await mark('metadata', t); return t; },
+  async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t, pane('shell').block); await mark('metadata', t); await mark('opened', t); return t; },
   async saved(kind) {
     fresh(true); await settled(); if (kind !== 'shell') await open(pane(kind)); await sleep(2000);
     away(); await sleep(4000); quietly('terminate', o.sim, BUNDLE); await sleep(1500);
-    const t = launch(); await mark('current', t, pane(kind).block); await mark('metadata', t); return t;
+    const t = launch(); await mark('current', t, pane(kind).block); await mark('metadata', t); await mark('opened', t); return t;
   },
   async switch(kind) { fresh(true); await settled(); return open(pane(kind, kind === 'shell' ? 1 : 0)); },
   async during(kind) {

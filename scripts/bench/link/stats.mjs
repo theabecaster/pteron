@@ -16,6 +16,8 @@ export function appMoments(r) {
   // What the user can read that is not from before: the early picture, or the live screen under none.
   // The tab's saved text (`saved on`) is older than the scenario, so it doesn't count.
   const now = [o.picture, o.restored].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);
+  // A launch: the live screen with nothing over it, neither the splash nor the tab's saved text.
+  if (Number.isFinite(o.opened) && Number.isFinite(o.current)) o['LIVE SCREEN IN FULL VIEW'] = Math.max(o.opened, o.current, o['saved off'] ?? 0);
   const keys = (r.echo?.keys ?? []).filter((k) => Number.isFinite(k.firstVisibleMs));
   for (const [n, some] of [['key to screen, fence up', keys.filter((k) => k.fenced)], ['key to screen', keys.filter((k) => !k.fenced)]]) if (some.length) o[n] = median(some.map((k) => k.firstVisibleMs));
   return o;

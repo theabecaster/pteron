@@ -302,7 +302,7 @@ final class LaunchSplashView: UIView {
             Self.at(t0, opens)
             CATransaction.begin()
             CATransaction.setCompletionBlock { [weak self] in
-                PerfProbe.active?.launchStep("done")  // PERF
+                PerfProbe.active?.launchStep("done"); LinkMarks.mark("opened")  // PERF
                 self?.removeFromSuperview()
                 completion()
             }
@@ -386,7 +386,7 @@ final class LaunchSplashView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self] in
-            PerfProbe.active?.launchStep("done")  // PERF
+            PerfProbe.active?.launchStep("done"); LinkMarks.mark("opened")  // PERF
             self?.peel?.cancel()
             self?.removeFromSuperview()
             completion()
