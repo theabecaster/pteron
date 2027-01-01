@@ -16,7 +16,7 @@ final class FindHostTests: XCTestCase {
         var resizes: [String] { calls.filter { $0.hasPrefix("resize") } }
         func own() async -> FitClaimAnswer { calls.append("own"); return .done }
         func resize(cols: Int, rows: Int) async -> FitClaimAnswer { calls.append("resize \(cols)x\(rows)"); return .done }
-        func disown() async { calls.append("disown") }
+        func disown() async -> FitClaimAnswer { calls.append("disown"); return .done }
         func whenConnected(_ body: @escaping @MainActor () -> Void) {}
     }
 

@@ -79,9 +79,9 @@ final class StreamFenceTests: XCTestCase {
         logs = []
     }
 
-    private func stream(_ link: FakeLink) -> (TerminalStream, Sink, SleepLog) {
+    private func stream(_ link: FakeLink, creator: String = "") -> (TerminalStream, Sink, SleepLog) {
         let sink = Sink()
-        let (s, log) = makeStream(link: link, sink: sink)
+        let (s, log) = makeStream(link: link, sink: sink, creator: creator)
         // What is typed waits so long at most. Here that does not pass by itself, so no test's outcome
         // depends on how fast the machine runs it.
         log.held = [typedLife]
@@ -92,8 +92,8 @@ final class StreamFenceTests: XCTestCase {
     }
 
     /// A stream that is live with a current screen: its fence is down.
-    private func current(_ link: FakeLink) async -> (TerminalStream, Sink, SleepLog) {
-        let (s, sink, log) = stream(link)
+    private func current(_ link: FakeLink, creator: String = "") async -> (TerminalStream, Sink, SleepLog) {
+        let (s, sink, log) = stream(link, creator: creator)
         s.start()
         await catchUp(s, link)
         return (s, sink, log)
@@ -680,6 +680,273 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertFalse(log.asked.contains(s.fence.timing.redrawStart))
     }
 
+    /// A stream that resumes with a key typed at it and the claim's answer in, at the size the pane has. The
+    /// answer came before the WELCOME, as on a slow link, or after the stream had arrived.
+    private func resizedInPlace(_ link: FakeLink, answerFirst: Bool, creator: String = "") async -> (TerminalStream, Sink, SleepLog, FakeSocket) {
+        let (s, sink, log) = await current(link, creator: creator)
+        sink.screenItHeld = true
+        log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap])
+        s.setClaimPending(true)
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "k")
+        socket.pingPlan = .held
+        func answer() {
+            s.resizedBehindFence(cols: 80, rows: 24)
+            s.setClaimPending(false)
+        }
+        if answerFirst { answer() }
+        socket.push(FakeLink.welcome())
+        await settle()
+        if !answerFirst { answer() }
+        await settle()
+        return (s, sink, log, socket)
+    }
+
+    /// The ping that every return sends at its WELCOME proves it, with no other one.
+    func testTheArrivalsPongShowsThatAnAnsweredResizeChangedNoSize() async {
+        let link = FakeLink()
+        let (s, _, log, socket) = await resizedInPlace(link, answerFirst: true)
+        XCTAssertTrue(s.awaitsRedraw)
+        // The stream's own word comes behind the WELCOME, and the pong behind that.
+        socket.push(Wire.resize(cols: 80, rows: 24, owner: "client:test"))
+        socket.pong()
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down, "the stream shows that no size changed")
+        let sent = await eventually { link.written == ["k"] }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(socket.pings, 1)
+        XCTAssertTrue(log.asked.contains(s.fence.timing.resizeQuiet))
+    }
+
+    /// Nothing is asked for it: the redraw has its 700 ms.
+    func testAnArrivalAskedForBeforeTheResizesAnswerDoesNotEndTheWait() async {
+        let link = FakeLink()
+        let (s, _, log, socket) = await resizedInPlace(link, answerFirst: false)
+        XCTAssertEqual(socket.waitingPings, 1)
+        socket.pong()
+        await settle()
+        XCTAssertEqual(socket.pings, 1)
+        XCTAssertTrue(s.isFenced)
+        XCTAssertTrue(s.awaitsRedraw)
+        log.release(s.fence.timing.redrawStart)
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+    }
+
+    /// The layout moves while the arrival's ping is out. The later resize is answered on the control connection, and
+    /// its size and redraw are still on their way.
+    func testThePongBehindAnEarlierResizeDoesNotEndTheWaitForALaterOne() async {
+        for answered in [true, false] {
+            let link = FakeLink()
+            let (s, _, _, socket) = await resizedInPlace(link, answerFirst: true)
+            s.setClaimPending(true)
+            func answer() {
+                s.resizedBehindFence(cols: 100, rows: 30)
+                s.setClaimPending(false)
+            }
+            if answered { answer() }
+            while socket.waitingPings > 0 { socket.pong() }
+            await settle()
+            if !answered { answer() }
+            await settle()
+            XCTAssertTrue(s.isFenced, "answered: \(answered)")
+            XCTAssertTrue(s.awaitsRedraw, "answered: \(answered)")
+            XCTAssertEqual(link.written, [])
+            socket.push(Wire.resize(cols: 100, rows: 30, owner: "client:test"))
+            socket.push(Array("\u{1b}[2Jredrawn\r\n> ".utf8))
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down)
+            s.stop()
+        }
+    }
+
+    /// A file viewer draws anew for a resize to the size it has.
+    func testAPaneThatIsNoShellIsWaitedFor() async {
+        let link = FakeLink()
+        let (s, _, _, socket) = await resizedInPlace(link, answerFirst: true, creator: "com.example.viewer")
+        while socket.waitingPings > 0 { socket.pong() }
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertTrue(s.awaitsRedraw)
+    }
+
+    /// The snapshot that was under way as the pane parked brings another size than the stream last said.
+    func testASnapshotUnderWayOverAParkMayHaveChangedTheSize() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        sink.screenItHeld = true
+        log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap])
+        s.restart()
+        let fresh = await eventually { link.sockets.count == 2 && s.isLive }
+        XCTAssertTrue(fresh)
+        link.sockets[1].push(Snapshots.envelope)
+        await settle()
+        s.park()
+        link.plans = [.silent]
+        s.unpark()
+        s.setClaimPending(true)
+        let resumed = await eventually { link.sockets.count == 3 && link.sockets[2].isResume }
+        XCTAssertTrue(resumed)
+        let socket = link.sockets[2]
+        socket.pingPlan = .held
+        s.resizedBehindFence(cols: 80, rows: 24)
+        s.setClaimPending(false)
+        socket.push(FakeLink.welcome())
+        socket.push(Snapshots.record(tag: 5) + Snapshots.record(tag: 6) + Wire.resize(cols: 80, rows: 24, owner: "client:test"))
+        await settle()
+        while socket.waitingPings > 0 { socket.pong() }
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertTrue(s.awaitsRedraw)
+    }
+
+    /// Left while the program still lays out its redraw, and back at once: the size is the same by now, and the redraw
+    /// is still to come.
+    func testARedrawThatWasAwaitedAsThePaneParkedIsAwaitedOnItsReturn() async {
+        let link = FakeLink()
+        let (s, _, _, first) = await resizedInPlace(link, answerFirst: true)
+        first.push(Wire.resize(cols: 60, rows: 40, owner: "client:test"))
+        await settle()
+        XCTAssertTrue(s.awaitsRedraw)
+        s.park()
+        link.plans = [.silent]
+        s.unpark()
+        s.setClaimPending(true)
+        let resumed = await eventually { link.sockets.count == 3 && link.sockets[2].isResume }
+        XCTAssertTrue(resumed)
+        let socket = link.sockets[2]
+        socket.pingPlan = .held
+        s.resizedBehindFence(cols: 60, rows: 40)
+        s.setClaimPending(false)
+        socket.push(FakeLink.welcome())
+        await settle()
+        while socket.waitingPings > 0 { socket.pong() }
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertTrue(s.awaitsRedraw)
+    }
+
+    /// An older server names no owner: its size comes as the 700 ms of the resize's answer are over, or with the
+    /// redraw of an earlier size in the replay before it. The program still has its time from the size on.
+    func testASizeWithNoOwnerStartsTheWaitForTheRedrawAnew() async {
+        func size(_ cols: Int) -> [UInt8] { Wire.message("{\"type\":\"resize\",\"cols\":\(cols),\"rows\":40}") }
+        for replayed in [true, false] {
+            let link = FakeLink()
+            let (s, _, log, socket) = await resizedInPlace(link, answerFirst: true)
+            let start = s.fence.timing.redrawStart
+            if replayed { socket.push(Array("from before".utf8)) } else { log.release(start) }
+            await settle()
+            socket.push(size(60))
+            while socket.waitingPings > 0 { socket.pong() }
+            await settle()
+            XCTAssertTrue(s.isFenced, "replayed: \(replayed)")
+            XCTAssertTrue(s.awaitsRedraw, "replayed: \(replayed)")
+            XCTAssertEqual(link.written, [])
+            let waits = log.asked.filter { $0 == start }.count
+            XCTAssertEqual(waits, 2, "replayed: \(replayed)")
+            socket.push(size(60))
+            await settle()
+            XCTAssertEqual(log.asked.filter { $0 == start }.count, waits, "the same size again is no news")
+            log.release(start)
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down)
+            s.stop()
+        }
+    }
+
+    /// The Mac had the pane while it was parked, or the size comes only now: the program redraws.
+    func testASizeThatChangedBehindTheFenceStillWaitsForTheRedraw() async {
+        for owner in ["client:test", nil] {
+            for before in [true, false] {
+                let link = FakeLink()
+                let (s, _, _, socket) = await resizedInPlace(link, answerFirst: before)
+                // The Mac's size and ours again, or one without an owner (an older server).
+                socket.push(Wire.resize(cols: 120, rows: 40))
+                socket.push(owner.map { Wire.resize(cols: 80, rows: 24, owner: $0) }
+                    ?? Wire.message("{\"type\":\"resize\",\"cols\":80,\"rows\":24}"))
+                await settle()
+                while socket.waitingPings > 0 { socket.pong() }
+                try? await Task.sleep(for: s.fence.timing.cap + .milliseconds(50))
+                await settle()
+                XCTAssertTrue(s.isFenced)
+                XCTAssertTrue(s.awaitsRedraw)
+                XCTAssertEqual(link.written, [])
+                socket.push(Array("\u{1b}[2Jredrawn\r\n> ".utf8))
+                let down = await eventually { !s.isFenced }
+                XCTAssertTrue(down)
+                s.stop()
+            }
+        }
+    }
+
+    /// The program has 700 ms from the size in the stream, also when the arrival or another message comes later.
+    func testASilentProgramIsWaitedForOnce() async {
+        for arrivesLater in [true, false] {
+            let link = FakeLink()
+            let (s, _, log, socket) = await resizedInPlace(link, answerFirst: true)
+            func arrive() async {
+                while socket.waitingPings > 0 { socket.pong() }
+                await settle()
+            }
+            let size = Wire.resize(cols: 60, rows: 40, owner: "client:test")
+            socket.push(size)
+            await settle()
+            if !arrivesLater {
+                await arrive()
+                // The same size once more: nothing is redrawn for it.
+                socket.push(size)
+                await settle()
+            }
+            XCTAssertTrue(s.isFenced)
+            log.release(s.fence.timing.redrawStart)
+            await settle()
+            if arrivesLater {
+                XCTAssertTrue(s.isFenced, "what the program wrote may still be on its way")
+                await arrive()
+            }
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down, "arrives later: \(arrivesLater)")
+            s.stop()
+        }
+    }
+
+    /// The pong overtook the size after all: the long wait is back.
+    func testASizeThatComesAfterThePongBringsTheWaitBack() async {
+        let link = FakeLink()
+        let (s, _, log, socket) = await resizedInPlace(link, answerFirst: true)
+        log.held.formUnion([s.fence.timing.quiet, s.fence.timing.resizeQuiet, s.fence.timing.cap])
+        while socket.waitingPings > 0 { socket.pong() }
+        await settle()
+        XCTAssertFalse(s.awaitsRedraw)
+        socket.push(Wire.resize(cols: 60, rows: 40, owner: "client:test"))
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        XCTAssertTrue(s.awaitsRedraw)
+        log.held.subtract([s.fence.timing.quiet, s.fence.timing.resizeQuiet, s.fence.timing.cap])
+        for wait in [s.fence.timing.quiet, s.fence.timing.resizeQuiet, s.fence.timing.cap] { log.release(wait) }
+        await settle()
+        XCTAssertTrue(s.isFenced, "the shorter waits from before decide nothing")
+        socket.push(Array("\u{1b}[2Jredrawn\r\n> ".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+    }
+
+    func testABusyPaneAtItsSizeComesDownAtTheShortCap() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        s.fence.timing.cap = .milliseconds(90)
+        log.real.insert(.milliseconds(90))
+        log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap, s.fence.timing.quiet, s.fence.timing.resizeQuiet])
+        s.setClaimPending(true)
+        let socket = await dropAndWaitForResume(link, s)
+        s.resizedBehindFence(cols: 80, rows: 24)
+        s.setClaimPending(false)
+        socket.push(FakeLink.welcome())
+        socket.push(Array("y\n".utf8))
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down, "nothing but the redraw's cap of 2.5 s would end it")
+    }
+
     func testAResizeTheStreamCantShowWaitsForTheRedrawToo() async {
         // A fresh stream's snapshot already has the new size: no echo says it changed, and the
         // program's redraw comes after the snapshot. The claim's answer says so.
@@ -688,11 +955,15 @@ final class StreamFenceTests: XCTestCase {
         sink.screenItHeld = true
         log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap])
         s.setClaimPending(true)
-        let socket = await dropAndWaitForResume(link, s)
+        link.plans = [.reject(0x01)]
+        link.sockets[0].drop()
+        let fresh = await eventually { link.sockets.count == 3 && s.isLive }
+        XCTAssertTrue(fresh)
+        let socket = link.sockets[2]
         s.send(text: "k")
-        socket.push(FakeLink.welcome())
+        socket.push(Wire.opening)
         await settle()
-        s.resizedBehindFence()
+        s.resizedBehindFence(cols: 60, rows: 40)
         s.setClaimPending(false)
         await settle()
         XCTAssertTrue(s.isFenced)
@@ -741,7 +1012,7 @@ final class StreamFenceTests: XCTestCase {
         link.sockets.last?.push(Wire.opening)
         link.sockets.last?.push(Wire.resize(cols: 60, rows: 40, owner: "client:test"))
         await settle()
-        s.resizedBehindFence()
+        s.resizedBehindFence(cols: 60, rows: 40)
         s.setClaimPending(false)
         let down = await eventually { !s.isFenced }
         XCTAssertTrue(down, "nothing was on show to keep still, and no key is held")

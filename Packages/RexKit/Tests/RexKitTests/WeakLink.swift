@@ -67,6 +67,9 @@ final class WeakLink {
     }
 
     var time: Double { clock.now.timeIntervalSinceReferenceDate }
+    private let began = ContinuousClock.now
+    /// The same time on the clock that streams and sockets tell it by.
+    var instant: ContinuousClock.Instant { began + .seconds(time) }
 
     fileprivate func wants(_ lane: WeakFlow.Lane) {
         let pipe = pipes[lane.way.rawValue]

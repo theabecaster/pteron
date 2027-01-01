@@ -1,5 +1,5 @@
 import GlanceModel
-import RexKit
+@testable import RexKit
 import SwiftUI
 import XCTest
 @testable import Pteron
@@ -60,6 +60,8 @@ final class SlowSyncTests: XCTestCase {
             rig.fake.reply("data.connect", .none)
             rig.fake.reply("\(SlowSyncTests.terminal).ports", ["ports": [JSONObject]()])
             rig.server.shownSession = { "session:1" }
+            let began = ContinuousClock.now
+            rig.server.holdNow = { [steps] in began + ServerConnection.holdStep * steps.taken }
             rig.server.holdSleep = { [steps] _ in await steps.sleep() }
         }
 
@@ -194,6 +196,28 @@ final class SlowSyncTests: XCTestCase {
         XCTAssertEqual(ServerConnection.holdStep * l.steps.taken, .seconds(3))
     }
 
+    /// On 3G a launch's screen comes about when the three seconds are over. A stream that stalls in it holds nothing for good.
+    func testAScreenThatIsArrivingHoldsTheReadsForSixSecondsAtMost() async throws {
+        for stalls in [true, false] {
+            let l = try await Launch()
+            defer { l.stop() }
+            await l.held()
+            // A WELCOME: a snapshot comes, and nothing of it is here yet.
+            try l.pane.acceptWelcome([0x81] + [UInt8](repeating: 1, count: 19) + [0x60, 0xea, 0, 0] + [UInt8](repeating: 2, count: 8),
+                                     gen: l.pane.gen, fresh: true, collectSnapshot: true)
+            await l.steps.pass(60)
+            let goesOn = await eventually { l.steps.waits }
+            XCTAssertTrue(goesOn, "past three seconds")
+            guard goesOn else { return }
+            await l.steps.pass(stalls ? 59 : 10)
+            await l.steps.reached()
+            XCTAssertEqual(others(l.rig), [])
+            if !stalls { l.pane.stop() }
+            await l.steps.pass()
+            await assertWhole(l.rig, stalls ? "six seconds" : "no screen is owed any more")
+        }
+    }
+
     func testWithNoPaneUpItWaitsHalfASecondOnceForEachConnection() async throws {
         let l = try await Launch()
         defer { l.stop() }
@@ -204,6 +228,21 @@ final class SlowSyncTests: XCTestCase {
         l.rig.server.scheduleResync(after: 0)
         await l.rig.settle(keymapLoads: 2)
         XCTAssertEqual(l.steps.taken, 10)
+    }
+
+    /// A step can take seconds, as with the app suspended, and two syncs of one connection share the wait.
+    func testTheWaitRunsByTheClock() async throws {
+        let l = try await Launch()
+        defer { l.stop() }
+        var now = ContinuousClock.now
+        l.rig.server.holdNow = { now }
+        await l.held()
+        now += .seconds(4)
+        await l.steps.pass()
+        await assertWhole(l.rig, "one step of four seconds, and no screen arrives")
+        XCTAssertEqual(l.rig.server.holdLeft, .seconds(2))
+        now += .seconds(10)
+        XCTAssertEqual(l.rig.server.holdLeft, .zero)
     }
 
     func testThePersonEndsItAlsoBeforeItBegan() async throws {

@@ -815,7 +815,12 @@ user shares.
     client none, phone or other) and what fit mode did about another client's size
     (`pane fit lost how=…`, `pane fit taken back`, `pane fit given back`;
     [terminal.md](terminal.md), Fit and mirror), so a diagnostics file says why a pane changed
-    size.
+    size;
+  - each time a pane comes on screen, one line (`pane shown cold|parked|warm slow=… key after=…ms`): what the phone
+    still had of it ([terminal.md](terminal.md), Parking), whether the link is measured slow, and how long it took
+    until a key could go to it (`TerminalStream.whenCurrent`), or that it was left or closed first. If it dialled a data socket for that, the line goes on with the last
+    one's times from the same moment (`dialled= open= hello= welcome= end=`, `never` for what didn't happen;
+    `open` is unknown over SSH), how many were dialled (`sockets=`) and whether the early one was used (`early=`).
 
   Plus 200 events of the app: each launch with its build number, each scene phase, the breaker
   opening and closing, the `TunnelProbe` result, and each network path change as four yes-or-no
@@ -829,7 +834,7 @@ user shares.
   `ConnectionLogTests.testNoNameOrAddressReachesTheFileOrTheExport` holds the rule. A new kind of
   event keeps it: add a number, never a string.
 - **Cost:** only a change of connection state, of the network path, of the scene's phase or of a
-  pane's owner records; nothing per frame, per key or on the terminal's feed path. `record`
+  pane's owner, and a pane that comes on screen, records; nothing per frame, per key or on the terminal's feed path. `record`
   reads the time and hands the event to a serial utility queue (under a microsecond on the
   caller). The file is written on that queue at most once per 0.5 s, and at once when the app
   goes to the background. A write appends 32 bytes per event; every 400 appended events the file
@@ -957,9 +962,10 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   - A pane's stream says whether its first screen is owed (`TerminalStream.owesFirstScreen`): from a fresh
     start until READY or the screen as text, also over a RESUME that goes on with that snapshot or still reads
     the text, and not after a RESUME over a screen that is there. A pane that is closed or off screen counts for
-    nothing. While no pane is up, as right after the tabs came in, the sync waits half a second for one. A
-    connection's syncs wait 3 s in all, together with those of the attempts before it that brought no tabs. The
-    sample computer's don't wait.
+    nothing. While no pane is up, as right after the tabs came in, the sync waits half a second for one. All of a
+    connection's syncs share one wait of 3 s by the clock from its first on (`ServerConnection.holdLeft`), and of
+    6 s on a link measured slow while such a screen is arriving (`RexControl.firstScreenArrives`): the creators'
+    list would go in front of its last bytes. The sample computer's don't wait.
   - The wait ends early when the person goes for what shows the reads (`ServerConnection.readNow`): the
     palette, the sidebar, the agents, the ports, the tent's board, the session popover, Jump to Waiting, Next Agent and a pull to
     refresh. Asked for before the wait, there is none. Another tab or pane is no reason: it is then the one on

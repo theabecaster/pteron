@@ -412,9 +412,9 @@ final class FitTenureHostTests: XCTestCase {
         p.host.ownerChanged(change(.restore, owner: phone, previous: mac))
         p.host.ownerChanged(change(.disconnect, owner: nil, previous: mac))
         XCTAssertNil(p.host.statusChipText, "a pane that passes on with no wish behind it shows no chip")
-        XCTAssertEqual(p.lines.all, ["pane owner reason=lost previous=phone owner=other",
-                                     "pane owner reason=restore previous=other owner=phone",
-                                     "pane owner reason=disconnect previous=other owner=none"])
+        XCTAssertEqual(p.lines.all.filter { $0.hasPrefix("pane owner") }, ["pane owner reason=lost previous=phone owner=other",
+                                                                          "pane owner reason=restore previous=other owner=phone",
+                                                                          "pane owner reason=disconnect previous=other owner=none"])
         p.host.removeFromSuperview()
     }
 

@@ -192,6 +192,11 @@ struct HeldPongs {
 @MainActor
 public protocol StreamSocket: AnyObject {
     func send(_ data: Data) async throws
+    /// When the socket was open. Nil: it isn't yet, or can't say.
+    var opened: ContinuousClock.Instant? { get }
+    /// When the first message was handed to the socket, which was open by then. Nil: it wasn't yet, or the
+    /// socket can't say.
+    var firstLeft: ContinuousClock.Instant? { get }
     /// The next binary message, or nil for a text message (the server sends none). Throws when
     /// the socket closes or fails.
     func receive() async throws -> Data?
@@ -210,6 +215,9 @@ public protocol StreamSocket: AnyObject {
 }
 
 extension StreamSocket {
+    public var opened: ContinuousClock.Instant? { nil }
+    public var firstLeft: ContinuousClock.Instant? { nil }
+
     /// For a socket whose pong keeps its place behind the messages, as URLSession's does.
     public func pingBehindMessages() async throws { try await ping() }
 }
@@ -243,20 +251,70 @@ extension RexControl: StreamLink {
     }
 }
 
+/// Holds a socket's first message until the socket is open, so that the time it left is known: URLSession takes one
+/// before that too, and doesn't say when it sends it.
+private final class SocketOpening: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    // `@unchecked`: everything is read and changed under `lock`.
+    private let lock = NSLock()
+    private var isOver = false
+    private var waiting: [@Sendable () -> Void] = []
+    private var openedAt: ContinuousClock.Instant?, left: ContinuousClock.Instant?
+
+    var opened: ContinuousClock.Instant? { lock.withLock { openedAt } }
+    var firstLeft: ContinuousClock.Instant? { lock.withLock { left } }
+
+    /// Calls `send` now, or as the socket opens or fails to: on URLSession's queue, whatever the main thread does.
+    func whenOpen(_ send: @escaping @Sendable () -> Void) {
+        let goes = lock.withLock {
+            if openedAt != nil { left = left ?? .now } else if !isOver { waiting.append(send) }
+            return openedAt != nil || isOver
+        }
+        if goes { send() }
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        let sends = lock.withLock {
+            defer { waiting = [] }
+            openedAt = .now
+            if !waiting.isEmpty { left = openedAt }
+            return waiting
+        }
+        for send in sends { send() }
+    }
+
+    /// What still waits is given to the task, which answers it with its error.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let sends = lock.withLock {
+            defer { waiting = [] }
+            isOver = true
+            return waiting
+        }
+        for send in sends { send() }
+    }
+}
+
 @MainActor
 final class URLSessionStreamSocket: StreamSocket {
     let task: URLSessionWebSocketTask
     private let arrivals: ArrivalCount
     private let sends = SendWaits()
+    private let opening = SocketOpening()
 
-    /// `arrivals` counts each message and pong (`RexTransport.heardElsewhere`).
+    /// `task` has not been resumed yet: this does it. `arrivals` counts each message and pong
+    /// (`RexTransport.heardElsewhere`).
     init(_ task: URLSessionWebSocketTask, arrivals: ArrivalCount) {
         self.task = task
         self.arrivals = arrivals
+        task.delegate = opening
+        task.resume()
     }
 
+    var opened: ContinuousClock.Instant? { opening.opened }
+    var firstLeft: ContinuousClock.Instant? { opening.firstLeft }
+
     func send(_ data: Data) async throws {
-        try await sends.wait { task.send(.data(data), completionHandler: $0) }
+        let task = task, opening = opening
+        try await sends.wait { done in opening.whenOpen { task.send(.data(data), completionHandler: done) } }
     }
 
     func receive() async throws -> Data? {

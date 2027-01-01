@@ -50,6 +50,9 @@ struct ProgramFocus: Equatable {
     private(set) var front = false
     /// What the program was last told, or would have been had it asked.
     private(set) var said = false
+    /// A report that the focus was gained left for a program of this pane. Before that none is told that it lost it
+    /// (`tellsLoss`): it may be in use at the computer.
+    private(set) var hasGained = false
     /// When the write of a report that the focus was gained last left; nil before the first.
     private(set) var gainedAt: Double?
     /// When such a report was handed on for sending and has not left yet; nil otherwise.
@@ -86,6 +89,10 @@ struct ProgramFocus: Equatable {
     /// The report was handed on for sending, or the program asks for none.
     mutating func told(_ gained: Bool) { said = gained }
 
+    /// Whether a program is told at `moment` that it lost the focus: only behind a report that it gained it. One
+    /// that has not left when the stream is current again was dropped, and one that waits leaves first.
+    func tellsLoss(at moment: Moment) -> Bool { hasGained || moment != .current && gainedHandedAt != nil }
+
     /// A report that the focus was gained is handed on for sending at `time`.
     mutating func gainedHanded(at time: Double) {
         gainedHandedAt = time
@@ -99,6 +106,7 @@ struct ProgramFocus: Equatable {
     mutating func gainedLeft(at time: Double) {
         gainedAt = time
         gainedHandedAt = nil
+        hasGained = true
     }
 
     /// How long a report handed on counts as still on its way. One that never leaves (its

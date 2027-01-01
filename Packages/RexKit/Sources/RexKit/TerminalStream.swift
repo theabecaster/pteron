@@ -526,6 +526,13 @@ public final class TerminalStream {
     /// (READY) or its text is read, also over a RESUME that goes on with that snapshot.
     public private(set) var owesFirstScreen = false
 
+    /// The pane's whole history is on its way, or about to be asked for.
+    public var loadsHistory: Bool { !isOver && (owesFirstScreen || snapshotState != .none) }
+
+    /// The pane came on screen, new or back from the park, and starts fresh: called in the turn it dials, before that.
+    public var onOpening: (@MainActor () -> Void)?
+    private var isOpening = false
+
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
     /// screen while it waits its turn gives the place up and starts now.
@@ -785,7 +792,10 @@ public final class TerminalStream {
             self.fence.leftScreen()
             if self.inputWaits { self.dropWaiting(.paneChanged) }
         }
-        fence.onLowering = { [weak self] in self?.judgeWaiting() }
+        fence.onLowering = { [weak self] in
+            self?.sizeMoved = false
+            self?.judgeWaiting()
+        }
         fence.onDown = { [weak self] shown in
             guard let self else { return }
             self.inputChanged()
@@ -828,12 +838,36 @@ public final class TerminalStream {
     /// The host asked the server for a new size for this pane (true), or that ended: the pane
     /// was resized, the claim was given up, or another client took it. While one is on its way
     /// a raised fence stays up: the resize changes the screen.
-    public func setClaimPending(_ pending: Bool) { fence.setClaimPending(pending) }
+    public func setClaimPending(_ pending: Bool) {
+        if pending { claims += 1 }
+        if fence.claimPending, !pending { claimEnded = now() }
+        fence.setClaimPending(pending)
+    }
     public var isClaimPending: Bool { fence.claimPending }
 
     /// The host's resize was answered while the fence is up: the program may redraw for it, and
-    /// the fence waits for that (`CatchUpFence.expectRedraw`).
-    public func resizedBehindFence() { fence.expectRedraw() }
+    /// the fence waits for that (`CatchUpFence.expectRedraw`), until the stream shows that no size changed.
+    public func resizedBehindFence(cols: Int, rows: Int) {
+        claimEnded = now()
+        answered = (claims, cols, rows)
+        fence.expectRedraw()
+    }
+
+    /// The pane's size changed behind the fence, or may have where this stream can't show it: a fresh one begins with
+    /// the new size in its snapshot. Lasts until a fence comes down, also over a park: until then a redraw may be due.
+    private var sizeMoved = false
+    /// Counts the sizes the host asked for.
+    private var claims = 0
+    /// The last of them that was answered behind a fence, and its grid.
+    private var answered: (claim: Int, cols: Int, rows: Int)?
+
+    /// A shell redraws only for another size, and a stream that goes on says every change of it, in order and before
+    /// the resize's answer. So the arrival's pong after a RESUME shows that no redraw comes, if its ping left behind
+    /// the answer to the newest claim (`then`) and no change came by.
+    private func showsNoRedraw(since then: (claim: Int, cols: Int, rows: Int)?) -> Bool {
+        guard let then, then.claim == claims, !fence.claimPending, !sizeMoved else { return false }
+        return (then.cols, then.rows) == (serverCols, serverRows) && BlockCall.isShell(creator: creator)
+    }
 
     /// The sink's screen follows the stream again before the fence is down.
     public func screenFollows() { fence.follows() }
@@ -883,6 +917,7 @@ public final class TerminalStream {
         attachRetries = 0
         control.streamStarted(self)
         owesFirstScreen = true
+        isOpening = true
         raiseFence()
         Task { await self.fullStart() }
     }
@@ -908,8 +943,16 @@ public final class TerminalStream {
     ///
     /// Input still queued is dropped, as on `stop()`: keys typed for a pane must not go out when
     /// it is shown again later. A request that is out ends on its own and is never sent again.
+    ///
+    /// A snapshot that is cut here on a slow link is not resumed, and the sink lets go of what it has of it: what is
+    /// on its way counts as sent for the server, so it would refuse the count, after a connection and a round trip.
+    /// After a drop that came by itself the RESUME stays.
     public func park() {
         guard !stopped else { return }
+        if live, snapshotState != .none, control.linkIsMeasuredSlow {
+            token = nil
+            _ = sink?.streamGhosttySnapshot(.end(complete: false))
+        }
         stopped = true
         isParked = true
         cutRead()
@@ -962,6 +1005,7 @@ public final class TerminalStream {
         isParked = false
         stopped = false
         control.streamStarted(self)
+        isOpening = true
         raiseFence()
         let myGen = gen
         Task {
@@ -1005,7 +1049,33 @@ public final class TerminalStream {
     /// The ping must not leave with the RESUME or the HELLO: the server answers it ahead of the replay,
     /// which it starts to write about 1 ms after its WELCOME.
     private func arriveIfCurrent() {
-        if owesNothing { ask(after: .stream) }
+        guard owesNothing else { return }
+        ask(after: .stream)
+    }
+
+    /// When this fresh stream's HELLO was handed to its socket, and the phone's path by then
+    /// (`RexControl.pathReports`). Nil for a RESUME and a second HELLO of one start.
+    private var askedForScreen: (at: ContinuousClock.Instant, path: Int)?
+    /// When the last claim was answered or given up. One answered before the HELLO left is in the snapshot; after that
+    /// the pane may have changed its size behind it.
+    private var claimEnded: ContinuousClock.Instant?
+    /// The snapshot ended in the message that is being taken apart.
+    private var snapshotEnded = false
+
+    /// The snapshot has ended. The server takes it as the HELLO arrives, so it has all the program wrote until then,
+    /// and a HELLO is as good a question as a ping: an end that comes as soon as a pong may (`latest`) is the arrival,
+    /// with no round trip more. The time counts from the HELLO. A WELCOME and an end that come together say nothing, as
+    /// both may have sat in one stall. Without a trip measured on this route, with any word of another route since the
+    /// HELLO, or with anything else open, the socket is asked.
+    private func arriveWithSnapshot() {
+        guard owesNothing else { return }
+        guard let asked = askedForScreen, asked.path == control.pathReports,
+              let trip = control.shortestTrip, now() - asked.at <= trip + SocketWatch.late,
+              claimEnded.map({ $0 < asked.at }) ?? true, control.serverRevision >= RexAPI.snapshotAtHello,
+              fence.isUp, !fence.claimPending, watch.question == nil, !inFlight, !keptFrame,
+              !control.suspended || control.policy.worksInBackground else { return arriveIfCurrent() }
+        watch.measured(trip)
+        fence.arrived()
     }
 
     deinit {
@@ -1116,6 +1186,24 @@ public final class TerminalStream {
         (handshakeClock, ws) = (nil, nil)
     }
 
+    /// What this stream's last data socket did when, and what it took to get it, since `forgetSockets()`.
+    public struct SocketTimes {
+        public fileprivate(set) var dialled, opened, hello, welcome, end: ContinuousClock.Instant?
+        public fileprivate(set) var sockets = 0, early = false
+    }
+    private var times = SocketTimes()
+    /// The socket they are of.
+    private weak var timed: (any StreamSocket)?
+
+    public var socketTimes: SocketTimes {
+        var t = times
+        t.opened = timed?.opened ?? t.opened
+        t.hello = timed?.firstLeft ?? t.hello
+        return t
+    }
+    /// The pane comes on screen: its times begin here.
+    public func forgetSockets() { (times, timed) = (SocketTimes(), nil) }
+
     /// A data socket that is open and has sent no HELLO or RESUME yet, with its deadline.
     @MainActor
     private final class OpenedSocket {
@@ -1189,7 +1277,10 @@ public final class TerminalStream {
     /// A socket as it opens. The one deadline of its handshake starts here, so an early one's covers the wait for
     /// the ticket too: the connect deadline of the path the phone is on (`RexControl.dataHandshakeWait`).
     private func opens(_ socket: any StreamSocket, fresh: Bool) -> OpenedSocket {
-        OpenedSocket(socket, at: now(), clock: HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep))
+        let sockets = times.sockets + 1
+        (times, timed) = (SocketTimes(), socket)
+        (times.sockets, times.dialled) = (sockets, now())
+        return OpenedSocket(socket, at: now(), clock: HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep))
     }
 
     /// Keeps the early socket through the wait for the session's attach, for `limit` at most.
@@ -1345,15 +1436,16 @@ public final class TerminalStream {
     }
 
     private func ping(_ socket: any StreamSocket, _ now: ContinuousClock.Instant) {
-        let number = watch.pinged(now)
+        let number = watch.pinged(now), resize = answered
         Task { [weak self] in
             guard self?.runs(on: socket) == true, self?.watch.leaves(number) == true else { return }
             let answered = (try? await socket.pingBehindMessages()) != nil
-            self?.pingEnded(number, on: socket, answered: answered)
+            self?.pingEnded(number, on: socket, answered: answered, since: resize)
         }
     }
 
-    private func pingEnded(_ number: Int, on socket: any StreamSocket, answered: Bool) {
+    /// `resize`: the last one that was answered as the ping left.
+    private func pingEnded(_ number: Int, on socket: any StreamSocket, answered: Bool, since resize: (claim: Int, cols: Int, rows: Int)? = nil) {
         guard runs(on: socket) else { return }
         if !answered {
             // `receive` hands out what came before that, then fails too and handles the drop. An `abort` now would
@@ -1362,6 +1454,7 @@ public final class TerminalStream {
         } else if let reason = watch.ponged(number, now(), isWhole: owesNothing), owesNothing, !keptFrame {
             // Under a kept frame it is an earlier return's pong, and may be as old as that: the next `wake()` asks
             // anew.
+            if reason == .stream, showsNoRedraw(since: resize) { fence.expectsNoRedraw() }
             fence.arrived(still: reason == .reconnect || reason == .silence)
         }
         look()
@@ -1620,7 +1713,8 @@ public final class TerminalStream {
                 snapshotState = .none
                 let serial = snapshotSerial
                 screenGiven { $0.snapshotSerial == serial && !$0.ghosttySnapshotFailed }
-                arriveIfCurrent()
+                snapshotEnded = true
+                times.end = now()
                 return true
             }
         } else if ok {
@@ -1688,6 +1782,7 @@ public final class TerminalStream {
                     owner = size.str("owner")
                     cellPixels = CellPixels(size)
                 }
+                sizeMoved = true
                 fence.changed()
                 sink?.streamReset(cols: serverCols, rows: serverRows)
                 sink?.streamResized(cols: serverCols, rows: serverRows, owner: owner)
@@ -1742,6 +1837,10 @@ public final class TerminalStream {
         // A fresh start needs a ticket, and so the control connection. It isn't tried without.
         guard mayOpen else { waitForControl(); return }
         owesFirstScreen = true
+        if isOpening {
+            isOpening = false
+            onOpening?()
+        }
         let epoch = connectEpoch
         sink?.streamStatus(.connecting)
         do {
@@ -1827,12 +1926,13 @@ public final class TerminalStream {
                        EarlySocket.step(ticket: .arrived, ended: opened.ended, age: now() - opened.openedAt) == .hello {
                         early = nil
                         earlySerial += 1
-                        try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot)
+                        times.early = true
+                        try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: true)
                     } else {
                         // No early socket, or one that ended or grew too old before the ticket
                         // came: a new socket for this ticket, as a start without one opens it.
                         if early === opened { dropEarly() }
-                        try await openData(hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot)
+                        try await openData(hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: busyRetries == 0)
                     }
                     break
                 } catch let refused as Refused
@@ -2034,23 +2134,25 @@ public final class TerminalStream {
         return String(decoding: u[0..<i], as: UTF8.self)
     }
 
-    private func openData(hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool = false) async throws {
+    private func openData(hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool = false, isFirst: Bool = false) async throws {
         // The host's one gate: no data socket while its control connection has no welcome, in
         // the background, or before that connection's verdict after it. A host that is backing
         // off, dormant or held is asked by the control connection alone.
         guard mayOpen else { throw RexError.unsent("not connected") }
         let socket = try link.openDataSocket(subprotocol: "rex.data.terminal.v1")
-        try await handshake(opens(socket, fresh: fresh), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
+        try await handshake(opens(socket, fresh: fresh), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot, isFirst: isFirst)
     }
 
     /// Sends `hello` on an open socket and takes the answer. The socket is one opened for it
     /// just now, or a fresh start's early socket, whose deadline has been running since it
-    /// opened and whose first message is already being waited for.
-    private func handshake(_ opened: OpenedSocket, hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool) async throws {
+    /// opened and whose first message is already being waited for. `isFirst`: the first HELLO of a start.
+    private func handshake(_ opened: OpenedSocket, hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool, isFirst: Bool) async throws {
         let socket = opened.socket, clock = opened.clock
         leaveHandshake()
         handshakeClock = clock
         ws = socket
+        times.hello = now()
+        askedForScreen = isFirst && !inFlight ? (now(), control.pathReports) : nil
         do {
             // `stop()` or `restart()` may run during either wait. A handshake that finishes
             // after that must change nothing.
@@ -2064,6 +2166,7 @@ public final class TerminalStream {
             // Given up since it came.
             if clock.expired { throw HandshakeTimeout() }
             guard let d = answer else { throw RexError.local("bad handshake") }
+            if let left = socket.firstLeft { askedForScreen?.at = left }
             try acceptWelcome([UInt8](d), gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
         } catch {
             // Nothing, if the deadline or whatever moved the stream on has ended the socket.
@@ -2086,6 +2189,8 @@ public final class TerminalStream {
             throw Refused(reason: reason)
         }
         let welcome = try DataFrame.welcome(b)
+        times = socketTimes
+        times.welcome = now()
         token = welcome.token
         welcomedGeneration = link.clientGeneration
         resumeWindow = .milliseconds(Int64(welcome.resumeWindowMs))
@@ -2094,6 +2199,7 @@ public final class TerminalStream {
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
         if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
+        isOpening = false
         failedStarts = 0
         attachRetries = 0
         // From here on the socket is the stream's.
@@ -2148,6 +2254,7 @@ public final class TerminalStream {
         owesScreenRead = false
         received = 0
         sizesSaid = 0
+        sizeMoved = true
         filter = APCFilter(nonce: nn, passesSnapshot: collectSnapshot)
         snapshotState = collectSnapshot ? .awaiting : .none
     }
@@ -2174,10 +2281,13 @@ public final class TerminalStream {
             if !self.resyncing { sink?.streamFeed(out) }
         }, message: { m in
             guard self.gen == myGen else { return }
-            if m.str("type") == "resize", let me = self.link.clientID, m["owner"] as? String == me {
-                // A size the pane didn't have makes the program redraw.
-                let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
-                fence.resizeEchoed(changedSize: (max(c, 2), max(r, 2)) != (self.serverCols, self.serverRows))
+            let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
+            let resizes = m.str("type") == "resize", moves = resizes && (max(c, 2), max(r, 2)) != (self.serverCols, self.serverRows)
+            if moves, fence.isUp { self.sizeMoved = true }
+            let owner = m["owner"] as? String
+            if resizes, owner.map({ $0 == self.link.clientID }) ?? moves {
+                // A size the pane didn't have makes the program redraw. One that nobody is named for may be ours.
+                fence.resizeEchoed(changedSize: moves)
             } else {
                 fence.changed()
             }
@@ -2189,9 +2299,8 @@ public final class TerminalStream {
             }
             switch m.str("type") {
             case "resize":
-                let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
                 self.sizesSaid += 1
-                self.owner = m["owner"] as? String
+                self.owner = owner
                 self.serverCols = max(c, 2); self.serverRows = max(r, 2)
                 self.cellPixels = CellPixels(m)
                 sink?.streamResized(cols: self.serverCols, rows: self.serverRows, owner: self.owner)
@@ -2202,6 +2311,10 @@ public final class TerminalStream {
             default: break
             }
         })
+        if snapshotEnded {
+            snapshotEnded = false
+            if gen == myGen { arriveWithSnapshot() }
+        }
         fence.look()
     }
 
@@ -3202,12 +3315,6 @@ public final class TerminalStream {
             return
         }
         enqueue(Work(method: "client.key", payload: ["session_id": sessionID, "block_id": blockID, "key": key]))
-    }
-
-    // MARK: Ownership
-
-    public func release() async {
-        _ = try? await link.call("session.disown_block", ["session_id": sessionID, "block_ids": [blockID]])
     }
 }
 

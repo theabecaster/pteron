@@ -56,6 +56,8 @@ import { pathToFileURL } from 'node:url';
 export const PROFILES = {
   // Apple's Network Link Conditioner, "3G": kilobits a second, milliseconds one way.
   '3g': { down: 780, up: 330, delay: 100, buffer: 65536 },
+  // The 3G a phone really had: 48 KB of content a second, with the delays above.
+  '3greal': { down: 420, up: 200, delay: 100, buffer: 65536 },
   // 3G that loses packets, and two worse links.
   ...Object.fromEntries([10, 20, 30].map((n) => [`3gl${n}`, { down: 780, up: 330, delay: 100, buffer: 65536, loss: n / 100 }])),
   edge: { down: 240, up: 120, delay: 200, buffer: 65536 },

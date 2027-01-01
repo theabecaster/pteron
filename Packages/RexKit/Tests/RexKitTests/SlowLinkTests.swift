@@ -380,6 +380,25 @@ final class SlowLinkTests: XCTestCase {
         XCTAssertEqual(link.isSlow, true)
     }
 
+    /// The shortest trip of this route and socket. One that may be another's time says nothing, unless it is shorter.
+    func testTheShortestTripIsThisRoutes() {
+        var link = LinkSpeed()
+        XCTAssertNil(link.shortestTrip)
+        link.answered(sentAt: 0, at: 0.25, mayBeLong: true)
+        link.answered(sentAt: 0, at: 0.25, bytes: LinkSpeed.shortAnswer)
+        XCTAssertNil(link.shortestTrip)
+        link.answered(sentAt: 1, at: 1.5)
+        link.answered(sentAt: 2, at: 2.25)
+        link.answered(sentAt: 3, at: 4)
+        XCTAssertEqual(link.shortestTrip, 0.25)
+        link.answered(sentAt: 5, at: 5.125, mayBeLong: true)
+        XCTAssertEqual(link.shortestTrip, 0.125)
+        link.rerouted(at: 6, costly: false, kindChanged: false)
+        XCTAssertNil(link.shortestTrip)
+        link.answered(sentAt: 5.5, at: 6.1)
+        XCTAssertNil(link.shortestTrip, "it left on the route before")
+    }
+
     func testASlowSpellIsFiveSecondsOfTripsWithNoLongGap() {
         var link = LinkSpeed()
         link.answered(sentAt: 0, at: 0.03)

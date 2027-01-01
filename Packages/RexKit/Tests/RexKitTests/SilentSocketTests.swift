@@ -531,18 +531,18 @@ final class SilentSocketTests: XCTestCase {
     func testThePongOfAReturnDoesNotGoPastARedraw() async {
         let rig = WeakRig(.sockets, .threeG)
         await rig.measured()
+        Task { _ = try? await rig.control.call("session.own_block", ["session_id": "session:1", "block_ids": ["block:1"], "mode": "take"]) }
         await rig.clock.advance(by: 20)
         let s = rig.pane.stream
         s.returnedWarm()
         s.returned()
         s.setClaimPending(true)
         s.send(text: "k")
-        // The ping has just arrived there.
-        await rig.clock.advance(by: 0.15)
-        rig.server.resize(cols: 60, rows: 20, in: "block:1")
-        s.resizedBehindFence()
+        rig.server.resize(cols: 60, in: "block:1")
+        await rig.clock.advance(by: 0.1)
+        s.resizedBehindFence(cols: 60, rows: 24)
         s.setClaimPending(false)
-        await rig.clock.advance(by: 0.4)
+        await rig.clock.advance(by: 0.3)
         XCTAssertEqual(typed(rig), [], "the redraw has not begun")
         XCTAssertTrue(s.awaitsRedraw)
         await rig.clock.advance(by: 2)

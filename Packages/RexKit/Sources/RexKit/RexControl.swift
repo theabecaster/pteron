@@ -86,7 +86,7 @@ public final class RexControl {
     /// that leaves it out speaks revision 0). 0 before the first welcome.
     public private(set) var negotiatedRevision = 0
     /// The newest revision the server speaks (`api_server_revision`; left out means 0).
-    public private(set) var serverRevision = 0
+    public internal(set) var serverRevision = 0
     /// Optional behaviors the server lists in its welcome. Names this build doesn't know are
     /// kept and never looked at.
     public private(set) var features: Set<String> = []
@@ -225,6 +225,13 @@ public final class RexControl {
     /// Every round trip shows on this link, by the ones measured on it (`LinkSpeed`); until one was, by its path:
     /// cellular and a hotspot count as slow. The one place that says so.
     public var linkIsSlow: Bool { link.isSlow ?? pathExpensive }
+    /// The same by its round trips alone: false until one was measured, whatever the path. For what takes something
+    /// away from a pane, which a fast cellular link must not see.
+    public var linkIsMeasuredSlow: Bool { link.isSlow == true }
+    /// The shortest round trip measured on the route the phone is on now.
+    var shortestTrip: Duration? { link.shortestTrip.map { .seconds($0) } }
+    /// Counts the path's reports after the first. Each may be another route, long before `RouteWatch` is sure of it.
+    private(set) var pathReports = 0
     /// How many reads of a sync this connection takes at once (`CallGate.limit`). On a slow link it doubles each time
     /// as many came back together without waiting for each other, and halves when one did, so a thin one stays narrow
     /// and 3G is at its most after two round trips.
@@ -241,6 +248,10 @@ public final class RexControl {
     #if DEBUG
     /// Testing: how long every round trip is taken to be, however busy the machine is.
     public var tripForTesting: Double?
+    /// The link's next trip, without a connection: it decides, as a new socket's first one does.
+    public func measureForTesting(_ trip: Double) {
+        measure { $0.connects(at: 0); $0.answered(sentAt: 0, at: trip) }
+    }
     #endif
     /// One fresh snapshot at a time for this host while the link is slow (`SnapshotTurns`).
     let snapshotTurns = SnapshotTurns()
@@ -1186,8 +1197,10 @@ public final class RexControl {
         let moved = interfaceChanged || kindChanged && !first
         pathIsKnown = true
         pathSatisfied = satisfied
+        if !first { pathReports += 1 }
         measure {
             if satisfied { pathExpensive = expensive }
+            if !first { $0.doubted() }
             if moved { $0.rerouted(at: clock.uptime, costly: pathExpensive, kindChanged: kindChanged) }
         }
         if satisfied { beganWithoutPath = nil }
@@ -1518,6 +1531,11 @@ public final class RexControl {
     public var firstScreenOwed: Bool? {
         let shown = streams.values.compactMap(\.stream).filter(\.isOnScreen)
         return shown.isEmpty ? nil : shown.contains(where: \.owesFirstScreen)
+    }
+
+    /// Whether that screen is on its way: the server has begun to send it.
+    public var firstScreenArrives: Bool {
+        streams.values.contains { $0.stream.map { $0.isOnScreen && $0.isLive && $0.owesFirstScreen } ?? false }
     }
 
     // MARK: Calls

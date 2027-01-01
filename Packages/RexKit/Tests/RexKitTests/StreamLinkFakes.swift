@@ -211,6 +211,9 @@ final class FakeLink: StreamLink {
 final class FakeSocket: StreamSocket {
     private let plan: FakeLink.SocketPlan
     private(set) var sent: [[UInt8]] = []
+    /// What the socket says of when it was open and its HELLO left. Nil: that it can't say.
+    var opened: ContinuousClock.Instant?
+    var firstLeft: ContinuousClock.Instant?
     private(set) var closed = false
     /// How often this end closed or aborted it.
     private(set) var ends = 0
@@ -255,7 +258,12 @@ final class FakeSocket: StreamSocket {
 
     func receive() async throws -> Data? {
         receives += 1
-        if !inbox.isEmpty { return try inbox.removeFirst().get() }
+        pongs.asked()
+        if !inbox.isEmpty {
+            let next = inbox.removeFirst()
+            pongs.took(next)
+            return try next.get()
+        }
         return try await withCheckedThrowingContinuation { waiter = $0 }
     }
 
@@ -283,6 +291,8 @@ final class FakeSocket: StreamSocket {
     private(set) var aborted = false
     private var pongTasks: [TwicePongTask] = []
     private var heldPings: [CheckedContinuation<Void, Error>] = []
+    /// Answered, and behind messages that were written before the answer and are still to be read.
+    private var pongs = HeldPongs()
 
     var waitingPings: Int { heldPings.count }
 
@@ -290,6 +300,13 @@ final class FakeSocket: StreamSocket {
     func pong() {
         guard !heldPings.isEmpty else { return XCTFail("no ping is waiting") }
         heldPings.removeFirst().resume()
+    }
+
+    /// As the real ones: the pong keeps its place behind what was written before it.
+    func pingBehindMessages() async throws {
+        try await ping()
+        guard waiter == nil else { return }
+        try await withCheckedThrowingContinuation { pongs.hold($0, behind: inbox.count) }
     }
 
     func ping() async throws {
@@ -324,6 +341,7 @@ final class FakeSocket: StreamSocket {
     private func endPongs() {
         stuckSend?.resume(throwing: CancellationError())
         stuckSend = nil
+        pongs.fail(URLError(.cancelled))
         for t in pongTasks { t.callAgain(URLError(.cancelled)) }
         let failed = heldPings
         heldPings = []
@@ -523,9 +541,9 @@ enum Wire {
 /// Gives a started stream its snapshot and waits until its fence is down: the screen is current.
 @MainActor
 func catchUp(_ stream: TerminalStream, _ link: FakeLink) async {
-    // Before the HELLO the server has nothing to show, and the screen would be taken for its answer.
+    // What comes before the HELLO ends an early socket.
     let has = await eventually { link.sockets.last?.sent.isEmpty == false }
-    XCTAssertTrue(has, "no data socket")
+    XCTAssertTrue(has, "no data socket with a HELLO")
     link.sockets.last?.push(Wire.opening)
     let down = await eventually { !stream.isFenced }
     XCTAssertTrue(down, "the fence stayed up")

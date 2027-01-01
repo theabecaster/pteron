@@ -22,11 +22,13 @@ final class WeakRig {
         private(set) var watchWaits = 0
         /// Something came since the fence went up.
         private var moved = false
+        /// What came drew the same screen again.
+        var drawsTheSame = false
 
         init(_ rig: WeakRig, block: String) {
             clock = rig.clock
             stream = TerminalStream(control: rig.control, sessionID: "session:1", blockID: block)
-            let clock = rig.clock, start = ContinuousClock.now
+            let clock = rig.clock, link = rig.link
             let sleep: @MainActor (Duration) async -> Void = { await clock.sleep(seconds: $0 / .seconds(1)) }
             stream.sleep = sleep
             stream.handshakeSleep = sleep
@@ -37,7 +39,7 @@ final class WeakRig {
                 await sleep($0)
                 self?.watchWaits -= 1
             }
-            stream.now = { start + .seconds(clock.now.timeIntervalSinceReferenceDate) }
+            stream.now = { link.instant }
             stream.sink = self
             stream.onFenceNotice = { [weak self] in self?.notices.append($0) }
             stream.onActionFailed = { [weak self] in self?.notices.append($0) }
@@ -48,7 +50,7 @@ final class WeakRig {
         func streamGhosttySnapshot(_ part: GhosttySnapshotPart) -> Bool {
             moved = true
             if case .begin = part { snapshotsBegun += 1 }
-            if case .end = part { snapshotEnds.append(clock.now.timeIntervalSinceReferenceDate) }
+            if case .end(complete: true) = part { snapshotEnds.append(clock.now.timeIntervalSinceReferenceDate) }
             return true
         }
         func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) {
@@ -63,7 +65,7 @@ final class WeakRig {
             fence.append((up, clock.now.timeIntervalSinceReferenceDate))
             if up { moved = false }
         }
-        func streamShowsScreenItHeld() -> Bool { !moved }
+        func streamShowsScreenItHeld() -> Bool { drawsTheSame || !moved }
     }
 
     let clock = FakeControlClock()

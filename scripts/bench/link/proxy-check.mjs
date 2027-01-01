@@ -29,7 +29,7 @@ const ping = async (s) => { const t = clock(), a = bytes(s, 1); s.write('p'); re
 const upload = async (s, body) => { const t = clock(), a = bytes(s, 1); s.write(body); return await a - t; };
 const download = async (s, n) => { const t = clock(), a = bytes(s, n); s.write(`d${n}`); return await a - t; };
 
-for (const [profile, tls] of [['3g', 'off'], ['3g', 'charge'], ['edge', 'off'], ['k64', 'off'], ['fast', 'off']]) {
+for (const [profile, tls] of [['3g', 'off'], ['3g', 'charge'], ['3greal', 'off'], ['edge', 'off'], ['k64', 'off'], ['fast', 'off']]) {
   const p = PROFILES[profile], rtt = 2 * p.delay, proxy = await startProxy({ to: server.address().port, tls, profile });
   console.log(`-- ${profile}, TLS ${tls}`);
   /// What the line carries in so many seconds.

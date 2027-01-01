@@ -86,7 +86,8 @@ struct SocketWatch {
 
     /// How much longer than the link's round trip a pong may take with output in front of it, before it is old, as
     /// the program wrote on meanwhile; and before any pong was measured. It is asked for again, so often at most.
-    private static let late: Duration = .milliseconds(150), lateFirst: Duration = .milliseconds(300), mostRepeats = 2
+    static let late: Duration = .milliseconds(150)
+    private static let lateFirst: Duration = .milliseconds(300), mostRepeats = 2
     /// How long a question lasts at most (`Question.ends`).
     static let life: Duration = .seconds(60)
     /// How often a socket is asked again whose bytes come and whose pong doesn't.
@@ -226,6 +227,9 @@ struct SocketWatch {
         gone = gone ?? end
         return true
     }
+
+    /// The stream's own start took no longer than a ping would: what a first pong would have told of this socket.
+    mutating func measured(_ trip: Duration) { shortest = trip }
 
     mutating func routeChanged() { (shortest, measures) = (nil, sent + 1) }
 

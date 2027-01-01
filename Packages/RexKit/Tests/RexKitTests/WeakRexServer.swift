@@ -52,6 +52,8 @@ final class WeakRexServer {
     private var streams: [Stream] = []
     private var tickets: [[UInt8]: (client: String, block: String)] = [:]
     private var greeted: Set<ObjectIdentifier> = []
+    /// The one client whose size each pane has (`session.own_block`).
+    private var owners: [String: String] = [:]
     private var serial: UInt64 = 0
 
     // What it saw.
@@ -124,6 +126,10 @@ final class WeakRexServer {
             reply["payload"] = ["attached_sessions": named.map { ["session": ["session_id": $0] as JSONObject] as JSONObject }] as JSONObject
         }
         clients[c].sessions.formUnion(AttachWaits.attaches(method: method, payload: payload, answer: reply.obj("payload")))
+        for block in payload?["block_ids"] as? [String] ?? [] {
+            if method == "session.own_block" { owners[block] = clients[c].id }
+            if method == "session.disown_block", owners[block] == clients[c].id { owners[block] = nil }
+        }
         if method == "data.connect" {
             if clients[c].sessions.contains(payload?.str("session_id") ?? "") {
                 let ticket = number()
@@ -157,7 +163,8 @@ final class WeakRexServer {
         var client: JSONObject = ["id": id, "reconnect_token": next]
         if known != nil { client["resumed"] = true }
         socket.push(JSONCodec.data([
-            "type": "welcome", "protocol": "rex.control.v1", "api_revision": RexControl.apiRevision, "client": client,
+            "type": "welcome", "protocol": "rex.control.v1", "api_revision": RexControl.apiRevision,
+            "api_server_revision": RexControl.apiRevision, "client": client,
             "limits": ["max_message_bytes": 1 << 20] as JSONObject,
         ] as JSONObject))
     }
@@ -234,20 +241,22 @@ final class WeakRexServer {
     }
 
     /// A program in the pane writes `count` bytes now.
-    func write(_ count: Int, in block: String) {
-        for i in streams.indices where streams[i].block == block { add([UInt8](repeating: 0x2e, count: count), to: i) }
-    }
+    func write(_ count: Int, in block: String) { add([UInt8](repeating: 0x2e, count: count), to: block) { _ in true } }
 
-    /// The pane has another size now, which its client asked for.
-    func resize(cols: Int, rows: Int, in block: String) {
-        for i in streams.indices where streams[i].block == block {
-            add(Array("\u{1b}_rex1;\(streams[i].nonce);{\"type\":\"resize\",\"cols\":\(cols),\"rows\":\(rows),\"owner\":\"\(streams[i].client)\"}\u{1b}\\".utf8), to: i)
+    /// The pane's owner made it this wide, and every stream of it says so and whose size it is.
+    func resize(cols: Int, in block: String) {
+        let owner = owners[block] ?? "client:mac"
+        for s in streams where s.block == block {
+            let json = #"{"type":"resize","cols":\#(cols),"rows":24,"owner":"\#(owner)"}"#
+            add(Array("\u{1b}_rex1;\(s.nonce);\(json)\u{1b}\\".utf8), to: block) { $0 == s.nonce }
         }
     }
 
-    private func add(_ bytes: [UInt8], to i: Int) {
-        let from = streams[i].log.count
-        streams[i].log += bytes
-        if streams[i].speaks, let socket = streams[i].socket { say(from: from, of: i, on: socket, cut: messageBytes) }
+    private func add(_ bytes: [UInt8], to block: String, where isMeant: (UInt64) -> Bool) {
+        for i in streams.indices where streams[i].block == block && isMeant(streams[i].nonce) {
+            let from = streams[i].log.count
+            streams[i].log += bytes
+            if streams[i].speaks, let socket = streams[i].socket { say(from: from, of: i, on: socket, cut: messageBytes) }
+        }
     }
 }

@@ -212,7 +212,7 @@ final class AttachGatedFitTests: XCTestCase {
         XCTAssertNil(gone)
 
         // The wait ends without the attach (the connection dropped, or the cap): nothing is
-        // sent, then or later, and the claim goes.
+        // sent, and the claim goes, if the pool doesn't keep it for its release.
         let other = FakeFitTransport()
         let closed = FakeAttachGate(attached: true)
         var second: FitClaim? = FitClaim(transport: AttachGatedFitTransport(other) { await closed.mayCall() }, settle: {}, notYetPause: {})
@@ -233,7 +233,7 @@ final class AttachGatedFitTests: XCTestCase {
         XCTAssertEqual(other.calls, ["own", "resize 80x24"], "no disown, no take and no resize afterwards")
     }
 
-    func testADisownWaitsForTheAttachAndIsNotSentWhenTheWaitEndsWithoutIt() async {
+    func testADisownWaitsForTheAttachAndForTheNextConnectionWhenTheWaitEndsWithoutIt() async {
         let gate = FakeAttachGate(attached: true)
         let claim = makeClaim(gate)
         claim.request(cols: 80, rows: 24)
@@ -247,7 +247,7 @@ final class AttachGatedFitTests: XCTestCase {
         await settleMainActor()
         XCTAssertEqual(inner.calls, ["own", "resize 80x24", "disown"])
 
-        // The wait ends without the attach: nothing is sent, and nothing is asked again.
+        // The wait ends without the attach: nothing is sent on this connection.
         let other = FakeFitTransport()
         let closed = FakeAttachGate(attached: true)
         let second = FitClaim(transport: AttachGatedFitTransport(other) { await closed.mayCall() }, settle: {}, notYetPause: {})
@@ -259,5 +259,9 @@ final class AttachGatedFitTests: XCTestCase {
         closed.cancel()
         await settleMainActor()
         XCTAssertEqual(other.calls, ["own", "resize 80x24"], "no disown for a client the server has not attached")
+        closed.attach()
+        other.connect()
+        await settleMainActor()
+        XCTAssertEqual(other.calls, ["own", "resize 80x24", "disown"])
     }
 }

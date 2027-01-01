@@ -38,6 +38,46 @@ final class WeakReturnTests: XCTestCase {
         }
     }
 
+    /// A tab is left for another while its history comes anew over its old screen, and opened again at once. What was
+    /// typed as it was left is said to be dropped, and the rest is as if it had never been away.
+    func testATabThatIsLeftInTheMiddleOfItsLoadComesBackWhole() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.measured()
+        rig.server.snapshotBytes = 100_000
+        let pane = rig.pane, s = pane.stream, ends = pane.snapshotEnds.count
+        pane.drawsTheSame = true
+        s.restart()
+        await rig.until(20) { pane.snapshotsBegun == 2 }
+        s.send(text: "lost")
+        s.park()
+        XCTAssertEqual(pane.notices, [.stillReconnecting])
+        let other = rig.open("block:2")
+        await rig.clock.advance(by: 0.3)
+        other.stream.park()
+        s.unpark()
+        s.send(text: "k")
+        await rig.until(30) { s.isCurrent }
+        XCTAssertTrue(s.isCurrent)
+        XCTAssertFalse(s.loadsHistory)
+        await rig.clock.advance(by: 1)
+        XCTAssertEqual(pane.snapshotEnds.count, ends + 1, "the history is whole, once")
+        XCTAssertEqual(rig.server.typed.map(\.text), ["k"])
+        XCTAssertEqual(pane.notices, [.stillReconnecting])
+        XCTAssertEqual(rig.server.refusals, [], "no RESUME that is sure to be refused")
+        await rig.stop()
+    }
+
+    /// The end of a short snapshot is the arrival on a whole connection too: no pane's socket is asked.
+    func testAFirstVisitToAShortTabAsksNothing() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.measured()
+        let other = rig.open("block:2")
+        await rig.until(20) { other.stream.isCurrent }
+        XCTAssertTrue(other.stream.isCurrent)
+        XCTAssertEqual(rig.sockets(of: other).map(\.pings.count), [0])
+        await rig.stop()
+    }
+
     /// Nothing more comes on the control socket, nor for the second pane, while the first one is busy.
     /// Its bytes keep the control connection past the deadline; from there on each pane answers for
     /// itself.

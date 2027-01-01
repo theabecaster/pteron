@@ -11,6 +11,7 @@
 //   first          nothing saved, a new install: the tab of zz-link-a
 //   saved:<pane>   a cold launch with that tab saved from the launch before (`shell` is the first tab)
 //   switch:<pane>  a pane never opened, from another one, by its `rexduo:` link
+//   during:<pane>  the same right after the coloured pane showed its screen, while its history still loads
 //   back:<pane>    back to it after four other panes, which park it (`mount` says how it came)
 //   return:<s>     back from the background after that many seconds
 //   sample         two cold launches with a saved tab under `sample`, every millisecond for 4 s: the call trees of
@@ -85,6 +86,11 @@ const SCENARIOS = {
     const t = launch(); await mark('current', t, pane(kind).block); await mark('metadata', t); return t;
   },
   async switch(kind) { fresh(true); await settled(); return open(pane(kind, kind === 'shell' ? 1 : 0)); },
+  async during(kind) {
+    fresh(true); await settled();
+    const left = pane('colour'), t = clock(); sim('openurl', o.sim, link(left)); await mark('mount', t, left.block); await mark('ready', t, left.block);
+    return open(pane(kind, kind === 'shell' ? 1 : 0));
+  },
   async back(kind) {
     fresh(true); await settled(); if (kind !== 'shell') await open(pane(kind));
     for (const p of [pane('alternate'), pane('shell', 3), pane('shell', 4), pane('shell', 1)]) { await open(p); await sleep(1500); }
