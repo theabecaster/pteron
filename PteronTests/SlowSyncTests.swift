@@ -300,6 +300,68 @@ final class SlowSyncTests: XCTestCase {
         XCTAssertEqual(l.rig.fake.count("session.bootstrap"), 2)
     }
 
+    /// The background, and another sync, at each step of one with more reads than the gate has places: what had left
+    /// stays all that leaves. On a slow link, where the reads wait their turn, and on a fast one.
+    func testNoFurtherReadOfASyncLeavesInTheBackgroundOrOnceAnotherIsAskedFor() async throws {
+        // All that has left while the step's answers are out: the first call, 8 attaches, the creators on a fast link,
+        // three reads of 16 panes.
+        let steps: [(slow: Bool, step: String, out: Int)] = [
+            (true, "session.bootstrap", 1), (true, "session.attach", 1 + 4), (true, "\(Self.terminal).program_status", 1 + 8 + 4),
+            (false, "session.bootstrap", 1), (false, "session.attach", 1 + 8 + 1), (false, "\(Self.terminal).program_status", 1 + 8 + 1 + 48),
+        ]
+        for (slow, step, out) in steps {
+            for background in [true, false] {
+                let why = "\(slow ? "slow" : "fast"), \(step), \(background ? "the background" : "another sync")"
+                let l = try await Launch(tunnels: false), rig = l.rig
+                defer { l.stop() }
+                rig.setSessions((1...8).map { "session:\($0)" })
+                rig.fake.delay(step, seconds: 1)
+                rig.server.readNow()
+                if slow { l.connectOnCellular() } else { rig.server.start() }
+                let left = await eventually { rig.fake.requests.count >= out }
+                XCTAssertTrue(left, why)
+                if background { rig.server.enteredBackground() } else { rig.server.scheduleResync(after: 0) }
+                let sent = rig.fake.requests.count
+                rig.fake.delay(step, seconds: 0)
+                let ended = await eventually { background ? !rig.server.syncing : rig.fake.count("session.bootstrap") == 2 }
+                XCTAssertTrue(ended, why)
+                let all = rig.fake.requests.map(\.method)
+                XCTAssertEqual(background ? all.count : all.lastIndex(of: "session.bootstrap"), sent, why)
+                if background { rig.server.resume(fromBackground: true) }
+                let whole = await eventually { rig.server.agentsCurrent && !rig.server.syncing }
+                XCTAssertTrue(whole, why)
+                XCTAssertEqual(rig.server.views.count, 8, why)
+                XCTAssertEqual(rig.fake.count("session.bootstrap"), 2, why)
+            }
+        }
+    }
+
+    /// The ports' reads go on after their sync has ended, four at a time on every link. Those that wait their turn as
+    /// the background comes stay out, and the return's sync makes them.
+    func testThePortsThatWaitTheirTurnStayOutInTheBackground() async throws {
+        for slow in [true, false] {
+            let l = try await Launch(), rig = l.rig, ports = "\(Self.terminal).ports"
+            defer { l.stop() }
+            rig.setSessions((1...8).map { "session:\($0)" })
+            rig.fake.delay(ports, seconds: 1)
+            rig.server.readNow()
+            if slow { l.connectOnCellular() } else { rig.server.start() }
+            let out = await eventually { rig.fake.count(ports) >= 4 && rig.fake.count("client.keymap") == 1 && !rig.server.syncing }
+            XCTAssertTrue(out)
+            rig.server.enteredBackground()
+            let sent = rig.fake.count(ports)
+            XCTAssertLessThan(sent, 16)
+            rig.fake.delay(ports, seconds: 0)
+            let leftOut = await eventually { rig.server.portsRead.count == sent }
+            XCTAssertTrue(leftOut, "slow \(slow)")
+            XCTAssertEqual(rig.fake.count(ports), sent, "slow \(slow)")
+            rig.server.resume(fromBackground: true)
+            let whole = await eventually { rig.fake.count(ports) == 16 }
+            XCTAssertTrue(whole)
+            XCTAssertEqual(Set(rig.fake.calls(ports).compactMap { $0.str("block_id") }).count, 16, "each once")
+        }
+    }
+
     /// What is left of the wait goes over to the next connection until one has brought the tabs.
     func testADropBeforeTheTabsLeavesTheWaitAsItWas() async throws {
         let l = try await Launch()
@@ -324,12 +386,18 @@ final class SlowSyncTests: XCTestCase {
     func testAnEnterGoesAtEveryMomentOfASync() async throws {
         let l = try await Launch(), rig = l.rig
         defer { l.stop() }
+        rig.setStatus("block:2a", [GlanceActionsTests.waiting])
         func enter(_ when: String) async {
-            let channel = LiveActionChannel(rig.server), before = rig.fake.count("\(Self.terminal).write")
-            let statuses = await channel.statuses(session: "session:2", block: "block:2a")
-            XCTAssertEqual(statuses?["claude"]?.state, "working", when)
-            let delivery = await channel.write("\r", session: "session:2", block: "block:2a", within: 60) { true }
-            XCTAssertEqual(delivery, .delivered, when)
+            let before = rig.fake.count("\(Self.terminal).write")
+            var target = GlanceActionsTests.target
+            (target.session, target.block) = ("session:2", "block:2a")
+            var parts = GlanceActions.Parts()
+            (parts.readLimit, parts.leaveLimit, parts.answerLimit) = (60, 60, 120)
+            let actions = GlanceActions(parts: parts)
+            actions.enabled = { true }
+            actions.channel = { _, _ in LiveActionChannel(rig.server) }
+            let result = await actions.handle(GlanceActionsTests.action(target: target))
+            XCTAssertEqual(result, .sent, when)
             XCTAssertEqual(rig.fake.count("\(Self.terminal).write"), before + 1, when)
             XCTAssertTrue(rig.server.syncing, when)
         }
@@ -368,6 +436,68 @@ final class SlowSyncTests: XCTestCase {
         for method in ["program_status", "title", "process"] {
             let panes = rig.fake.calls("\(Self.terminal).\(method)").compactMap { $0.str("block_id") }
             XCTAssertEqual(panes.sorted(), ["block:1a", "block:1b", "block:2a", "block:2b", "block:3a", "block:3b"], method)
+        }
+    }
+
+    /// The first status read of a new pane fails, and it came while a later sync waited: it is asked once more all the same.
+    func testAPaneThatComesDuringALaterSyncsWaitKeepsItsSecondRead() async throws {
+        let l = try await Launch(), rig = l.rig, status = "\(Self.terminal).program_status"
+        defer { l.stop() }
+        func reads() -> Int { rig.fake.calls(status).filter { $0.str("block_id") == "block:3a" }.count }
+        l.showPane()
+        await rig.connect()
+        rig.server.control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
+        rig.server.scheduleResync(after: 0)
+        await l.steps.reached()
+        rig.failStatus(["block:3a"])
+        rig.fake.delay(status, seconds: 1)
+        rig.fake.send(event: "session_created", ["session": ["session_id": "session:3", "label": "new"] as JSONObject])
+        let shows = await eventually { rig.server.views["session:3"] != nil }
+        XCTAssertTrue(shows)
+        rig.server.readNow()
+        await l.steps.pass()
+        let first = await eventually { reads() == 1 }
+        XCTAssertTrue(first)
+        rig.failStatus([])
+        let second = await eventually { rig.server.currentMeta("block:3a")?.statuses["claude"] != nil }
+        XCTAssertTrue(second)
+        XCTAssertEqual(reads(), 2)
+    }
+
+    /// What is kept of single sessions while a question about them is out goes as soon as the sessions are settled, and
+    /// doesn't wait for other answers of the same work.
+    func testNothingIsKeptOfSessionsOnceTheyAreSettled() async throws {
+        /// An answer that never comes after the sessions are settled, and the work that waits for it.
+        let works: [(why: String, silent: String, start: @MainActor (Rig) -> Void)] = [
+            ("a sync", "server.whoami", { $0.server.scheduleResync(after: 0) }),
+            ("a new session", "\(Self.terminal).program_status", { rig in Task { await rig.server.createSession(label: "new") } }),
+            ("a session list", "\(Self.terminal).program_status", { rig in
+                rig.setSessions(["session:1", "session:2", "session:3"])
+                rig.fake.send(event: "session_moved", ["session_id": "session:1"])
+            }),
+        ]
+        for work in works {
+            let rig = try await Rig(revision: 18)
+            defer { rig.stop() }
+            rig.fake.reply("session.create", ["session_id": "session:3"])
+            rig.fake.reply("server.whoami", .error(code: "internal", status: 500))
+            await rig.connect()
+            rig.fake.forget()
+            rig.fake.reply(work.silent, .none)
+            work.start(rig)
+            let waits = await eventually { rig.fake.count(work.silent) >= 1 }
+            XCTAssertTrue(waits, work.why)
+            /// Goes on only while something is kept.
+            func mark() -> Int {
+                let now = rig.server.sessionNews.ask()
+                rig.server.sessionNews.answered(now)
+                return now
+            }
+            let before = mark()
+            rig.fake.send(event: "session_destroyed", ["session_id": "session:2"])
+            let gone = await eventually { !rig.server.sessions.contains { $0.id == "session:2" } }
+            XCTAssertTrue(gone, work.why)
+            XCTAssertEqual(mark(), before, work.why)
         }
     }
 
@@ -433,7 +563,6 @@ final class SlowSyncTests: XCTestCase {
         typealias Way = (why: String, ends: Bool, go: @MainActor (AppModel, ServerConnection) -> Void)
         let ways: [Way] = [
             ("the palette", true, { m, _ in m.front.palette.open(.anything, target: nil) }),
-            ("the agents and the sidebar", true, { m, _ in m.readEverythingNow() }),
             ("the link to whoever waits", true, { m, _ in m.openLink(DeepLink.waiting.url) }),
             ("another tab", false, { m, s in m.front.select(s, session: "s", window: "w") }),
             ("a tapped notification or widget row", false, { m, s in
@@ -485,6 +614,34 @@ final class SlowSyncTests: XCTestCase {
             let ended = v.ends ? await eventually { s.holdLeft == .zero } : await within(0.5) { s.holdLeft == .zero }
             XCTAssertEqual(ended, v.ends, v.why)
         }
+    }
+
+    @MainActor @Observable
+    fileprivate final class Mode { var value = SidebarMode.sessions }
+
+    private struct Sidebar: View {
+        @Bindable var mode: Mode
+        var body: some View { SidebarView(mode: $mode.value, onSelect: { _ in }) }
+    }
+
+    /// The person turns the sidebar to its other list.
+    func testAnotherModeOfTheSidebarEndsTheWait() async throws {
+        let name = "SlowSyncTests-\(UUID().uuidString)"
+        let d = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { d.removePersistentDomain(forName: name) }
+        let prefs = Prefs(defaults: d)
+        prefs.servers = [ServerConfig(name: "Desk", url: "https://desk.example.ts.net")]
+        let m = AppModel(prefs: prefs, connect: false)
+        m.startServer = { _ in }
+        m.rebuildServers()
+        let s = try XCTUnwrap(m.servers.first), mode = Mode()
+        let window = Hosted.window(Sidebar(mode: mode).environment(m).environment(m.front).environment(prefs))
+        defer { window.isHidden = true }
+        let early = await within(0.5) { s.holdLeft == .zero }
+        XCTAssertFalse(early)
+        mode.value = .agents
+        let ended = await eventually { s.holdLeft == .zero }
+        XCTAssertTrue(ended)
     }
 
     // MARK: The keymap

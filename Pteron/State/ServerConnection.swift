@@ -465,8 +465,9 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var holdSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// A sync on a slow link keeps the ports' reads for its end, whoever asks for them meanwhile.
     @ObservationIgnored var portsHeld = false
-    /// A sync has yet to ask for the panes' metadata: it asks for that of the panes that come meanwhile too.
-    @ObservationIgnored private var metaHeld = false
+    /// The panes that came while a sync has yet to ask for the panes' metadata, which it then asks for theirs
+    /// too. Nil at any other time.
+    @ObservationIgnored private var panesForSync: Set<String>?
 
     /// The person went for something a sync reads: it waits for no pane, on this connection or the one being made.
     func readNow() { holdLeft = .zero }
@@ -477,8 +478,12 @@ final class ServerConnection: Identifiable {
         control.state == .connected && (!control.suspended || control.policy.worksInBackground)
     }
 
-    /// Whether a sync on a slow link asks for anything more. Not when another was asked for, which takes its place.
-    private func goesOn(_ sync: Sync) -> Bool { sync.connection == connectionSerial && maySync && !syncAgain }
+    /// Whether a read the app makes by itself for connection `serial` may leave now. Not when another sync was
+    /// asked for: that one reads it again.
+    func mayRead(on serial: Int) -> Bool { serial == connectionSerial && maySync && !syncAgain }
+
+    /// Whether a sync asks for anything more: asked before each of its steps, and by what waited its turn at the gate.
+    private func goesOn(_ sync: Sync) -> Bool { mayRead(on: sync.connection) }
 
     /// Waits until no pane owes its first screen. False when the sync is to ask for nothing more.
     private func firstScreens(_ sync: Sync) async -> Bool {
@@ -1351,8 +1356,7 @@ final class ServerConnection: Identifiable {
 
     // One full read is under way at a time (`syncing`): its first call, the attaches, the sessions and tabs, on a slow
     // link the wait for the panes' screens, then the other reads. `finish` alone ends it. One asked for meanwhile
-    // (`syncAgain`) follows it, and on a slow link takes its place at the next step (`goesOn`), as a lost connection
-    // and the background end it there.
+    // (`syncAgain`) takes its place at the next step (`goesOn`), as a lost connection and the background end it there.
 
     /// Reads the whole server state and replaces the local copy with it.
     func bootstrap() async {
@@ -1366,7 +1370,7 @@ final class ServerConnection: Identifiable {
         // One that is due would read the same again.
         resyncTask?.cancel()
         resyncTask = nil
-        metaHeld = false
+        panesForSync = nil
         portsHeld = false
         touchedBlocks = []
         touchedSessions = []
@@ -1383,12 +1387,18 @@ final class ServerConnection: Identifiable {
 
     private func finish(_ sync: Sync) async {
         let connection = sync.connection, stale = sync.stale
+        var asked: Int? = sync.asked
+        /// What the sync says of the sessions is taken, or never will be.
+        func sessionsSettled() {
+            if let mark = asked { sessionNews.answered(mark) }
+            asked = nil
+        }
         defer {
-            sessionNews.answered(sync.asked)
+            sessionsSettled()
             // A later connection has a sync of its own.
             if connection == connectionSerial {
                 syncing = false
-                metaHeld = false
+                panesForSync = nil
                 portsHeld = false
                 if syncAgain { syncAgain = false; scheduleResync(after: 0.1) }
             }
@@ -1406,11 +1416,11 @@ final class ServerConnection: Identifiable {
             // its ticket and its first screen, and what does goes in the order it is missed.
             let slow = control.linkIsSlow && !isSample
             portsHeld = slow
-            metaHeld = true
+            panesForSync = []
             // Once per server process and revision, not on every sync: the list is about 70 KB.
             // Not awaited: what the sync shows doesn't wait for a list only entry points read.
             let readsCreators = capabilities.needsCreatorRead
-            if readsCreators, !slow { loadCreators() }
+            if readsCreators, !slow, goesOn(sync) { loadCreators { self.goesOn(sync) } }
             #if DEBUG
             // One line per sync, to count syncs and creator reads on a device or simulator.
             NSLog("CONTROL_SYNC creators=%@", readsCreators ? "read" : "kept")
@@ -1429,24 +1439,23 @@ final class ServerConnection: Identifiable {
             // Wi-Fi all at once.
             let shown = shownSession?()
             let ids = Self.shownFirst(list.map(\.id).filter { fresh[$0] == nil }, shown: shown) { $0 }
+            let read = ViewReads()
+            let attachOne: @MainActor (String) async -> Void = { [weak self] id in
+                guard let self, self.goesOn(sync) else { return }
+                read.asked += 1
+                if let v = await self.fetchView(id) { read.views[v.sessionID] = v }
+            }
             if gatesSync {
-                let read = ViewReads()
-                let serial = connectionSerial
-                await syncCalls.each(ids) { [weak self] id in
-                    // Not on a later connection: its own sync reads the sessions again.
-                    guard let self, serial == self.connectionSerial, self.control.state == .connected else { return }
-                    if let v = await self.fetchView(id) { read.views[v.sessionID] = v }
-                }
-                fresh.merge(read.views) { $1 }
+                await syncCalls.each(ids, attachOne)
             } else {
-                await withTaskGroup(of: SessionView?.self) { g in
-                    for id in ids { g.addTask { await self.fetchView(id) } }
-                    for await v in g { if let v { fresh[v.sessionID] = v } }
+                await withTaskGroup(of: Void.self) { g in
+                    for id in ids { g.addTask { await attachOne(id) } }
                 }
             }
-            // The connection was lost under the reads: what they lack says nothing about the
-            // server. The last screen stays, and the next connection's own sync replaces it.
-            guard connection == connectionSerial, control.state == .connected else { return }
+            fresh.merge(read.views) { $1 }
+            // The connection was lost under the reads, or not all of them left: what they lack says nothing
+            // about the server. The last screen stays, and the sync that follows replaces it.
+            guard connection == connectionSerial, control.state == .connected, read.asked == ids.count else { return }
             // Replace, don't merge. Sessions changed by events during the sync get one more read.
             // What reads the same is not set again: every reader of it would draw again.
             // What was heard meanwhile is newer than what the sync read.
@@ -1462,6 +1471,7 @@ final class ServerConnection: Identifiable {
             if entries != sessions { sessions = entries } else { sessionsConfirmed() }
             let next = held(fresh, server: Set(fresh.keys))
             if next != views { views = next } else { viewsConfirmed() }
+            sessionsSettled()
             layoutChanges = layoutChanges.filter { $0.value > sync.change }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
@@ -1473,7 +1483,6 @@ final class ServerConnection: Identifiable {
             // A sync means events may have been missed, a bar's removal among them: bars with
             // no report since the sync began go. A bar reported during the sync is live and stays.
             clearProgressBoxes(notSeenSince: sync.progressMark)
-            portsSynced()
             listed = true
             // Sessions and tabs are in: the app can show them while metadata loads.
             if !synced, control.state == .connected {
@@ -1481,37 +1490,44 @@ final class ServerConnection: Identifiable {
                 firstSynced?()
                 recovering = false
             }
+            guard goesOn(sync) else { return }
+            portsSynced()
             for sid in touchedSessions where there.contains(sid) { refreshView(sid) }
             if slow {
                 guard await firstScreens(sync) else { return }
             }
             // As they are now: of the panes that closed or came meanwhile too.
-            let blocks = views.values.flatMap { v in
+            let blocks: [(session: String, block: String)] = views.values.flatMap { v in
                 v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (v.sessionID, $0.id) }
             }
-            metaHeld = false
-            await loadMeta(Self.shownFirst(blocks, shown: shownSession?()) { $0.0 })
-            if stale == agentsStale, !syncAgain, control.state == .connected { agentsWereRead() }
+            let came = panesForSync ?? []
+            panesForSync = nil
+            let failed = await loadMeta(Self.shownFirst(blocks, shown: shownSession?()) { $0.session }, while: { self.goesOn(sync) })
+            guard goesOn(sync) else { return }
+            askNewAgain(blocks.filter { came.contains($0.block) }, failed: failed)
+            if stale == agentsStale { agentsWereRead() }
             if slow {
-                guard goesOn(sync) else { return }
                 portsHeld = false
                 // The ports follow the creators' list where it has to be read.
-                if capabilities.needsCreatorRead, creatorsTask == nil { loadCreators() } else { fillAllPorts() }
+                if capabilities.needsCreatorRead, creatorsTask == nil { loadCreators { self.goesOn(sync) } } else { fillAllPorts() }
                 async let hostsRead: Void = loadHosts()
                 async let platformRead: Void = loadPlatform()
                 await loadIdentity(r)
                 _ = await (hostsRead, platformRead)
-                guard goesOn(sync) else { return }
             } else {
                 await loadHosts()
+                guard goesOn(sync) else { return }
                 await loadPlatform()
+                guard goesOn(sync) else { return }
                 await loadIdentity(r)
             }
+            guard goesOn(sync) else { return }
             let status = r.obj("server_status")
             await keymap.load(ifNot: status?.str("instance_id"), hash: status?.obj("config")?.str("hash"))
+            guard goesOn(sync) else { return }
             lastError = nil
             // `stale`: the app may have left, or a gap shown, while this was read.
-            if stale == agentsStale, !syncAgain, control.state == .connected { wholeRead = connection }
+            if stale == agentsStale { wholeRead = connection }
             tellSynced()
         } catch {
             // Part of a refused call may have taken effect: no later sync is made for this client. One that shows
@@ -1561,20 +1577,24 @@ final class ServerConnection: Identifiable {
 
     /// Reads `block_creator.list` into `capabilities`: on the first sync with a server process at
     /// a revision, and when the server says the creators or the hosts changed. Of a burst of
-    /// calls only the newest one's answer is used.
-    func loadCreators() {
+    /// calls only the newest one's answer is used. `goesOn`: whether it may still leave once its turn comes.
+    func loadCreators(while goesOn: @escaping @MainActor () -> Bool = { true }) {
         let serial = connectionSerial
         creatorsRead += 1
         let read = creatorsRead
         creatorsTask = Task { [weak self] in
             guard let self else { return }
-            let r = self.gatesSync ? try? await self.syncCalls.run { try await self.control.call("block_creator.list") }
-                : try? await self.control.call("block_creator.list")
+            // Outer nil: it never left.
+            let ask: @MainActor () async -> JSONObject?? = {
+                guard serial == self.connectionSerial, goesOn() else { return nil }
+                return .some(try? await self.control.call("block_creator.list"))
+            }
+            let answer = self.gatesSync ? await self.syncCalls.run { await ask() } : await ask()
             guard read == self.creatorsRead else { return }
             self.creatorsTask = nil
-            // A read the connection dropped under says nothing about the server: what is known
-            // stays, and the next sync asks again.
-            guard serial == self.connectionSerial, self.control.state == .connected else {
+            // A read that never left, or that the connection dropped under, says nothing about the
+            // server: what is known stays, and the next sync asks again.
+            guard let r = answer, serial == self.connectionSerial, self.control.state == .connected else {
                 self.capabilities.creatorReadLost()
                 return
             }
@@ -1766,6 +1786,8 @@ final class ServerConnection: Identifiable {
     /// The views of one sync, as they are read.
     @MainActor private final class ViewReads {
         var views: [String: SessionView] = [:]
+        /// How many sessions were asked for.
+        var asked = 0
     }
 
     /// The creators of the blocks that aren't shells, by block: found once for a whole read, since
@@ -1783,8 +1805,14 @@ final class ServerConnection: Identifiable {
     /// `loadMeta` for new panes. One whose statuses couldn't be read, though its program is known,
     /// is asked for them once more: nothing else would until the next full read.
     func loadNewMeta(_ blocks: [(session: String, block: String)]) async {
-        guard !metaHeld else { return }
-        let failed = await loadMeta(blocks)
+        guard panesForSync == nil else {
+            panesForSync?.formUnion(blocks.map(\.block))
+            return
+        }
+        askNewAgain(blocks, failed: await loadMeta(blocks))
+    }
+
+    private func askNewAgain(_ blocks: [(session: String, block: String)], failed: Set<String>) {
         for b in blocks where failed.contains(b.block) && knownMeta[b.block]?.contains(.foreground) == true && !metaKnown(b.block) {
             rereadStatuses(b.session, b.block, isNew: true)
         }
@@ -1797,9 +1825,10 @@ final class ServerConnection: Identifiable {
     /// applied when it is in, then the rest. What a live event changed while the read was out is newer than the read's
     /// answer and is kept. Of the statuses that is the records the events named: with the answer's
     /// others every record is known, however often the status changes, and nothing is read again.
-    /// Returns the blocks whose statuses couldn't be read.
+    /// Returns the blocks whose statuses couldn't be read. `goesOn` is asked as each call's turn at the gate
+    /// comes: a pane whose calls didn't all leave stays as it was.
     @discardableResult
-    func loadMeta(_ blocks: [(session: String, block: String)]) async -> Set<String> {
+    func loadMeta(_ blocks: [(session: String, block: String)], while goesOn: @escaping @MainActor () -> Bool = { true }) async -> Set<String> {
         nextMetaRead += 1
         let read = nextMetaRead
         // Asked now: `applyMeta` tells an answer older than what was missed since.
@@ -1836,17 +1865,15 @@ final class ServerConnection: Identifiable {
         }
         let reads = parts(front, [.statuses, .title, .process]) + parts(others, [.statuses]) + parts(others, [.title, .process])
         await syncCalls.each(reads) { [weak self] r in
-            guard let self else { return }
+            // A read whose turn comes after its connection is gone is not sent on the next one, and the
+            // reads of that connection's own sync don't wait behind it.
+            guard let self, serial == self.connectionSerial, self.control.state == .connected, goesOn() else { return }
             var a = MetaAnswer()
             let creator = creators[r.block] ?? ""
-            // A read whose turn comes after its connection is gone is not sent on the next one:
-            // it counts as failed, and the reads of that connection's own sync don't wait behind it.
-            if serial == self.connectionSerial, self.control.state == .connected {
-                switch r.part {
-                case .statuses: a.statuses = await self.readStatuses(r.session, r.block, creator: creator)
-                case .title: a.title = await self.readTitle(r.session, r.block, creator: creator)
-                case .process: a.process = await self.readProcess(r.session, r.block, creator: creator)
-                }
+            switch r.part {
+            case .statuses: a.statuses = await self.readStatuses(r.session, r.block, creator: creator)
+            case .title: a.title = await self.readTitle(r.session, r.block, creator: creator)
+            case .process: a.process = await self.readProcess(r.session, r.block, creator: creator)
             }
             // The block's other reads may have answered meanwhile: only this part is taken.
             var now = answers.blocks[r.block] ?? MetaAnswer()
@@ -1934,10 +1961,10 @@ final class ServerConnection: Identifiable {
         var p: JSONObject = ["initial_windows": [["layout": ["block": ["flavor": "com.superlogical.terminal.shell"]]]]]
         if let label, !label.isEmpty { p["label"] = label }
         let asked = sessionNews.ask()
-        defer { sessionNews.answered(asked) }
-        guard let r = await act("create the session", session: nil, { try await self.control.call("session.create", p) }),
-              let id = r.str("session_id") else { return nil }
-        guard sessionMade(id, label: label ?? "", since: asked) else { return nil }
+        let id = await act("create the session", session: nil, { try await self.control.call("session.create", p) })?.str("session_id")
+        let isThere = id.map { sessionMade($0, label: label ?? "", since: asked) } ?? false
+        sessionNews.answered(asked)
+        guard let id, isThere else { return nil }
         await attach(id)
         return id
     }

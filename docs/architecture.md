@@ -645,8 +645,9 @@ writer.
       before the suspension. A pong within 5 s of its ping counts from the start. An attempt
       after that verdict goes at once, as after 2.5 s.
 
-    The connect deadline is 10 s (15 s), also when the path is reported only after the dial. Over SSH it and a data socket's handshake start again
-    while bytes come (`ProgressWait`), up to 30 s and 60 s in all. A computer that is off sends
+    The connect deadline is 10 s (15 s), also when the path is reported only after the dial:
+    the wait asks for it each time it looks. Over SSH it and a data socket's handshake start again
+    while bytes come (`ProgressWait`), up to 30 s and 60 s in all, whenever the path was reported. A computer that is off sends
     none, so an attempt to it ends as early as ever. The hold on a drop after a return
     (`ForegroundWake.grace`) is 5 s (8 s). One watchdog per connection, not a deadline per call
     (Slow calls and the watchdog, below). It neither waits nor fires in the background, and a
@@ -908,10 +909,16 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     and the next full read (a pull to refresh, a return, a gap in the events) is made over a new client.
 - **What is heard while a question is out is newer than its answer** (`SessionNews`, for a sync, a list
   and one session's view): a session that went stays gone, one that came stays, and of two views of a
-  session the one with the higher revision shows. A session list asked for after the sync began has the newer order.
-- **One full read at a time.** `ServerConnection.finish` alone ends it. One asked for meanwhile follows it; a return
-  to the front that wasn't in the background (Face ID, Control Center) is answered by the one under way; and one
-  that is due as another begins is dropped.
+  session the one with the higher revision shows. The question ends as the sessions are settled, and not with the
+  other reads of the same work. A session list asked for after the sync began has the newer order.
+- **One full read at a time.** `ServerConnection.finish` alone ends it. One asked for meanwhile takes its place; a
+  return to the front that wasn't in the background (Face ID, Control Center) is answered by the one under way; and
+  one that is due as another begins is dropped.
+- **A sync asks for nothing more once the connection or the foreground is lost, or another sync is asked for**, on
+  every link (`ServerConnection.goesOn`, asked before every step, and again when a call's turn comes at the gate; the
+  ports' reads, which outlast their sync, ask `mayRead`). What it has read whole still shows; the next connection's
+  sync, the return's or the other one reads everything. No sync begins in the background. What the person, the
+  watch or a notification asks for is no sync's read and goes at any moment.
 - **An open page of the computer is told only once the creators are known** whether the computer still makes
   tunnels (`tellForward`).
 - **On a slow link a sync's other reads wait for the first screens of the panes on screen**
@@ -930,12 +937,10 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     palette, the sidebar, the agents, the ports, the tent's board, the session popover, Jump to Waiting, Next Agent and a pull to
     refresh. Asked for before the wait, there is none. Another tab or pane is no reason: it is then the one on
     screen. It also ends when the link turns out to be fast.
-  - When the connection or the foreground is lost, or another sync is asked for, nothing more is sent
-    (`ServerConnection.goesOn`, asked before every step): the next connection's sync, the return's or the other
-    one reads everything. No sync begins in the background.
   - Then the reads go in the order they are missed: the panes' metadata, the creators' list, the ports, then
     hosts, version and whoami together, then the keymap. What closed during the wait isn't read, and
-    what came is read with the others.
+    what came is read with the others, and a new pane whose statuses can't be read then is asked once more, as at
+    any other time.
   - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
     after the other.
 - **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when

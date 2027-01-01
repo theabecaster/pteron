@@ -365,20 +365,22 @@ extension ServerConnection {
                 self.sessionListAgain = false
                 let generation = self.sessionListGeneration
                 let asked = self.sessionNews.ask()
-                defer { self.sessionNews.answered(asked) }
                 let r = try? await self.control.call("session.list")
+                let counts = serial == self.connectionSerial && generation == self.sessionListGeneration
+                let fresh = counts ? r.map { self.applySessionList($0, asked: asked) } : nil
+                self.sessionNews.answered(asked)
                 guard serial == self.connectionSerial else { return }
-                guard let r else {
+                guard r != nil else {
                     self.readFailed = true
                     return
                 }
-                guard generation == self.sessionListGeneration else { continue }
-                await self.applySessionList(r, asked: asked)
+                for id in fresh ?? [] { await self.attach(id) }
             }
         }
     }
 
-    private func applySessionList(_ r: JSONObject, asked: Int) async {
+    /// Returns the sessions that are new, which are still to be attached.
+    private func applySessionList(_ r: JSONObject, asked: Int) -> [String] {
         let hidden = hiddenSessions()
         let listed = r.arr("sessions").compactMap { s -> SessionEntry? in
             guard let id = s.str("session_id"), !hidden.contains(id) else { return nil }
@@ -393,7 +395,7 @@ extension ServerConnection {
         touchedSessions.formUnion(fresh)
         // All of them before the first wait: a sync may land in it.
         for id in fresh { sessionNews.noteCame(id) }
-        for id in fresh { await attach(id) }
+        return fresh
     }
 
     // MARK: Prompts
