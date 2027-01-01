@@ -510,24 +510,24 @@ final class StreamCurrentTests: XCTestCase {
     }
 
     /// The write that was out is answered while the app is away. What waits behind it stays until the return
-    /// has shown what the program wrote meanwhile.
+    /// has shown that the program wrote nothing meanwhile: what it wrote was on no screen.
     func testQueuedInputWaitsUnderAKeptFrame() async {
-        for same in [true, false] {
+        for came in [false, true] {
             notices = []
             let link = FakeLink()
             let (s, sink, _) = await current(link)
-            sink.screenItHeld = same
+            sink.screenItHeld = true
             link.held = [Self.write]
             s.send(text: "a")
             s.send(text: "\r")
             await settle()
             s.leftFront()
             XCTAssertFalse(s.isCurrent)
-            link.sockets[0].push([0x3f])
+            if came { link.sockets[0].push([0x3f]) }
             link.held = []
             link.release()
             await settle()
-            XCTAssertEqual(link.written, ["a"], "the question is on no screen yet")
+            XCTAssertEqual(link.written, ["a"], "a question would be on no screen yet")
             s.wake()
             await settle()
             XCTAssertEqual(link.written, ["a"])
@@ -535,9 +535,38 @@ final class StreamCurrentTests: XCTestCase {
             let down = await isDown(s)
             XCTAssertTrue(down)
             await settle()
-            XCTAssertEqual(link.written, same ? ["a", "\r"] : ["a"])
-            XCTAssertEqual(notices, same ? [] : [.paneChanged])
+            XCTAssertEqual(link.written, came ? ["a"] : ["a", "\r"])
+            XCTAssertEqual(notices, came ? [.paneChanged] : [])
         }
+    }
+
+    /// The fence showed as the pane left, and the frame hid a question. The return uncovers that, the person
+    /// answers it, and then the program is back at the screen the fence kept.
+    func testAnAnswerToWhatTheFrameHidIsRefused() async {
+        let link = FakeLink()
+        let (s, sink, _) = await current(link)
+        sink.screenItHeld = true
+        s.wake()
+        await settle()
+        s.leftFront()
+        link.sockets[0].push([0x3f])
+        s.screenFollows()
+        await settle()
+        s.wake()
+        s.send(text: "y")
+        XCTAssertEqual(notices, [.paneChanged])
+        link.sockets[0].push([0x61])
+        await settle()
+        while link.sockets[0].waitingPings > 0 {
+            link.sockets[0].pong()
+            await settle()
+        }
+        let down = await isDown(s)
+        XCTAssertTrue(down)
+        await settle()
+        XCTAssertEqual(link.written, [])
+        s.send(text: "z")
+        XCTAssertEqual(link.written, ["z"])
     }
 
     /// The first of those who waited types, or takes the screen away: the next one is asked about anew.

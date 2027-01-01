@@ -477,7 +477,9 @@ return has caught up (`AwayFrame`, `GhosttyTerminalView.holdWhileAway`).
   quiet return proves nothing about what the user sees. The host says when it keeps a frame
   (`TerminalStream.leftFront`): a quiet fence goes up that only the return's check takes down, so what waits
   behind a write that is out stays too. It goes then only
-  if the screen is still that frame (`GhosttyCore.showsHeldScreen`). It is asked only when input waits.
+  if the screen is still that frame (`GhosttyCore.showsHeldScreen`). It is asked only when input waits. Behind a
+  fence that showed already, whatever came under the frame ends it: the screen counts as another one
+  (`CatchUpFence.leftScreen`), and nothing is taken until the fence is down.
 - A pane that parks, warms, stops or leaves the screen drops it.
 
 ## A tab that moves

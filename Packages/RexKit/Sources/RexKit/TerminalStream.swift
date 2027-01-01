@@ -1311,8 +1311,13 @@ public final class TerminalStream {
     /// connection lets it (`mayOpen`), else with a fresh start. A socket that answers is live,
     /// and nothing happens.
     public func wake() {
+        // What the fence kept was on show until the frame covered it. Nobody saw what came since.
+        let hidChange = keptFrame && fence.isShown && fence.hasChanged
         checkSocket()
         keptFrame = false
+        guard hidChange else { return }
+        fence.leftScreen()
+        if inputWaits { dropWaiting(.paneChanged) }
     }
 
     /// The app leaves the front, or the pane's window does, and the host keeps this frame on show

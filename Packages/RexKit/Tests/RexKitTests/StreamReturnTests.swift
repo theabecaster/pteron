@@ -1066,15 +1066,17 @@ final class StreamReturnTests: XCTestCase {
         return (link, sink)
     }
 
+    /// What was typed before the pane left showed its fence, and what came since ends that without a look.
     func testAfterAKeptFrameInputGoesOnlyOverThatScreen() async {
         for typed in Typed.allCases {
             for dropped in [false, true] {
                 for same in [true, false] {
                     let (link, sink) = await returnFromAKeptFrame(typed, sameScreen: same, dropped: dropped)
                     let what = "\(typed), dropped: \(dropped), same screen: \(same)"
-                    XCTAssertEqual(link.written.contains("x"), same, what)
-                    XCTAssertEqual(notices, same ? [] : [.paneChanged], what)
-                    XCTAssertEqual(sink.screenAsked, 1, what)
+                    let goes = same && typed == .held
+                    XCTAssertEqual(link.written.contains("x"), goes, what)
+                    XCTAssertEqual(notices, goes ? [] : [.paneChanged], what)
+                    XCTAssertEqual(sink.screenAsked, typed == .held ? 1 : 0, what)
                 }
             }
         }
