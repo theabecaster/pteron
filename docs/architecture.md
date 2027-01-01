@@ -867,8 +867,34 @@ badge, no prompt, nothing made or sent until the tap.
 
 ### What a launch and a sync ask of the tunnel
 
-Everything here but the order of the first reads, the names, the news and the keymap, and what is said of a slow
-link, applies only on an expensive path (cellular or a hotspot), read from the same word the cellular deadlines go by (`RexControl.onExpensivePath`).
+Two words say what a link is, and each has its own uses:
+
+- **The path: `RexControl.onExpensivePath`**, cellular or a hotspot. It decides what costs data or money (warm panes,
+  the questions before a large transfer, New Task's look for agents), every deadline, and the order of a launch, which
+  comes before anything was measured. The measure below never changes a deadline: quick answers now say nothing of a hole
+  in the signal a moment later, and slow ones must not make a pane wait longer before it checks its own socket.
+- **The speed: `RexControl.linkIsSlow`**, for what is only held back so that the pane on screen comes first: the wait for
+  the first screens, the gate, the turns of unseen snapshots, the early picture. It is measured (`LinkSpeed`) by
+  round trips on the control socket, which are there anyway: the hello's answer, every call's, every ping's.
+  - Until a route was measured, cellular is slow and Wi-Fi is not. The first round trip on a connection or a route
+    decides, slow from 150 ms, and that is the hello's: a fast 5G is known to be fast at the welcome, before the sync
+    holds anything. Between connections the last verdict stays.
+  - One answer in under 100 ms ends a slow verdict, in that turn, and so do three in a row under 150 ms. A link that
+    was fast is slow only after three round trips one after another, over 5 s or more, with none under 150 ms and no
+    gap of more than 5 s between two: a busy main thread, one call that takes the server long, or a burst of answers
+    isn't the link.
+  - What may take long for another reason counts only when it is quick: an answer of 4 KB or more, what came while a
+    long answer was out or left before one was in, a timeout, and what a program or a person answers
+    (`client.perform`, `client.action`, `client.key`).
+  - Another route (`RexControl.pathChanged`) is measured at once, by one ping that ends no connection. Until it is
+    back a fast verdict stays only from one Wi-Fi to another. The first report of the path is no change of route, and
+    a lost path is no other kind of path.
+  - As the app leaves the front, and as it is back over a live connection, the count begins anew. On cellular a fast
+    verdict is gone, so the link is slow until one trip says otherwise; any other stays. The ping of the return can show a fast link and never a
+    slow one: the radio may still be waking.
+  - Times are taken where the socket calls back, before the main thread has its turn, and a question that left before
+    the route changed, on another socket or before the app was away doesn't count.
+
 Under a VPN such as Tailscale `NWPath.isExpensive` says no on cellular, so the phone's interfaces
 are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired interface leads out.
 
@@ -922,9 +948,7 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
 - **An open page of the computer is told only once the creators are known** whether the computer still makes
   tunnels (`tellForward`).
 - **On a slow link a sync's other reads wait for the first screens of the panes on screen**
-  (`ServerConnection.firstScreens`). Slow is one word, `RexControl.linkIsSlow`: an expensive path, or a
-  server that took 100 ms or longer to answer the hello, or the first ping sent after a change of route, until a call
-  is answered faster. The sync first makes the calls the tabs need (`session.attach` for the sessions its answer
+  (`ServerConnection.firstScreens`). The sync first makes the calls the tabs need (`session.attach` for the sessions its answer
   lacks) and shows them (`synced`). The creators' list, the panes' metadata and ports, the hosts, the version,
   whoami and the keymap wait, so none of them stands in front of a pane's ticket and its snapshot.
   - A pane's stream says whether its first screen is owed (`TerminalStream.owesFirstScreen`): from a fresh
@@ -947,28 +971,34 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   the sync's answer names the process and the file (`server_status.config.hash`) of the last whole
   read, asked by the same client at the same revision. The client counts because the server keeps
   the actions the app declares with this call by client. A server without a file, or one that named no client, is always asked.
-- **On cellular a sync's reads go four at a time** (`CallGate`, `ServerConnection.syncCalls`,
-  `ReconnectPolicy.syncCalls`): one `session.attach` for each session the sync's answer lacks, then `program_status`,
+- **On a slow link a sync's reads take turns** (`CallGate`, `ServerConnection.syncCalls`): four at a time on a new
+  connection or route and after a return, sixteen at most (`RexControl.callWidth`, `LinkSpeed.width`). The width doubles
+  each time as many reads as it lets through came back with none that waited behind the others (their trips differ by
+  100 ms at most), and halves when one did wait, in the turn that shows it. The next count then begins once none of its
+  reads is out: on a full link each read leaves as another is back, and they all take alike. Only this gate's own short
+  reads say so (`CallGate.isMeasured`), never another call or a long one such as an attach, and reads that came back
+  while a long answer was on its way, or after a large one they were asked before, don't count. So 3G has sixteen under way after two round trips of them, and a link of one bar,
+  where each answer waits for the one before, stays at four. They are: one `session.attach` for each session the sync's answer lacks, then `program_status`,
   `title` and `process` for each pane on screen, `program_status` for every other pane, their
   `title` and `process`, the creators' list, and each pane's `ports`. A pane's statuses are applied
   when they are in, its title and process when all three are. Whether a batch of reads is gated is asked once where
-  it starts (`gatesSync`), so a change of path in the middle leaves it as it began, and no read is
+  it starts (`gatesSync`), so a change in the middle leaves it as it began; the gate of a link that is fast by then is sixteen wide, and no read is
   left waiting. A read whose turn comes after its connection is gone is not sent on the next one.
   What the user does never waits at the gate.
-- **On Wi-Fi nothing goes through the gate**: every attach in one turn, then every pane's reads
+- **On a fast link nothing goes through the gate**, on Wi-Fi as on 5G: every attach in one turn, then every pane's reads
   in one turn, and the ports' reads at their own width of four (`portReadWidth`).
-- **On cellular the unseen panes of a host get their fresh snapshots one at a time**
+- **On a slow link the unseen panes of a host get their fresh snapshots one at a time**
   (`SnapshotTurns`, `TerminalStream.fullStart`): the fresh start of a pane that streams unseen
   (`TerminalStream.isOnScreen` false) takes a turn and starts when the one before has its
   snapshot. A pane on screen never takes a turn and never waits, and a pane that comes on screen
   while it waits starts then. A RESUME takes no turn. The turn is given back when the snapshot
   ends or fails, when the start fails, on `stop()`, `park()` and `restart()`, when the socket
-  drops, when the host dies and in the background; leaving cellular ends every turn; and a turn
+  drops, when the host dies and in the background; a link that is fast now ends every turn; and a turn
   ends by itself after the cellular connect deadline (15 s), with the stream left to go on beside
   the next (`StreamSnapshotTurnTests`).
-- **What cellular pays for the gate:** a sync of P panes, and S sessions its answer lacks,
-  takes about (S + 3 P) / 4 round trips for its reads instead of two, and the tabs show when every
-  session is read (`synced`), so about S / 4 round trips later, and at once when S is 0. Showing the tab on screen once its own
+- **What a slow link pays for the gate:** a sync of P panes, and S sessions its answer lacks,
+  takes about two round trips more than (S + 3 P) / 16 for its reads instead of two (60 reads: six or seven), and between
+  that and (S + 3 P) / 4 on a thin one. The tabs show when every session is read (`synced`), at once when S is 0. Showing the tab on screen once its own
   session is read is not built: it needs a second state beside `synced` checked by every reader,
   and a sync replaces the views whole, so a tab shown early could be taken away by the same sync.
 

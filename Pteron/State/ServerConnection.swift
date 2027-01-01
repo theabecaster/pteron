@@ -441,19 +441,18 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var knownMeta: [String: MetaFields] = [:]
     @ObservationIgnored var frontDoubts = FrontDoubts()
     func metaKnown(_ bid: String) -> Bool { knownMeta[bid]?.isSuperset(of: [.foreground, .statuses]) == true }
-    /// On cellular or a hotspot at most four of a sync's reads are under way at once
-    /// (`CallGate`): one call for each session, three for each pane and one for each pane's
-    /// ports don't go out in one turn there. On Wi-Fi nothing goes through it: a sync is as it
-    /// always was. What the user does never waits here.
-    @ObservationIgnored let syncCalls = CallGate()
+    /// On a slow link only so many of a sync's reads are under way at once (`CallGate`), four at first and as many as
+    /// the link shows that it takes (`RexControl.callWidth`, followed live): one call for each session, three for
+    /// each pane and one for each pane's ports don't go out in one turn there. On a fast link nothing goes
+    /// through it. What the user does never waits here.
+    @ObservationIgnored let syncCalls = CallGate(isMeasured: true)
     /// When predicted echo is on for this computer's panes: the round trip of the writes typing
     /// makes, shared by its panes because they share the control connection (`EchoGate`). It
     /// starts again on every connect and every change of route (`EchoGate.follow`).
     @ObservationIgnored let echoGate = EchoGate()
-    /// Whether reads that start now go through `syncCalls`: the path is cellular or a hotspot,
-    /// by the same word the cellular deadlines go by. Asked once where a batch of reads starts,
-    /// so a change of path in the middle leaves the batch as it began.
-    var gatesSync: Bool { control.onExpensivePath }
+    /// Whether reads that start now go through `syncCalls`. Asked once where a batch of reads starts: one that
+    /// began at the gate stays there when the link turns out to be fast, and the gate is then wide open.
+    var gatesSync: Bool { control.linkIsSlow }
     /// On a slow link a sync's reads for anything but the panes on screen wait for those panes' first
     /// screens: so much of the wait is left on this connection, or the one being made.
     @ObservationIgnored private(set) var holdLeft = ServerConnection.longestHold
@@ -744,6 +743,8 @@ final class ServerConnection: Identifiable {
         control.onAttempt = { LinkMarks.mark("dial"); reporter?.attempt($0) }  // PERF: the mark
         control.onDormant = { reporter?.wentDormant() }
         control.onNote = { reporter?.note($0) }
+        syncCalls.limit = control.callWidth
+        control.onCallWidth = { [weak self] in self?.syncCalls.limit = $0 }
         // No method reads a progress bar back: a dropped report clears it until the next one.
         router.on(blockEvent: "progress_report") { [weak self] _, bid in self?.dropProgress(bid) }
         // The list is read back.
@@ -958,8 +959,9 @@ final class ServerConnection: Identifiable {
             return
         }
         started = true
-        // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt.
-        tellPath(interfaceChanged: false)
+        // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt. One that isn't known
+        // yet is told when it is (`pathStarted`).
+        if network?.isKnown == true { tellPath(interfaceChanged: false) }
         LinkMarks.mark("connect")  // PERF
         // In this turn: at a launch the first layout of the window comes behind it, and takes long. Every welcome
         // starts a sync, and RexControl keeps retrying with backoff (`controlChanged`).
@@ -1438,8 +1440,8 @@ final class ServerConnection: Identifiable {
                 attachedOn[v.sessionID] = connection
             }
             // What the answer lacks is attached now: a session this app didn't know, or every one of a
-            // server that knows no names. The session on screen first. On cellular four at a time; on
-            // Wi-Fi all at once.
+            // server that knows no names. The session on screen first. On a slow link at the gate; on
+            // a fast one all at once.
             let shown = shownSession?()
             let ids = Self.shownFirst(list.map(\.id).filter { fresh[$0] == nil }, shown: shown) { $0 }
             let read = ViewReads()
@@ -1826,7 +1828,7 @@ final class ServerConnection: Identifiable {
 
     /// Reads status, title and process for the blocks, in their order, and replaces what we had
     /// for them: three calls for each block, each block applied when its three have answered.
-    /// On Wi-Fi every call goes out in one turn; on cellular four are under way at a time
+    /// On a fast link every call goes out in one turn; on a slow one they take turns at the gate
     /// (`syncCalls`): all three of the panes on screen, then every other pane's statuses, each
     /// applied when it is in, then the rest. What a live event changed while the read was out is newer than the read's
     /// answer and is kept. Of the statuses that is the records the events named: with the answer's

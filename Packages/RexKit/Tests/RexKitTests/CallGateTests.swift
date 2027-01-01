@@ -21,6 +21,7 @@ final class CallGateTests: XCTestCase {
 
     func testTheLimitIsFourAndIsThePolicys() {
         XCTAssertEqual(ReconnectPolicy.standard.syncCalls, 4)
+        XCTAssertEqual(ReconnectPolicy.standard.syncCallsMost, 16)
         XCTAssertEqual(CallGate().limit, 4)
         XCTAssertEqual(CallGate(limit: 0).limit, 1, "never a gate that lets nothing through")
     }
@@ -47,6 +48,28 @@ final class CallGateTests: XCTestCase {
         await all.value
         XCTAssertEqual(calls.started, Array(0..<10))
         XCTAssertEqual(gate.peak, 4)
+        XCTAssertEqual(gate.inFlight, 0)
+    }
+
+    /// The link shows that it takes more, or is another one, in the middle of a batch.
+    func testAnotherLimitCountsAtOnceForThoseThatWait() async {
+        let gate = CallGate(limit: 2), calls = Calls()
+        let all = Task { @MainActor in await gate.each(Array(0..<10)) { await calls.call($0) } }
+        let other = Task { @MainActor in await gate.run { await calls.call(100) } }
+        await turn()
+        XCTAssertEqual(calls.started, [0, 1])
+        gate.limit = 5
+        await turn()
+        XCTAssertEqual(calls.started.count, 5)
+        gate.limit = 1
+        for n in calls.open.dropLast() { calls.answer(n) }
+        await turn()
+        XCTAssertEqual(calls.started.count, 5, "those under way end first")
+        gate.limit = 100
+        await turn()
+        XCTAssertEqual(Set(calls.started), Set(Array(0..<10) + [100]), "none is stranded")
+        for n in calls.open { calls.answer(n) }
+        _ = await (all.value, other.value)
         XCTAssertEqual(gate.inFlight, 0)
     }
 

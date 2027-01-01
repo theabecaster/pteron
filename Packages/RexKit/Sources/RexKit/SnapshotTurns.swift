@@ -1,17 +1,16 @@
 import Foundation
 
-/// One fresh snapshot at a time for a host's unseen panes, on cellular. A pane's fresh start
-/// brings its whole screen and scrollback over the data socket. On a cellular path several of
-/// those at once share a thin link and the phone's tunnel with the pane the user is looking
-/// at, so there the fresh start of a pane that streams unseen takes a turn, in the order asked.
+/// One fresh snapshot at a time for a host's unseen panes, on a slow link. A pane's fresh start
+/// brings its whole screen and scrollback over the data socket. On a slow link several of
+/// those at once share it with the pane the user is looking at, so there the fresh start of a pane that streams unseen takes a turn, in the order asked.
 ///
 /// A pane on screen never takes a turn and never waits: it starts at once, whoever holds the
-/// turn, and a pane that comes on screen while it waits starts then. On Wi-Fi nobody takes a
-/// turn (`TerminalStream.fullStart` asks only on an expensive path, for an unseen pane).
+/// turn, and a pane that comes on screen while it waits starts then. On a fast link nobody takes a
+/// turn (`TerminalStream.fullStart` asks `RexControl.linkIsSlow`, for an unseen pane).
 ///
 /// A turn is always given back: by the stream when its snapshot ends or fails, when it stops,
 /// parks or restarts, when its socket drops, when the host dies and when the app goes to the
-/// background; when the path stops being expensive every turn ends (`openUp`); and whatever a
+/// background; when the link stops being slow every turn ends (`openUp`); and whatever a
 /// stream does, a turn ends by itself after `limit` seconds. That last one is no deadline on
 /// the snapshot: the stream goes on, and the next one starts beside it.
 @MainActor
@@ -58,7 +57,7 @@ final class SnapshotTurns {
         }
     }
 
-    /// The path is no longer expensive: nobody waits, and whoever asks next starts at once.
+    /// The link is no longer slow: nobody waits, and whoever asks next starts at once.
     func openUp() {
         held = nil
         deadline?.cancel()

@@ -50,11 +50,13 @@ Restoring the snapshot).
 
 - **When.** Where the computer's link is known to be slow (`EarlyPicture.linkIsSlow`, which `PaneView` takes from
   `RexControl.linkIsSlow`), at READY. Where it is known to be good, never. Where nobody knows (the control
-  connection is down, and not on cellular), the pane reads it off its own bytes (`HistoryPace`): first
+  connection is down and was not slow; or it is cellular with quick answers, which say nothing of how much it carries), the pane reads it off its own bytes (`HistoryPace`): first
   0.5 s after READY, then every 0.25 s, it is slow if less than 512 KB a second came since READY, counted
   as unpacked (a colored transcript on 3G unpacks to 384 KB a second). A look that is over 0.1 s late
   says nothing: the main thread was busy, and what came may still wait for it. So a link known to be good
   costs no timer, and one that nobody knows a timer that runs from READY to the snapshot's end.
+  A picture made because the link is slow is asked about once more before it shows: if the link is fast by then, only
+  the pane's own look brings it.
 - **One in the app** (`EarlyPictureTurn`; an image can take 48 MB): the active pane's, in the window in
   use, while it is seen (`TerminalHost.pictureFollowsUse`). It goes as the pane stops being that one.
   There is one try per snapshot, and a pane that isn't in use, or is off screen, under the agent board or
@@ -119,7 +121,8 @@ has sent no HELLO 5 s after its upgrade (REJECT `0x05`, close 1002), pinged or n
   start and counts toward no backoff.
 - A ticket refused with `conflict` keeps the socket open through the wait for the session's
   attach (Reconnect), for what is left of the 4 s; the ticket asked after the attach goes on it.
-  The age limit, the wait's cap and a cancelled wait close it.
+  The age limit, the wait's cap and a cancelled wait close it, and so does a start that has to
+  wait for another pane's snapshot (`SnapshotTurns`).
 - Any other ticket failure closes the socket at once, and the start fails.
 - `stop()`, `park()`, `restart()`, a newer start and the background close it. No socket outlives
   its start.
@@ -185,9 +188,9 @@ socket to a host whose control connection has no welcome; it waits on
   1013 (the server dropped the stream) or past the server's keep time.
 - **No RESUME for a stream whose client has left the server** (`ClientContinuity`). A control
   connection lost without a close frame leaves its client on the server for a while; the next
-  hello carries the last welcome's reconnect token, and a welcome with `resumed: true` continues
+  hello carries the last welcome's reconnect token, and a welcome whose `client` says `resumed: true` continues
   it, streams included. A welcome that gives another client ID or says `resumed: false` started a
-  new client (revision 18 leaves `resumed` out, so the ID decides). The server stops a departed
+  new client (Rex 1.0.1 leaves `resumed` out then, so the ID decides). The server stops a departed
   client's streams, so the RESUME is skipped and the fresh start follows at once.
   `RexControl.clientGeneration` counts clients; a stream notes it at its WELCOME and resumes only
   under the same one. A server that doesn't say changes nothing: the RESUME is tried. A fresh
@@ -225,8 +228,9 @@ socket to a host whose control connection has no welcome; it waits on
   again yet) waits for that attach and asks again the moment it is answered
   (`TerminalStream.awaitAttach`, `AttachWaits`), not every 250 ms. `RexControl` learns of an
   attach from the answer to its own `session.attach` or `session.bootstrap`, which lists the
-  sessions it attached; a new client is
-  attached to nothing.
+  sessions it attached. Every welcome starts with nothing attached, also where the client goes on after a gap:
+  a session closed and brought back meanwhile has nobody attached. `session_destroyed` ends the
+  session's attachment, and an attach asked before it counts for nothing.
   - The wait only waits: nothing is opened or asked until the ticket, which goes through the
     usual gate. The refused start's early socket stays open while young enough and takes the
     HELLO after the attach (Start, The early socket).

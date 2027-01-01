@@ -32,8 +32,9 @@ final class FloatSheetClaimTests: XCTestCase {
         host.frame = CGRect(origin: .zero, size: large.content.size)
         window.rootViewController?.view.addSubview(host)
         host.layoutIfNeeded()
-        await settleMainActor()
         let resizes = { transport.calls.filter { $0.hasPrefix("resize") } }
+        await eventually { !resizes().isEmpty }
+        await settleMainActor()
         XCTAssertEqual(resizes().count, 1, "the claim at Large")
 
         // Medium: the panes keep their bounds and take a cover for what is below the screen.

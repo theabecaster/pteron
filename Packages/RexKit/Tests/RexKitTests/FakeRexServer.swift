@@ -90,6 +90,8 @@ final class FakeRexServer: @unchecked Sendable {
     private var replies: [String: Reply] = [:]
     private var fallback: Reply = .error(code: "method_not_found", status: 404)
     private var delays: [String: Double] = [:]
+    private var holds: Set<String> = []
+    private var held: [() -> Void] = []
     private var handler: (@Sendable (Request) -> Reply?)?
     private var hellos: [JSONObject] = []
     private var helloBytes: [Int] = []
@@ -154,7 +156,8 @@ final class FakeRexServer: @unchecked Sendable {
     var answersData = true
     /// False: the welcome names no client. Set before `start()`.
     var namesClient = true
-    /// True: a hello with a token is given its client again, and the welcome says so. Set before `start()`.
+    /// True: a hello with a token is given its client again, and the welcome says so, inside `client` as Rex does.
+    /// Any other welcome leaves the word out, as Rex does for a token it doesn't know. Set before `start()`.
     var resumesClients = false
 
     /// The revision the next welcome names: the server was updated or downgraded.
@@ -170,6 +173,15 @@ final class FakeRexServer: @unchecked Sendable {
     func reply(_ method: String, _ result: JSONObject) { reply(method, .result(result)) }
     /// Answers to this method, "hello" for the welcome, leave that many seconds late. 0 answers at once again.
     func delay(_ method: String, seconds: Double) { queue.sync { delays[method] = seconds } }
+    /// The answers to these methods stay here until `release()`, which sends them in order and holds no more.
+    func hold(_ methods: [String]) { queue.sync { holds = Set(methods) } }
+    func release() {
+        queue.sync {
+            holds = []
+            for send in held { send() }
+            held = []
+        }
+    }
     /// What a method without an entry gets. A real server says `method_not_found`.
     func replyOtherwise(_ reply: Reply) { queue.sync { fallback = reply } }
     /// Asked first for every request; nil falls through to the table.
@@ -256,22 +268,18 @@ final class FakeRexServer: @unchecked Sendable {
                 let resumed = self.resumesClients && m["reconnect_token"] != nil
                 if !resumed { self.clients += 1 }
                 self.seq = 0
+                var client: JSONObject = ["id": "client:test-\(self.clients)", "reconnect_token": "t\(self.clients)"]
+                if resumed { client["resumed"] = true }
                 var w: JSONObject = [
                     "type": "welcome", "protocol": "rex.control.v1",
-                    "limits": ["max_message_bytes": self.maxMessageBytes] as JSONObject,
-                    "client": ["id": "client:test-\(self.clients)", "reconnect_token": "t\(self.clients)"] as JSONObject,
+                    "limits": ["max_message_bytes": self.maxMessageBytes] as JSONObject, "client": client,
                 ]
-                if self.resumesClients { w["resumed"] = resumed }
                 if !self.namesClient { w["client"] = nil }
                 if let r = self.revision { w["api_revision"] = r }
                 if let r = self.serverRevision { w["api_server_revision"] = r }
                 if let f = self.features { w["features"] = f }
                 let text = JSONCodec.encode(w)
-                if let late = self.delays["hello"], late > 0 {
-                    self.queue.asyncAfter(deadline: .now() + late) { self.sendText(c, text) }
-                } else {
-                    self.sendText(c, text)
-                }
+                self.answer(c, text, after: self.delays["hello"])
             case "request":
                 let req = Request(method: m.str("method") ?? "", payload: m.obj("payload") ?? [:])
                 self.received.append(req)
@@ -284,10 +292,10 @@ final class FakeRexServer: @unchecked Sendable {
                 case .none: self.receive(c); return
                 }
                 let text = JSONCodec.encode(out)
-                if let late = self.delays[req.method], late > 0 {
-                    self.queue.asyncAfter(deadline: .now() + late) { self.sendText(c, text) }
+                if self.holds.contains(req.method) {
+                    self.held.append { self.sendText(c, text) }
                 } else {
-                    self.sendText(c, text)
+                    self.answer(c, text, after: self.delays[req.method])
                 }
             default:
                 break
@@ -317,6 +325,11 @@ final class FakeRexServer: @unchecked Sendable {
         c.send(content: Data([0x81] + [UInt8](repeating: 0, count: 31)), contentContext: ctx, completion: .idempotent)
         receive(c)
         return true
+    }
+
+    private func answer(_ c: NWConnection, _ text: String, after late: Double?) {
+        guard let late, late > 0 else { return sendText(c, text) }
+        queue.asyncAfter(deadline: .now() + late) { self.sendText(c, text) }
     }
 
     private func sendText(_ c: NWConnection, _ text: String) {

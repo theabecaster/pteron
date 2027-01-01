@@ -78,8 +78,10 @@ struct PaneHostView: UIViewRepresentable {
         host.keymap = server.keymap
         // Nobody knows while the connection is down, except that cellular is slow.
         host.early.linkIsSlow = { [weak server] in
-            guard let control = server?.control, control.linkIsSlow || control.state == .connected else { return nil }
-            return control.linkIsSlow
+            guard let control = server?.control else { return nil }
+            if control.linkIsSlow { return true }
+            // Quick answers on cellular say nothing of how much it carries: the pane sees whether its history is late.
+            return control.state == .connected && !control.onExpensivePath ? false : nil
         }
         // Read when the pane checks its fit (`TerminalHost.checkFit`), never per frame.
         // Through the session the stream goes through now: a tab can move to another session.
