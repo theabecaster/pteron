@@ -357,6 +357,7 @@ public final class RexControl {
         generation += 1
         pingTimer?.cancel()
         pingOut = nil
+        endKept()
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         attachWaits.cancelAll()
@@ -595,7 +596,7 @@ public final class RexControl {
             }
             guard let self else { return }
             self.pingOut = nil
-            self.handleDrop(gen: gen, failure: .timedOut())
+            self.handleDrop(gen: gen, failure: .timedOut(), keeps: !shared)
         }
     }
 
@@ -715,10 +716,35 @@ public final class RexControl {
 
     // MARK: Retrying
 
+    /// The control socket that got no answer, and the end of its time.
+    private var kept: (socket: any ControlSocket, end: Task<Void, Never>)?
+    /// As long as Rex keeps a client that lost its connection.
+    private static let keepsFor: TimeInterval = 60
+
+    /// Leaves a silent socket open, for nothing but its silence. URLSession's `cancel()` sends a close frame,
+    /// and where only the way was gone for a while, that arrives with all the rest: the server then ends the
+    /// client and all its streams, which the next hello would have continued. Nobody hears of what still
+    /// comes on it (`generation`). It ends with the next welcome, `disconnect()`, the background, or after
+    /// `keepsFor`.
+    private func keep(_ socket: any ControlSocket) {
+        endKept()
+        kept = (socket, Task { [weak self, clock] in
+            await clock.sleep(seconds: Self.keepsFor)
+            if !Task.isCancelled { self?.endKept() }
+        })
+    }
+
+    private func endKept() {
+        kept?.end.cancel()
+        kept?.socket.cancel()
+        kept = nil
+    }
+
     /// The one place a failed or dropped socket is handled: once per generation, so a socket that
     /// fails several ways at once counts once and backs off once. `dialled` false: the attempt was
-    /// not made (`RexTransport.standstill`), so it says nothing about the host or the tunnel.
-    private func handleDrop(gen: Int, failure: ConnectionFailure, dialled: Bool = true, final: Bool = false) {
+    /// not made (`RexTransport.standstill`), so it says nothing about the host or the tunnel. `keeps`: the socket
+    /// said nothing, and is not cancelled yet (`keep`).
+    private func handleDrop(gen: Int, failure: ConnectionFailure, dialled: Bool = true, final: Bool = false, keeps: Bool = false) {
         guard gen == generation else { return }
         generation += 1
         pingTimer?.cancel()
@@ -726,7 +752,7 @@ public final class RexControl {
         let wasConnected = state == .connected
         welcomeDeadline?.cancel()
         welcomeDeadline = nil
-        task?.cancel()
+        if keeps, wantConnected, reconnectToken != nil, let task { keep(task) } else { task?.cancel() }
         task = nil
         attachWaits.cancelAll()
         failAll(RexError.local("connection lost"))
@@ -995,6 +1021,7 @@ public final class RexControl {
     public func enteredBackground() {
         suspended = true
         guard !policy.worksInBackground else { return }
+        endKept()
         // Nothing waits in the background: a stream that waited for its session's attach is told.
         attachWaits.cancelAll()
         awaitsVerdict = true
@@ -1347,6 +1374,7 @@ public final class RexControl {
                 return handleDrop(gen: generation, failure: ConnectionFailure(
                     domain: ConnectionFailure.rexDomain, code: code, message: "The server speaks \(m.str("protocol") ?? "no named protocol"), not \(Self.protocolName).", closeCode: code))
             }
+            endKept()
             // Before the new token and ID are taken: was a client to be continued, and is it gone?
             let sentToken = reconnectToken != nil
             let resumed = m["resumed"] as? Bool

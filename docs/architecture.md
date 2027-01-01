@@ -670,8 +670,10 @@ writer.
   it gets no answer, every data socket and tunnel connection to that host is dropped at once,
   with no close frame. A stream keeps its token and raises its fence as on any drop. Over SSH,
   and after a lost connection, the server keeps the client for 60 s and the stream resumes with
-  the welcome. Over HTTPS the app's cancel of a silent control socket sends a close frame. If that
-  arrives, it ends the client, and the pane starts again with a full snapshot. A close the server answered with leaves them alone.
+  the welcome. Over HTTPS the app's cancel of a control socket sends a close frame, which would end
+  the client if it arrived. So a socket that only fell silent is kept, one and unread, until the next
+  welcome, `disconnect()`, the background, or 60 s (`RexControl.keep`), and the streams resume there
+  too. A close the server answered with leaves them alone.
 - The watch's and a notification's one-shot channel makes one attempt for one user action and
   never retries, also when the connection drops during the action (`RexControl.triesOnce`). For the watch, with a server that is dormant or while the breaker is open, it opens nothing
   and answers as a connection that failed (`UnreachableActionChannel`). A button tapped on a notification
