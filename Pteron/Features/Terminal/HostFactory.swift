@@ -87,7 +87,9 @@ struct HostFactory {
         // The window that shows the pane, which may be another than the one it was made in.
         let place: @MainActor () -> WindowModel? = { [weak host, weak appWindow] in host?.windowPanes?.appWindow ?? appWindow }
         if block?.isShell == false {
-            host.blockActions = PaneBlockActions(server: server, sessionID: sessionID, blockID: blockID) { [id = server.id, sessionID, blockID] a in
+            host.blockActions = PaneBlockActions(server: server, sessionID: sessionID, blockID: blockID) { [weak stream, id = server.id, sessionID, blockID] a in
+                // Through the session the stream goes through now, as above.
+                let sessionID = stream?.sessionID ?? sessionID
                 place()?.palette.runServer(id, name: a.name, args: nil, title: a.title,
                                              target: GoToTarget(serverID: id, sessionID: sessionID, windowID: "", blockID: blockID))
             }

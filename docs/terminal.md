@@ -587,7 +587,7 @@ session (`TerminalHostPool.moved`). Only the session the stream and the pane's c
   named the old session and is dropped with the fence's notice. A request that had left is
   never sent again.
 - **Fit.** The claim stays; the size is the same, so the fresh size report needs no resize.
-  Files, sharing and ports go through the new session.
+  Files, sharing, ports and the actions of a pane that is no shell go through the new session.
 - **A failed move** (`moveFailed()`) leaves the stream where it was; an end that came meanwhile
   is treated as a drop (RESUME or fresh start).
 - **Another client's move** ends the streams first, with a close's status (4000). Where the

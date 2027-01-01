@@ -13,14 +13,15 @@ extension TerminalHost {
     func moveFailed() { stream.moveFailed() }
 
     /// The pane's tab is in `session` now: the stream opens once through it, keeping the screen
-    /// until the new snapshot (`TerminalStream.moved(to:)`), and the pane's files, sharing and
-    /// ports go through it. A claim the pane holds stays: the size is the same, so no resize.
+    /// until the new snapshot (`TerminalStream.moved(to:)`), and the pane's files, sharing,
+    /// ports and actions go through it. A claim the pane holds stays: the size is the same, so no resize.
     func moved(to session: String) {
         guard session != stream.sessionID else { return }
         files?.sessionID = session
         share?.sessionID = session
         ports?.sessionID = session
         changes?.sessionID = session
+        blockActions?.sessionID = session
         reobserve?()
         stream.moved(to: session)
     }

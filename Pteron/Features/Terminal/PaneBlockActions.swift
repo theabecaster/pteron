@@ -13,7 +13,8 @@ final class PaneBlockActions {
     static let most = 60
 
     let server: ServerConnection
-    let sessionID: String
+    /// The session the pane's stream goes through (`TerminalHost.moved(to:)`).
+    var sessionID: String { didSet { onChange?() } }
     let blockID: String
     let run: (BlockAction) -> Void
     /// The list came or changed: the key bar shows or drops its key.
