@@ -297,7 +297,7 @@ process at the soonest. On a good link the tab is live while that runs, and the 
   only for the fence and the place it was asked for in: if the stream fell behind meanwhile, also behind a fence nobody sees, if the
   pane moved, or the app was away, another one is asked for once the pane is current.
 - **As before, in 1.42 s and with the same animations:** with nothing live in time, with no computer, in a launch that
-  starts locked (Require Face ID), once another tab or pane was chosen, if only for a moment, and with a link, a
+  starts locked (Require Face ID), once another tab or pane was chosen or the launch's pane was gone, if only for a moment, and with a link, a
   notification or a request still to be opened (`AppModel.leavesLaunchTab`). The Core Animation fold, which stands in when
   Metal isn't ready, and the fade of Reduce Motion have one pace. A tab chosen after the hurry has begun changes nothing.
 - **One end**, on every path. What the splash holds back has one owner from the moment the splash hides the app

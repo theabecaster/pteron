@@ -322,6 +322,7 @@ final class WindowModel {
     /// so the empty state never draws in between. Changes elsewhere move nothing.
     func viewsChanged(on server: ServerConnection, old: [String: SessionView]) {
         guard let sel = selection, sel.serverID == server.id else { return }
+        launchLive.panesChanged()
         // The tab a launch picked has loaded: where Navigate Back comes back to.
         if navHistory.current == nil { noteVisit() }
         let now = server.views[sel.sessionID]

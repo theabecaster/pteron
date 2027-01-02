@@ -39,6 +39,7 @@ final class WindowPanes {
         host.setUnderSaved(false)
         host.setUnderSplash(false)
         hideKeyboard.set(key, shown: false)
+        appWindow?.launchLive.panesChanged()
     }
 
     /// The window whose panes these are.

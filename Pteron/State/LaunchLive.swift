@@ -42,16 +42,24 @@ final class LaunchLive {
         tell()
     }
 
+    /// The window's tabs or panes changed, if only for a moment: the pane may have gone.
+    func panesChanged() {
+        if isWaiting, pane != nil { _ = launchPane(appWindow.savedTabs.facts) }
+    }
+
+    /// The pane the launch opened. Once another one is the active one, or none, the splash takes its time.
+    private func launchPane(_ f: SavedTabs.Facts) -> TerminalHostPool.Key? {
+        let key = f.selection.flatMap { tab in
+            f.active.map { TerminalHostPool.Key(server: tab.serverID, session: tab.sessionID, block: $0) }
+        }
+        if pane == nil { pane = key }
+        if pane != key { end() }
+        return pane == key ? key : nil
+    }
+
     private func paneIsLive() -> Bool {
         let f = appWindow.savedTabs.facts
-        guard let tab = f.selection, let active = f.active else { return false }
-        let key = TerminalHostPool.Key(server: tab.serverID, session: tab.sessionID, block: active)
-        if pane == nil { pane = key }
-        guard pane == key else {
-            end()
-            return false
-        }
-        guard appWindow.saved == nil, !f.offline, !appWindow.isCovered, let host = appWindow.app.pool.host(for: key),
+        guard let key = launchPane(f), appWindow.saved == nil, !f.offline, !appWindow.isCovered, let host = appWindow.app.pool.host(for: key),
               host.windowPanes === appWindow.panes, let window = host.window, window === appWindow.uiWindow,
               host.hasLiveScreen, host.early.view == nil, host.early.leaving == nil else { return false }
         switch host.liveFrame {

@@ -433,6 +433,44 @@ final class LaunchLiveTests: XCTestCase {
         XCTAssertFalse(r.w.launchLive.isWaiting)
     }
 
+    /// Its session can't be read for a moment, or it is drawn as something else than a terminal.
+    func testAPaneThatIsGoneForAMomentTakesItsTime() async throws {
+        let none: [SessionView?] = [nil, SessionView(["revision": 2, "session_id": "work", "label": "work", "active_window_id": "w1", "windows": [
+            ["window_id": "w1", "layers": [["kind": "tiled", "blocks": [["block_id": "bw1", "creator_name": "com.superlogical.browser"] as JSONObject]] as JSONObject]] as JSONObject,
+        ]])]
+        for view in none {
+            try await checkItTakesItsTime {
+                let before = $0.server.views["work"]
+                $0.server.views["work"] = view
+                $0.server.views["work"] = before
+            }
+        }
+    }
+
+    func testATabThatAnotherWindowHadForAMomentTakesItsTime() async throws {
+        let r = try rig(), one = r.w, (host, display, word) = try await drawn(r)
+        let two = second(r), panes = WindowPanes(), key = TerminalHostPool.Key(server: r.server.id, session: "work", block: "bw1")
+        two.panes = panes
+        two.select(r.server, session: "work", window: "w1")
+        XCTAssertFalse(one.holdsTab)
+        panes.take(host, key: key)
+        two.select(r.server, session: "work", window: "w2")
+        r.panes.take(host, key: key)
+        display.show()
+        await pause()
+        XCTAssertEqual(word.told, 0)
+        XCTAssertFalse(one.launchLive.isWaiting)
+        r.app.windowList.sceneGone(two)
+    }
+
+    private func second(_ r: Rig, scene: String = "scene-2") -> WindowModel {
+        let w = WindowModel(app: r.app, later: true)
+        w.rooted = true
+        w.sceneID = scene
+        r.app.windowList.join(w)
+        return w
+    }
+
     func testALinkOrANotificationStillToBeOpenedTakesItsTime() async throws {
         try await checkItTakesItsTime { r in
             Task { await r.app.open(PushRoute(server: "https://attic-rex.tail1234.ts.net", sessionID: "x"), timeout: 1) }
