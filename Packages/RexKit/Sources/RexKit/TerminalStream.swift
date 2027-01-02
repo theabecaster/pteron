@@ -1420,12 +1420,45 @@ public final class TerminalStream {
     /// in the order it had without one, and fails where that would.
     private func openEarly() -> OpenedSocket? {
         dropEarly()
-        guard mayOpen, let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return nil }
+        guard mayOpen, let socket = try? dial() else { return nil }
         let opened = opens(socket, fresh: true)
         opened.listen()
         early = opened
         return opened
     }
+
+    /// The class of this stream's sockets while nobody has seen the pane and the link is slow.
+    public var aheadClass = SocketClass.background
+    /// Hears the class of each socket as it is dialled.
+    public var onDial: (@MainActor (SocketClass) -> Void)?
+
+    private func dial() throws -> any StreamSocket {
+        let kind = !wasShown && control.linkIsSlow ? aheadClass : .normal
+        let socket = try link.openDataSocket(subprotocol: "rex.data.terminal.v1", of: kind)
+        onDial?(kind)
+        dials += 1
+        if kind == .background { speakBeside() }
+        return socket
+    }
+    private var dials = 0
+
+    /// A background socket gives way only while something else left the phone by the same interface in the last 2 s
+    /// (xnu, `TCP_BG_SWITCH_TIME`). Without that it takes the whole line, and a key would find the queue it makes. So the
+    /// control connection pings while the history comes, until the pane is shown.
+    private func speakBeside() {
+        let dial = dials, sleep = besideSleep
+        Task { [weak self] in
+            while true {
+                await sleep(Self.besideEvery)
+                guard let self, dial == self.dials, !self.wasShown, self.loadsHistory else { return }
+                let link = self.link
+                Task { _ = await link.paceProbe() }
+            }
+        }
+    }
+    static let besideEvery: Duration = .milliseconds(1500)
+    /// Apart from `sleep`, which tests skip: this one would never end.
+    var besideSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     /// A socket as it opens. The one deadline of its handshake starts here, so an early one's covers the wait for
     /// the ticket too: the connect deadline of the path the phone is on (`RexControl.dataHandshakeWait`).
@@ -2493,7 +2526,7 @@ public final class TerminalStream {
         // the background, or before that connection's verdict after it. A host that is backing
         // off, dormant or held is asked by the control connection alone.
         guard mayOpen else { throw RexError.unsent("not connected") }
-        let socket = try link.openDataSocket(subprotocol: "rex.data.terminal.v1")
+        let socket = try dial()
         try await handshake(opens(socket, fresh: fresh), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot, isFirst: isFirst)
     }
 

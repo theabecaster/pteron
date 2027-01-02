@@ -698,6 +698,11 @@ is not a cold start.
   - **Memory.** A load needs a place and room for its terminal within the 96 MB, 8 MB while nobody knows its size. Two snapshots over
     4 MB come at once at most. After a memory warning nothing is loaded for 10 minutes.
   - **The computer's own reads** wait for the loads on a slow link (docs/architecture.md, Offline).
+  - **On a slow link its socket gives way** (`SocketClass.background`, the request's `networkServiceType`): the phone announces a
+    small window while the line has a queue, so a key needn't wait behind the load. The system does that only while something
+    else left by the same interface in the last 2 s, so the control connection pings every 1.5 s until the history is in or the
+    pane is shown. The class can't be changed later: a shown pane keeps the socket it has, and its next one is an ordinary
+    one. Over SSH all sockets share one connection, and nothing differs.
 - **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
   doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
   show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same

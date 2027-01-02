@@ -23,6 +23,8 @@ protocol StreamLink: AnyObject {
     /// A new socket to `GET /api/data` with `subprotocol`, before its handshake: a terminal stream
     /// (`rex.data.terminal.v1`) or a file's bytes (`rex.data.bytes.v1`).
     func openDataSocket(subprotocol: String) throws -> any StreamSocket
+    /// The same with a traffic class (`RexTransport.dataSocket`).
+    func openDataSocket(subprotocol: String, of kind: SocketClass) throws -> any StreamSocket
     /// Returns when the control connection answers a ping; throws when it isn't connected or
     /// fails first. An upload measures the queue it adds with it (`UploadPacer`).
     func ping() async throws
@@ -220,6 +222,12 @@ extension StreamSocket {
     public func pingBehindMessages() async throws { try await ping() }
 }
 
+extension StreamLink {
+    func openDataSocket(subprotocol: String, of kind: SocketClass) throws -> any StreamSocket {
+        try openDataSocket(subprotocol: subprotocol)
+    }
+}
+
 extension RexControl: StreamLink {
     var isConnected: Bool { state == .connected }
 
@@ -232,6 +240,10 @@ extension RexControl: StreamLink {
     func note(_ event: ConnectionEvent) { onNote?(event) }
 
     func openDataSocket(subprotocol: String) throws -> any StreamSocket {
+        try openDataSocket(subprotocol: subprotocol, of: .normal)
+    }
+
+    func openDataSocket(subprotocol: String, of kind: SocketClass) throws -> any StreamSocket {
         guard let transport else { throw RexError.local("invalid server address") }
         // The host's one gate, here so that no caller can go around it: no data socket without
         // the control connection's welcome, and no terminal stream in the background or, after
@@ -241,7 +253,7 @@ extension RexControl: StreamLink {
         guard state == .connected, subprotocol != "rex.data.terminal.v1" || !holdsData else {
             throw RexError.unsent("not connected")
         }
-        let socket = transport.dataSocket(subprotocol)
+        let socket = transport.dataSocket(subprotocol, of: kind)
         opened(socket)
         // Only terminal streams: a file's or a tunnel's bytes are not what the delay measures.
         guard !linkDelay.isZero, subprotocol == "rex.data.terminal.v1" else { return socket }

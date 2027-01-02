@@ -1,5 +1,13 @@
 import Foundation
 
+/// What the system is told of a socket's traffic.
+public enum SocketClass: String, Sendable {
+    case normal = "default"
+    /// It gives way: the phone announces a small window while the line has a queue, so that what the person does
+    /// needn't wait behind it (docs/terminal.md, Parking).
+    case background
+}
+
 /// How the sockets of one computer's connection are made. `RexControl` decides when a socket may
 /// open and what becomes of it (the gate, the generations, the deadlines, the retries); a
 /// transport only makes it. `URLSessionTransport` is every computer's that has an HTTPS address,
@@ -10,6 +18,8 @@ public protocol RexTransport: AnyObject {
     func controlSocket() -> any ControlSocket
     /// A data socket (`GET /api/data`) with a subprotocol, open and before its handshake.
     func dataSocket(_ subprotocol: String) -> any StreamSocket
+    /// The same with a traffic class, where each socket is a connection of its own. Otherwise the class means nothing.
+    func dataSocket(_ subprotocol: String, of kind: SocketClass) -> any StreamSocket
     /// What carries one browser's tunnel connections, with the host's deadline and gate
     /// (`TunnelSession`). Nil for a computer that has no tunnels.
     func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
@@ -39,6 +49,7 @@ public protocol RexTransport: AnyObject {
 }
 
 extension RexTransport {
+    public func dataSocket(_ subprotocol: String, of kind: SocketClass) -> any StreamSocket { dataSocket(subprotocol) }
     public var standstill: (any Error)? { nil }
     public func personAsks() {}
     public var heard: UInt64 { 0 }
@@ -93,8 +104,20 @@ final class URLSessionTransport: RexTransport {
         session.webSocketTask(with: base.appendingPathComponent("api/control"), protocols: ["rex.control.v1"])
     }
 
-    func dataSocket(_ subprotocol: String) -> any StreamSocket {
-        let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [subprotocol])
+    func dataSocket(_ subprotocol: String) -> any StreamSocket { dataSocket(subprotocol, of: .normal) }
+
+    func dataSocket(_ subprotocol: String, of kind: SocketClass) -> any StreamSocket {
+        let url = base.appendingPathComponent("api/data"), task: URLSessionWebSocketTask
+        if kind == .background {
+            // Only a request has a class, and a task made from one takes the subprotocol from its header.
+            // Never from a cache, as the system makes the other kind's request.
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue(subprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
+            request.networkServiceType = .background
+            task = session.webSocketTask(with: request)
+        } else {
+            task = session.webSocketTask(with: url, protocols: [subprotocol])
+        }
         task.maximumMessageSize = 1 << 20
         return URLSessionStreamSocket(task, arrivals: arrivals)
     }

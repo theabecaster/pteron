@@ -187,6 +187,12 @@ final class FakeLink: StreamLink {
     var onOpen: ((FakeSocket) -> Void)?
     /// The subprotocol of each socket opened, in order.
     private(set) var subprotocols: [String] = []
+    private(set) var classes: [SocketClass] = []
+
+    func openDataSocket(subprotocol: String, of kind: SocketClass) throws -> any StreamSocket {
+        classes.append(kind)
+        return try openDataSocket(subprotocol: subprotocol)
+    }
 
     func openDataSocket(subprotocol: String) throws -> any StreamSocket {
         subprotocols.append(subprotocol)
