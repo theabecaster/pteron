@@ -123,6 +123,25 @@ final class FitClaimTests: XCTestCase {
         XCTAssertNil(gone)
     }
 
+    /// The pool lets a pane's host go, and the same one is the pane's again before its release is through.
+    func testAClaimThatComesBackDuringItsReleaseWaitsForNobody() async {
+        transport.held = ["disown"]
+        let claim = makeClaim()
+        claim.request(cols: 80, rows: 24)
+        await settleMainActor()
+        claim.end()
+        await settleMainActor()
+        XCTAssertTrue(claim.isReleasing)
+        claim.follows(claim)
+        claim.request(cols: 60, rows: 20, reassert: true)
+        await settleMainActor()
+        transport.finish("disown")
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown", "own", "resize 60x20"])
+        XCTAssertEqual(claimed, ["80x24", "60x20"])
+        XCTAssertEqual(transport.mostInFlight, 1)
+    }
+
     func testAClaimLetGoWhileItSettlesSendsNothing() async {
         var claim: FitClaim? = makeClaim(settle: { [unowned self] in
             await withCheckedContinuation { self.settles.append($0) }

@@ -177,8 +177,10 @@ final class FitClaim {
     /// A call is out, or what it may own is given back later: the pane's next claim waits (`follows`).
     var isReleasing: Bool { working || waiting && owned }
 
-    /// The pane had another host, whose claim is not through (`isReleasing`).
+    /// The pane had another host, whose claim is not through (`isReleasing`). Nothing if it is this one, whose host the
+    /// pane has again: a claim makes one call at a time anyway.
     func follows(_ claim: FitClaim) {
+        guard claim !== self else { return }
         before = claim
         guard owned else { return }
         needsOwn = true
