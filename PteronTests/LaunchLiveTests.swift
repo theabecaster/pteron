@@ -19,6 +19,7 @@ final class LaunchLiveTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        letGoOfTheKeyboard()
         for h in hosts {
             h.evict()
             h.removeFromSuperview()
@@ -28,6 +29,16 @@ final class LaunchLiveTests: XCTestCase {
         window = nil
         let gone = await panes.cleared()
         XCTAssertTrue(gone, "LEAKCHECK \(name): \(panes.left) panes left")
+    }
+
+    /// UIKit keeps the last responder, and its pane with it, until another takes the keyboard.
+    private func letGoOfTheKeyboard() {
+        UIResponder.rexCurrentFirstResponder()?.resignFirstResponder()
+        let scratch = UITextField()
+        window.addSubview(scratch)
+        scratch.becomeFirstResponder()
+        scratch.resignFirstResponder()
+        scratch.removeFromSuperview()
     }
 
     @MainActor
