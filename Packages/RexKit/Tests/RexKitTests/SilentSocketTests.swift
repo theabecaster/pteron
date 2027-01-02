@@ -357,9 +357,10 @@ final class SilentSocketTests: XCTestCase {
         }
     }
 
-    /// The same as the key leaves: its answer is the control connection's to wait for, and that recovers only as its
-    /// pong's time is up. The pane's socket recovers sooner, and shows that the path lives.
-    func testALinkThatIsOutAsAKeyLeavesDropsNothing() async {
+    /// The same as the key leaves. Its answer is the control connection's to wait for, and that one's time is up before
+    /// it recovers: it is replaced, and the pane's socket with it. The key is in the program once all the same, and the
+    /// pane goes on where it was.
+    func testALinkThatIsOutAsAKeyLeavesKeepsTheKey() async {
         for shape in [LinkShape.threeG, .good] {
             for out in [8.0, 10, 12] {
                 let rig = WeakRig(.sockets, shape), what = "\(shape.oneWay) s, out for \(out) s"
@@ -369,10 +370,13 @@ final class SilentSocketTests: XCTestCase {
                 await rig.clock.advance(by: out)
                 rig.link.losesAll = false
                 await rig.clock.advance(by: 30)
-                XCTAssertEqual(rig.drops, [], what)
-                XCTAssertEqual(rig.sockets(of: rig.pane).count, 1, what)
                 XCTAssertEqual(typed(rig), ["a"], what)
+                XCTAssertEqual(rig.drops.count, 1, what)
+                XCTAssertEqual(rig.server.snapshots, 1, what)
                 XCTAssertTrue(rig.pane.stream.isCurrent, what)
+                rig.pane.stream.send(text: "b")
+                await rig.clock.advance(by: 1)
+                XCTAssertEqual(typed(rig), ["a", "b"], what)
                 await rig.stop()
             }
         }

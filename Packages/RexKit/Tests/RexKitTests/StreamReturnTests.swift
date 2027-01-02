@@ -660,9 +660,9 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(link.sockets[0].pings, pings + 1)
     }
 
-    /// A snapshot that ends after a return shows that the socket works: silence behind it has the long
-    /// patience.
-    func testASnapshotsEndTakesOverTheReturnsCheck() async {
+    /// A snapshot that ends after a return is progress like any other: a socket that is silent behind it has the
+    /// return's short time, and the check isn't begun anew.
+    func testASnapshotsEndLeavesTheReturnsCheckAsItIs() async {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
         s.restart()
@@ -672,12 +672,11 @@ final class StreamReturnTests: XCTestCase {
         await settle()
         link.sockets[1].push(Wire.opening)
         await settle()
-        // The wait that the return began.
+        // The wait that the return began, in the snapshot.
         log.release(typedLife)
         await settle()
         XCTAssertFalse(link.sockets[1].aborted)
-        // It has as long again.
-        log.release(typedLife)
+        log.release(s.wakeTimeout)
         let dropped = await eventually { link.sockets[1].aborted }
         XCTAssertTrue(dropped)
     }

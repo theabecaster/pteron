@@ -223,16 +223,18 @@ final class StreamCurrentTests: XCTestCase {
         }
     }
 
-    /// A return's patience is short. A connection that was lost after it says nothing about the socket.
-    func testAReconnectDoesNotInheritTheReturnsPatience() async {
+    /// A return's patience is short, and a control connection that was lost after it and is back gives the socket no
+    /// more of it.
+    func testAReconnectLeavesTheReturnsCheckAsItIs() async {
         let link = FakeLink()
         let (s, _, log) = await current(link)
         s.wake()
         await settle()
         await reconnect(link)
-        log.release(s.wakeTimeout)
-        await settle()
         XCTAssertFalse(link.sockets[0].aborted)
+        log.release(s.wakeTimeout)
+        let dropped = await eventually { link.sockets[0].aborted }
+        XCTAssertTrue(dropped)
     }
 
     /// The control connection is gone as the check looks for a sign of life: the check goes on, and ends.
