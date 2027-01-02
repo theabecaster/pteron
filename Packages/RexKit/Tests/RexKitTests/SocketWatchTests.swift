@@ -27,8 +27,6 @@ final class SocketWatchTests: XCTestCase {
         private(set) var wrong: [String] = []
         /// The first ping since the socket last showed that it lives, if it was typed at by then.
         private var typedSince: ContinuousClock.Instant?
-        /// The app was away since then: the control connection's word can end the socket a moment later.
-        private var isBack = false
         let start: ContinuousClock.Instant
 
         init() { start = now }
@@ -49,13 +47,13 @@ final class SocketWatchTests: XCTestCase {
                     pings.append((watch.pinged(now), now, answers))
                     pingsSent += 1
                     steps.append("ping \(Int(time.rounded()))")
-                    if typedSince == nil, watch.answered != nil { typedSince = now }
+                    if typedSince == nil, watch.isTyped { typedSince = now }
                 case .fence:
                     isFenced = true
                     steps.append("fence \(Int(time.rounded()))")
                 case .drop:
                     if paused || away { wrong.append("a drop while paused: \(paused), away: \(away)") }
-                    if let typedSince, !isBack, watch.answered != nil, now - typedSince < limits.patience { wrong.append("typed text had \(now - typedSince)") }
+                    if let typedSince, watch.isTyped, now - typedSince < limits.patience { wrong.append("typed text had \(now - typedSince)") }
                     isDropped = true
                     steps.append("drop \(Int(time.rounded()))")
                 }
@@ -103,7 +101,7 @@ final class SocketWatchTests: XCTestCase {
                 watch.textEnded(delivered: event == .answered, now)
             case .bytes:
                 watch.came(now)
-                (typedSince, isBack) = (nil, false)
+                typedSince = nil
             case .pong: pong(oldest: false)
             case .oldPong: pong(oldest: true)
             case .beside: beside += 1
@@ -121,15 +119,15 @@ final class SocketWatchTests: XCTestCase {
                 watch.wentAway()
             case .back:
                 away = false
-                if watch.isAway { watch.beginAnew(now) }
+                // A fence that is up is asked after again.
+                if watch.isAway { if isFenced { ask(.wake) } else { watch.beginAnew(now) } }
             case .wake:
-                isBack = isBack || away
-                away = false
+                (away, typedSince) = (false, nil)
                 ask(.wake)
             // Neither comes in the background.
-            case .late: if !away, watch.question == nil { ask(.wake) }
+            case .late: if !away, watch.question == nil { ask(.late) }
             case .reconnected: if !away { ask(.reconnect) }
-            case .verdict: watch.wordCame(now)
+            case .verdict: watch.wordCame(now, limits)
             }
             look()
         }
@@ -155,7 +153,7 @@ final class SocketWatchTests: XCTestCase {
             (.read, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.away, []),
             (.back, ["ping 3", "fence 6", "ping 6", "drop 23"]),
-            (.wake, ["ping 1", "drop 21"]),
+            (.wake, ["ping 1", "drop 4"]),
             (.late, ["ping 1", "drop 21"]),
             (.reconnected, ["ping 1", "drop 21"]),
         ]
@@ -179,7 +177,7 @@ final class SocketWatchTests: XCTestCase {
             (.pause, ["ping 3"]),
             (.read, ["ping 3", "fence 6", "ping 6", "drop 23"]),
             (.away, ["ping 3"]),
-            (.wake, ["ping 3", "ping 4", "drop 23"]),
+            (.wake, ["ping 3", "ping 4", "drop 7"]),
             (.late, ["ping 3", "ping 4", "drop 23"]),
             (.reconnected, ["ping 3", "ping 4", "drop 23"]),
         ]
@@ -360,38 +358,68 @@ final class SocketWatchTests: XCTestCase {
         XCTAssertEqual(b.pingsSent, 0)
     }
 
-    /// Typed text has its time over a return too. A return after a longer one has the moment of any return.
-    func testAReturnJudgesATypedSocketAtItsOwnTimeOrAMomentLater() {
-        for (away, drops) in [(1.0, 23.0), (60, 64.5)] {
-            var b = bench(.leaves, .answered, after: 4)
-            b.happens(.away)
-            b.pass(away)
-            b.happens(.wake, wordIsDue: true)
-            b.happens(.verdict)
-            while !b.isDropped, b.time < 200 { b.pass(0.1) }
-            XCTAssertEqual(b.time, drops, accuracy: 0.2)
-            XCTAssertEqual(b.wrong, [])
+    /// How long after this moment the socket is dropped.
+    private func dropsAfter(_ b: inout Bench) -> Double {
+        let from = b.time
+        while !b.isDropped, b.time - from < 100 { b.pass(0.1) }
+        XCTAssertEqual(b.wrong, [])
+        return b.time - from
+    }
+
+    /// Typed at or not, its ping out or not, away for a moment or for long, with a word of the control connection to
+    /// wait for or not.
+    func testAReturnDropsADeadSocketAsSoonWhateverWasTyped() {
+        for typed in [0.0, 1, 4, 7] {
+            for away in [1.0, 60] {
+                for (due, drops) in [(true, 0.5), (false, 2.5)] {
+                    var b = Bench()
+                    if typed > 0 { for e in [Event.leaves, .answered] { b.happens(e) } }
+                    b.pass(typed)
+                    b.happens(.away)
+                    b.pass(away)
+                    b.happens(.wake, wordIsDue: due)
+                    if due { b.happens(.verdict) }
+                    XCTAssertEqual(dropsAfter(&b), drops, accuracy: 0.15, "typed \(typed) s before, away for \(away) s, due: \(due)")
+                }
+            }
         }
     }
 
-    /// Whether or not its ping had left, and with or without a word of the control connection to wait for: a dead
-    /// socket goes as soon as one that nobody typed at.
-    func testAReturnAfterAWhileDropsATypedSocketAsSoonAsAnyOther() {
+    /// The control connection's word can be here before the pane is.
+    func testAReturnBehindTheWordDropsATypedSocketAsSoonAsAnyOther() {
         for typed in [0.0, 1, 4, 7] {
-            for (due, drops) in [(true, 0.5), (false, 2.5)] {
-                var b = Bench()
-                if typed > 0 { for e in [Event.leaves, .answered] { b.happens(e) } }
-                b.pass(typed)
-                b.happens(.away)
-                b.pass(60)
-                b.happens(.wake, wordIsDue: due)
-                if due { b.happens(.verdict) }
-                let back = b.time
-                while !b.isDropped, b.time < 200 { b.pass(0.1) }
-                XCTAssertEqual(b.time - back, drops, accuracy: 0.15, "typed \(typed) s before, due: \(due)")
-                XCTAssertEqual(b.wrong, [])
-            }
+            var b = Bench()
+            if typed > 0 { for e in [Event.leaves, .answered] { b.happens(e) } }
+            b.pass(typed)
+            for e in [Event.away, .verdict, .back, .wake] { b.happens(e) }
+            XCTAssertEqual(dropsAfter(&b), 2.5, accuracy: 0.15, "typed \(typed) s before")
         }
+    }
+
+    /// A message in the moment after the word is progress, and worth as much as at any return.
+    func testAMessageBehindTheWordGivesATypedSocketAReturnsTime() {
+        for typed in [0.0, 1, 4, 7] {
+            var b = Bench()
+            if typed > 0 { for e in [Event.leaves, .answered] { b.happens(e) } }
+            b.pass(typed)
+            b.happens(.away)
+            b.pass(60)
+            b.happens(.wake, wordIsDue: true)
+            b.happens(.verdict)
+            b.happens(.bytes)
+            XCTAssertEqual(dropsAfter(&b), 3, accuracy: 0.15, "typed \(typed) s before")
+        }
+    }
+
+    /// So is one before the word: what is under way behind it can take longer than the moment.
+    func testAMessageBeforeTheWordCountsToo() {
+        var b = Bench()
+        b.happens(.wake, wordIsDue: true)
+        b.pass(0.2)
+        b.happens(.bytes)
+        b.pass(0.2)
+        b.happens(.verdict)
+        XCTAssertEqual(dropsAfter(&b), 3, accuracy: 0.15)
     }
 
     func testAFailedPingEndsTheSocketWhateverComes() {
@@ -405,13 +433,12 @@ final class SocketWatchTests: XCTestCase {
             XCTAssertTrue(b.isDropped, event.rawValue)
         }
     }
-
     /// The next one was out already, and its pong on its way.
     func testNoPongCountsAndNoPingLeavesOnceOneFailed() {
         var b = bench(.wake, .reconnected)
         XCTAssertTrue(b.watch.failed(1, until: b.now + .milliseconds(500)))
         XCTAssertFalse(b.watch.leaves(2))
-        XCTAssertNil(b.watch.pingedForLife(b.now))
+        XCTAssertFalse(b.watch.mayShowLife)
         b = bench(.wake, .reconnected)
         XCTAssertTrue(b.watch.failed(1, until: b.now + .milliseconds(500)))
         b.happens(.pong)

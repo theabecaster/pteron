@@ -1385,7 +1385,7 @@ public final class TerminalStream {
     /// knows what the program wrote meanwhile.
     private func ask(after reason: SocketWatch.Reason) {
         guard live else { return }
-        raiseFence(quietly: reason != .wake)
+        raiseFence(quietly: !reason.isUrgent)
         // The view hears of a return before the control connection does, whose verdict decides then (`settle()`,
         // `hostDied()`).
         watch.ask(reason, now(), wordIsDue: control.awaitsVerdict)
@@ -1445,7 +1445,7 @@ public final class TerminalStream {
     }
 
     /// `resize`: the last one that was answered as the ping left.
-    private func pingEnded(_ number: Int, on socket: any StreamSocket, answered: Bool, since resize: (claim: Int, cols: Int, rows: Int)? = nil) {
+    private func pingEnded(_ number: Int, on socket: any StreamSocket, answered: Bool, since resize: (claim: Int, cols: Int, rows: Int)?) {
         guard runs(on: socket) else { return }
         if !answered {
             // `receive` hands out what came before that, then fails too and handles the drop. An `abort` now would
@@ -1463,10 +1463,11 @@ public final class TerminalStream {
     /// The control connection works, so a return that waited for its verdict is judged now, and one that nobody
     /// asked about yet is.
     private func settle() {
-        if returning, watch.isAway, fence.isUp, !fence.hasArrived, !stopped, owesNothing { ask(after: .wake) }
         returning = false
-        if watch.isAway, !control.suspended { watch.beginAnew(now()) }
-        watch.wordCame(now())
+        if watch.isAway, !control.suspended {
+            if fence.isUp, !fence.hasArrived, owesNothing { ask(after: .wake) } else { watch.beginAnew(now()) }
+        }
+        watch.wordCame(now(), limits)
         look()
     }
 
@@ -1502,7 +1503,7 @@ public final class TerminalStream {
     /// being checked goes on with that check.
     func controlLate() {
         guard snapshotState == .none, !resyncing, watch.question == nil else { return }
-        ask(after: .wake)
+        ask(after: .late)
     }
 
     /// The control connection got no answer to typed text for a while, and has asked whether the host is there. After
@@ -1511,9 +1512,8 @@ public final class TerminalStream {
     func showLife() {
         guard inFlight, textIsOut, control.dataHandshakeWait.heard() == 0, let socket = ws else { return }
         Task { [weak self] in
-            guard let now = self?.now(), self?.runs(on: socket) == true, let number = self?.watch.pingedForLife(now) else { return }
-            let answered = (try? await socket.ping()) != nil
-            self?.pingEnded(number, on: socket, answered: answered)
+            guard self?.runs(on: socket) == true, self?.watch.mayShowLife == true else { return }
+            try? await socket.ping()
         }
     }
 

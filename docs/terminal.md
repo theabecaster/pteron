@@ -252,7 +252,8 @@ socket to a host whose control connection has no welcome; it waits on
   wake until the socket has answered and the stream is quiet.
   - **Its own bytes keep it.** The pong comes behind all output already on the way, which on a slow
     link takes far longer than those waits. A socket that delivered since the last look has 2.5 s
-    more, for a minute in all (`SocketWatch.life`); then it is dropped, and the RESUME goes on.
+    more, for a minute in all (`SocketWatch.life`); then it is dropped, and the RESUME goes on. What came
+    before the control connection's answer counts at the first look.
   - **A snapshot is silent between its messages.** Rex cuts it every 65,536 bytes, and URLSession
     shows a message only when it is whole: 8 s each at 8 KB/s. While one is under way each of those
     waits is the connect deadline, 10 s (15 s on cellular) (`TerminalStream.limits`).
@@ -262,8 +263,9 @@ socket to a host whose control connection has no welcome; it waits on
     pong that comes while the app is away again lowers no fence. A pane that nobody shows is
     checked too, once the control connection has given its verdict.
   - A control connection that is replaced before its verdict gives it too: the 0.5 s start.
-  - Typed text that nothing came after has its own, longer time (below). What is left of it stays over a
-    return and a late pong; once it is over, or if it hadn't begun, a return has the moment of any other.
+  - Typed text that nothing came after has its own, longer time (below), which a late control pong leaves as it is.
+    A return ends it: whatever was typed before, and whether the pane or the control connection's answer comes
+    first, the socket has the return's own waits.
   - If the server started a new client, the old one's data socket is dropped at the welcome, behind
     the fence, even one that has answered: its stream is over.
   - The pong is asked for behind the messages (`StreamSocket.pingBehindMessages`): it counts once

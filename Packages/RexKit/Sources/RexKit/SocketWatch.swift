@@ -9,15 +9,19 @@ struct SocketWatch {
 
     /// What the fence waits for the socket's answer after.
     enum Reason {
-        /// The pane is back on show, or the control connection's pong is late: silence soon says that the socket
-        /// is dead. Else it has just worked.
+        /// The pane is back on show. What was asked or typed before gives its socket no time: silence soon says that it
+        /// is dead.
         case wake
-        /// A WELCOME, or the end of a snapshot or a screen read.
+        /// The control connection's pong is late. Silence says the same, but not where something was typed.
+        case late
+        /// A WELCOME, or the end of a snapshot or a screen read. The socket has just worked.
         case stream
         /// A control connection that was lost and is back.
         case reconnect
         /// Typed text that nothing came after, or the return of a pane whose socket was silent.
         case silence
+
+        var isUrgent: Bool { self == .wake || self == .late }
     }
 
     /// What is asked of the socket with the fence up, until a pong answers it.
@@ -29,15 +33,12 @@ struct SocketWatch {
         /// output. Time in which nobody reads doesn't count.
         var ends: Instant
         /// It was asked after typed text: nothing makes its time shorter, and it lasts while the socket's bytes come.
-        let isTyped: Bool
-        /// What a return that isn't judged yet waits for.
-        var word: Word
+        var isTyped: Bool
+        /// The control connection's word on the return is to come first.
+        var wordIsDue: Bool
         /// How often it was asked again because the pong was old.
         var repeats = 0
     }
-    /// The control connection's word is to come first, it has just come, or the return is judged without it. None: no
-    /// return, or one that was judged.
-    enum Word { case due, given, back, none }
 
     /// The times that depend on the link and the connection, as they are now: the silence that a checked socket may
     /// keep if it just worked, if it was typed at, if it was out of sight, and then once the control connection has
@@ -56,16 +57,14 @@ struct SocketWatch {
 
     /// A typed text has left and isn't answered, also over the end of a socket: how many messages had come as it left.
     private var textOut: UInt64?
-    /// When typed text was answered that nothing came after, and that no ping asks about yet. Once one does, it stays
-    /// until that one's pong.
+    /// When typed text was answered that nothing came after. Nil once the fence is up: the question has that then.
     private(set) var answered: Instant?
     private(set) var question: Question?
-    /// The pings without a pong, oldest first, with the messages that had come.
+    /// The pings without a pong that ask about what is open now, oldest first, with the messages that had come.
     private var pings: [(number: Int, left: Instant, messages: UInt64)] = []
-    /// The number of the last ping. Of the first one that asks about what is open now: of an older one only the pong is
-    /// waited for. And of the first one whose pong counts: what left before says nothing of a later question, or of
-    /// text that was answered since.
-    private var sent = 0, since = 0, counts = 0
+    /// The number of the last ping, and of the first one whose pong counts: what left before says nothing of a later
+    /// question, or of text that was answered since.
+    private var sent = 0, counts = 0
     /// Of the first one that measures this route: an older one may have gone another way, or waited until somebody read.
     private var measures = 0
     /// When the socket counts as dead, unless more came by then than this, here or on a connection that all sockets
@@ -99,9 +98,9 @@ struct SocketWatch {
     var mayAsk: Bool { !isPaused && !isAway && gone == nil }
     /// Something is asked, or will be.
     var isOpen: Bool { question != nil || answered != nil || gone != nil }
-    /// The pings that ask about what is open now.
-    private var asking: ArraySlice<(number: Int, left: Instant, messages: UInt64)> { pings.drop { $0.number < since } }
-    private var isTyped: Bool { answered != nil || question?.isTyped == true }
+    /// A ping may ask for a sign of life. Where another one is out, its pong is that.
+    var mayShowLife: Bool { mayAsk && pings.isEmpty }
+    var isTyped: Bool { question?.isTyped ?? (answered != nil) }
     /// A ping has left whose pong counts.
     private var isAsked: Bool { sent >= counts }
 
@@ -121,22 +120,22 @@ struct SocketWatch {
 
     /// The fence went up for `reason`. Only a ping from now on answers that.
     mutating func ask(_ reason: Reason, _ now: Instant, wordIsDue: Bool = false) {
-        let typed = isTyped, old = reason == .wake ? nil : question, isBack = reason == .wake && isAway
+        let typed = reason != .wake && isTyped, old = reason == .wake ? nil : question
         // A socket that nobody typed at has the whole time of the new question.
         if !typed { deadline = nil }
-        // One that waited for its word had its time until now.
-        let word = wordIsDue ? .due : question?.word == .due ? .given : isBack ? .back : question?.word ?? Word.none
         question = Question(reason: reason, began: old?.began ?? now, messages: old?.messages ?? messages,
-                            ends: old?.ends ?? now + Self.life, isTyped: typed, word: word)
-        counts = sent + 1
-        if isBack { (isAway, quiet) = (false, now) }
+                            ends: old?.ends ?? now + Self.life, isTyped: typed,
+                            wordIsDue: wordIsDue || question?.wordIsDue == true)
+        (answered, counts) = (nil, sent + 1)
+        if reason == .wake { (isAway, quiet) = (false, now) }
     }
 
-    /// The control connection has answered after the background.
-    mutating func wordCame(_ now: Instant) {
-        guard question?.word == .due else { return }
-        question?.word = .given
+    /// The control connection has answered after the background: a return that waited for that is judged from now on.
+    mutating func wordCame(_ now: Instant, _ limits: Limits) {
+        guard let open = question, open.wordIsDue else { return }
+        question?.wordIsDue = false
         quiet = now
+        if open.reason == .wake { deadline = (now + limits.grace, open.messages, beside) }
     }
 
     mutating func textLeft() { textOut = messages }
@@ -145,10 +144,13 @@ struct SocketWatch {
     /// for.
     mutating func textEnded(delivered: Bool, isPiece: Bool = false, _ now: Instant) {
         if delivered, textOut == messages, !isPiece {
-            // From here on the socket has the time of typed text.
-            if !isTyped { deadline = nil }
+            // From here on the socket has the time of typed text, but at a return.
+            if let open = question, open.reason != .wake, !open.isTyped {
+                question?.isTyped = true
+                deadline = nil
+            }
             // Where a ping already asks about earlier text, this one waits for its own.
-            if answered == nil || isAsked && !asking.isEmpty { answered = now }
+            if question == nil, answered == nil || isAsked { answered = now }
         }
         textOut = nil
         // What the text does to the screen comes behind its answer.
@@ -156,7 +158,7 @@ struct SocketWatch {
     }
 
     /// What was asked until now is no answer to anything from here on.
-    private mutating func forget() { (since, counts) = (sent + 1, sent + 1) }
+    private mutating func forget() { (pings, counts) = ([], sent + 1) }
 
     /// A message or a WELCOME came. A fence that is up still waits for the pong behind it.
     mutating func came(_ now: Instant) {
@@ -172,20 +174,15 @@ struct SocketWatch {
         return sent
     }
 
-    /// A ping leaves that asks nothing but a sign of life. Nil if it may not, or another one is out, whose pong is that.
-    mutating func pingedForLife(_ now: Instant) -> Int? {
-        guard mayAsk, pings.isEmpty else { return nil }
-        defer { forget() }
-        return pinged(now)
-    }
-
     /// Its turn has come, a moment later. False if it may not leave any more: then it never was, and what it was for
     /// asks anew.
     mutating func leaves(_ number: Int) -> Bool {
-        if mayAsk, number >= since { return true }
-        pings.removeAll { $0.number == number }
-        if !asking.contains(where: { $0.number >= counts }) { counts = sent + 1 }
-        return false
+        guard let i = pings.firstIndex(where: { $0.number == number }) else { return false }
+        if !mayAsk {
+            pings.remove(at: i)
+            counts = sent + 1
+        }
+        return mayAsk
     }
 
     /// The pong of this ping is here. Returns what it answers: the fence may go down. `isWhole`: the stream runs,
@@ -195,10 +192,8 @@ struct SocketWatch {
         let ping = pings[i], took = now - ping.left, isBehindOutput = ping.messages != messages
         let isLate = took > (shortest.map { $0 + Self.late } ?? Self.lateFirst)
         pings.removeFirst(i + 1)
-        guard number >= since else { return nil }
         (lastSign, quiet) = (now, now)
         deadline = nil
-        question?.word = .none
         if number >= measures, !isPaused, !isBehindOutput || took < shortest ?? .zero { shortest = min(shortest ?? took, took) }
         guard number >= counts else { return nil }
         if let open = question {
@@ -218,7 +213,7 @@ struct SocketWatch {
 
     /// This ping failed, and the socket with it. Nothing renews the time its reader has. False: nobody asked.
     mutating func failed(_ number: Int, until end: Instant) -> Bool {
-        guard asking.contains(where: { $0.number == number }) else { return false }
+        guard pings.contains(where: { $0.number == number }) else { return false }
         gone = gone ?? end
         return true
     }
@@ -228,9 +223,9 @@ struct SocketWatch {
 
     mutating func routeChanged() { (shortest, measures) = (nil, sent + 1) }
 
-    /// The app went to the background. What the socket says there says nothing of the return, which asks again.
+    /// The app went to the background. What was asked or typed until then is over for the socket: the return asks anew.
     mutating func wentAway() {
-        (isAway, gone) = (true, nil)
+        (isAway, question, answered, deadline, gone) = (true, nil, nil, nil, nil)
         forget()
     }
 
@@ -247,9 +242,10 @@ struct SocketWatch {
     /// Reading goes on, or the app is back and nobody has asked for it: the time until now was no silence.
     mutating func beginAnew(_ now: Instant) {
         (isAway, quiet, deadline, measures) = (false, now, nil, sent + 1)
-        guard question == nil, answered != nil else { return }
-        answered = now
-        forget()
+        if answered != nil {
+            answered = now
+            forget()
+        }
     }
 
     // MARK: What follows
@@ -257,48 +253,41 @@ struct SocketWatch {
     /// What to do now. Asked again after each step but the last. `beside`: what a connection that all sockets share
     /// has brought so far.
     mutating func next(_ now: Instant, _ limits: Limits, beside heard: UInt64) -> Step {
-        guard !isAway, gone != nil || !isPaused else { return .nothing }
+        guard !isAway else { return .nothing }
+        if let gone { return now >= gone ? .drop : .wait(gone) }
+        guard !isPaused else { return .nothing }
         if heard != beside, limits.history != nil { quiet = now }
         beside = heard
-        if gone == nil, question != nil, !isAsked, textOut == nil || asking.isEmpty { return .ping }
+        if question != nil, !isAsked, textOut == nil || pings.isEmpty { return .ping }
+        guard question?.wordIsDue != true else { return .nothing }
         judge(now, limits)
-        // What ends the socket, then what asks it.
-        var ends = [gone].compactMap { $0 }, asks: [Instant] = []
-        if gone == nil, question?.word != .due { ends = [deadline?.at, limits.history.map { quiet + $0 }].compactMap { $0 } }
-        if ends.contains(where: { now >= $0 }) { return .drop }
-        if gone == nil, limits.history == nil {
-            if question == nil, let answered {
-                if let asked = asking.first?.left {
-                    asks.append(asked + reply)
-                    if now >= asked + reply {
-                        ask(.silence, now)
-                        return .fence
-                    }
-                }
-                if !isAsked || asking.isEmpty { asks.append(answered + reply) }
+        var times = [deadline?.at, limits.history.map { quiet + $0 }].compactMap { $0 }
+        if times.contains(where: { now >= $0 }) { return .drop }
+        // A pong would come behind a snapshot.
+        if let answered, limits.history == nil {
+            let fence = pings.first.map { $0.left + reply }, own = isAsked ? nil : answered + reply
+            if let fence, now >= fence {
+                ask(.silence, now)
+                return .fence
             }
+            if let own, now >= own { return .ping }
+            times += [fence, own].compactMap { $0 }
         }
-        if asks.contains(where: { now >= $0 }) { return .ping }
-        return (ends + asks).min().map { .wait($0) } ?? .nothing
+        return times.min().map { .wait($0) } ?? .nothing
     }
 
     /// Sets the deadline of the first ping that is out, and a new one where the last has passed and something came.
     private mutating func judge(_ now: Instant, _ limits: Limits) {
-        guard !asking.isEmpty else { return deadline = nil }
-        let word = question?.word ?? Word.none, end = question?.ends
-        guard word != .due else { return }
-        if let old = deadline, word == .none {
+        guard !pings.isEmpty else { return deadline = nil }
+        var seen = messages
+        if let old = deadline {
             let cameHere = messages != old.messages, came = cameHere || beside != old.beside
-            guard now >= old.at, isTyped && cameHere || came && end.map({ now < $0 }) ?? true else { return }
+            guard now >= old.at, isTyped && cameHere || came && question.map({ now < $0.ends }) ?? true else { return }
+        } else if let open = question, open.reason == .wake {
+            seen = open.messages
         }
-        var at = now + (isTyped ? limits.typed : limits.patience)
-        // A return has a moment, as any time out of sight of a socket that nobody typed at. What is left of the time
-        // after typed text stays.
-        if isTyped ? word != .none : question?.reason == .wake {
-            at = max(deadline?.at ?? now, now + (word == .given ? limits.grace : limits.wake))
-        }
-        if !isTyped { at = min(at, end ?? at) }
-        deadline = (at, messages, beside)
-        question?.word = .none
+        var at = now + (isTyped ? limits.typed : question?.reason.isUrgent == true ? limits.wake : limits.patience)
+        if let open = question, !isTyped { at = min(at, open.ends) }
+        deadline = (at, seen, beside)
     }
 }

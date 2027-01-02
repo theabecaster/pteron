@@ -413,6 +413,33 @@ final class SilentSocketTests: XCTestCase {
         }
     }
 
+    /// Typed at, left, and back while the control connection lives. Whoever is told of the return first, the socket is
+    /// replaced a moment after that connection's answer, or after the return's own wait where the answer came before.
+    func testAReturnFindsADeadSocketThatWasTypedAt() async {
+        for (after, away) in [(2.0, 30.0), (4, 5), (7, 5)] {
+            for first in ["pane", "control", "answer"] {
+                let rig = await dead(), what = "\(first) first, typed \(after) s before, away for \(away) s"
+                rig.pane.stream.send(text: "a")
+                await rig.clock.advance(by: after)
+                rig.control.enteredBackground()
+                await rig.clock.advance(by: away)
+                if first == "pane" { rig.pane.stream.wake() }
+                rig.control.wake()
+                if first == "answer" { await rig.until(5, step: 0.02) { !rig.control.awaitsVerdict } }
+                if first != "pane" { rig.pane.stream.wake() }
+                await rig.until(5, step: 0.02) { !rig.control.awaitsVerdict }
+                let t0 = rig.time
+                await rig.until(30, step: 0.02) { rig.sockets(of: rig.pane)[0].isOver }
+                XCTAssertEqual(rig.time - t0, first == "answer" ? 2.5 : 0.5, accuracy: 0.1, what)
+                await rig.until(10) { rig.pane.stream.isCurrent }
+                XCTAssertTrue(rig.pane.stream.isCurrent, what)
+                XCTAssertEqual(typed(rig), ["a"], what)
+                XCTAssertEqual(rig.server.resumes, 1, what)
+                await rig.stop()
+            }
+        }
+    }
+
     // MARK: A pane that comes back warm
 
     /// As `TerminalHost.unwarm` calls it: `claims` as for a fitted pane whose claim lapsed.
