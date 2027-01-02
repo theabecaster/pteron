@@ -438,7 +438,8 @@ final class SpareSocketStreamTests: XCTestCase {
         }
     }
 
-    /// It ends in the turn the ticket comes: the HELLO isn't handed to it any more.
+    /// It ends in the turn the ticket comes. Whether the stream hears of that before it hands over the HELLO is open:
+    /// nothing leaves on it either way.
     func testOneThatEndsAsItsTicketComesIsAFreeMiss() async {
         let link = FakeLink()
         link.held = ["data.connect"]
@@ -451,7 +452,7 @@ final class SpareSocketStreamTests: XCTestCase {
         let live = await isLive(sink)
         XCTAssertTrue(live)
         XCTAssertEqual(stream.socketTimes.sockets, 2)
-        XCTAssertEqual(spare.given, 0)
+        XCTAssertEqual(spare.sent.count, 0)
         XCTAssertEqual(link.sockets.count, 1)
         XCTAssertEqual(link.count("data.connect"), 1, "the same ticket")
         XCTAssertEqual(log.backoffs, [])

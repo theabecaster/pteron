@@ -248,8 +248,9 @@ final class FakeSocket: StreamSocket {
     func send(_ data: Data) async throws {
         given += 1
         if case .fail = plan { throw URLError(.notConnectedToInternet) }
+        // URLSession answers what a socket that is over is given with its error.
+        guard !isOver else { throw URLError(.networkConnectionLost) }
         if case .opening = plan {
-            guard !isOver else { throw URLError(.networkConnectionLost) }
             try await withCheckedThrowingContinuation { opens = $0 }
         }
         sent.append([UInt8](data))
