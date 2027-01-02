@@ -26,6 +26,9 @@ final class WeakRexServer {
         var token: [UInt8]
         /// Everything the stream ever said: a RESUME goes on in it.
         var log: [UInt8]
+        /// How much of it was written to a socket. A RESUME that counts less is refused, whatever became of the
+        /// rest: Rex keeps only what it said since (1.0.1, measured).
+        var written = 0
         var socket: WeakSocket?
         /// Counts its sockets, so an old one's end says nothing about a new one.
         var turn = 0
@@ -36,6 +39,8 @@ final class WeakRexServer {
     private let clock: FakeControlClock
     /// The size of the whole reply to a method, where it isn't small.
     var replyBytes: [String: Int] = [:]
+    /// It turns every client away for good.
+    var admitsNobody = false
     /// The history in a new stream's snapshot.
     var snapshotBytes = 300_000
     /// Rex cuts what a stream has to say at once, a snapshot or what a RESUME missed, every so many bytes.
@@ -47,6 +52,8 @@ final class WeakRexServer {
     private var streams: [Stream] = []
     private var tickets: [[UInt8]: (client: String, block: String)] = [:]
     private var greeted: Set<ObjectIdentifier> = []
+    /// The one client whose size each pane has (`session.own_block`).
+    private var owners: [String: String] = [:]
     private var serial: UInt64 = 0
 
     // What it saw.
@@ -119,6 +126,10 @@ final class WeakRexServer {
             reply["payload"] = ["attached_sessions": named.map { ["session": ["session_id": $0] as JSONObject] as JSONObject }] as JSONObject
         }
         clients[c].sessions.formUnion(AttachWaits.attaches(method: method, payload: payload, answer: reply.obj("payload")))
+        for block in payload?["block_ids"] as? [String] ?? [] {
+            if method == "session.own_block" { owners[block] = clients[c].id }
+            if method == "session.disown_block", owners[block] == clients[c].id { owners[block] = nil }
+        }
         if method == "data.connect" {
             if clients[c].sessions.contains(payload?.str("session_id") ?? "") {
                 let ticket = number()
@@ -136,6 +147,7 @@ final class WeakRexServer {
     }
 
     private func hello(token: String?, on socket: WeakSocket) {
+        if admitsNobody { return socket.push(close: 4001) }
         let next = "token-\(welcomes.count + 1)"
         let known = token.flatMap { t in clients.firstIndex { $0.token == t } }
         let id: String
@@ -151,7 +163,8 @@ final class WeakRexServer {
         var client: JSONObject = ["id": id, "reconnect_token": next]
         if known != nil { client["resumed"] = true }
         socket.push(JSONCodec.data([
-            "type": "welcome", "protocol": "rex.control.v1", "api_revision": RexControl.apiRevision, "client": client,
+            "type": "welcome", "protocol": "rex.control.v1", "api_revision": RexControl.apiRevision,
+            "api_server_revision": RexControl.apiRevision, "client": client,
             "limits": ["max_message_bytes": 1 << 20] as JSONObject,
         ] as JSONObject))
     }
@@ -192,7 +205,9 @@ final class WeakRexServer {
             attach(socket, to: streams.count - 1, from: 0)
         } else {
             let count = b.dropFirst(17).reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-            guard let i = streams.firstIndex(where: { $0.token == key }), count <= streams[i].log.count else {
+            guard let i = streams.firstIndex(where: { $0.token == key }) else { return refuse(socket, 0x03) }
+            guard count >= streams[i].written, count <= streams[i].log.count else {
+                streams.remove(at: i)
                 return refuse(socket, 0x03)
             }
             resumes += 1
@@ -212,12 +227,13 @@ final class WeakRexServer {
         clock.after(beforeReplay) { [self] in
             guard let i = streams.firstIndex(where: { $0.nonce == nonce && $0.turn == turn && $0.socket === socket }) else { return }
             streams[i].speaks = true
-            say(streams[i].log[from...], on: socket, cut: Self.mostInAMessage)
+            say(from: from, of: i, on: socket, cut: Self.mostInAMessage)
         }
     }
 
-    private func say(_ bytes: ArraySlice<UInt8>, on socket: WeakSocket, cut: Int) {
-        var rest = bytes
+    private func say(from: Int, of i: Int, on socket: WeakSocket, cut: Int) {
+        streams[i].written = streams[i].log.count
+        var rest = streams[i].log[from...]
         while !rest.isEmpty {
             socket.push(Data(rest.prefix(cut)))
             rest = rest.dropFirst(cut)
@@ -225,11 +241,22 @@ final class WeakRexServer {
     }
 
     /// A program in the pane writes `count` bytes now.
-    func write(_ count: Int, in block: String) {
-        for i in streams.indices where streams[i].block == block {
-            let out = [UInt8](repeating: 0x2e, count: count)
-            streams[i].log += out
-            if streams[i].speaks, let socket = streams[i].socket { say(out[...], on: socket, cut: messageBytes) }
+    func write(_ count: Int, in block: String) { add([UInt8](repeating: 0x2e, count: count), to: block) { _ in true } }
+
+    /// The pane's owner made it this wide, and every stream of it says so and whose size it is.
+    func resize(cols: Int, in block: String) {
+        let owner = owners[block] ?? "client:mac"
+        for s in streams where s.block == block {
+            let json = #"{"type":"resize","cols":\#(cols),"rows":24,"owner":"\#(owner)"}"#
+            add(Array("\u{1b}_rex1;\(s.nonce);\(json)\u{1b}\\".utf8), to: block) { $0 == s.nonce }
+        }
+    }
+
+    private func add(_ bytes: [UInt8], to block: String, where isMeant: (UInt64) -> Bool) {
+        for i in streams.indices where streams[i].block == block && isMeant(streams[i].nonce) {
+            let from = streams[i].log.count
+            streams[i].log += bytes
+            if streams[i].speaks, let socket = streams[i].socket { say(from: from, of: i, on: socket, cut: messageBytes) }
         }
     }
 }

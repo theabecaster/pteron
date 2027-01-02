@@ -22,7 +22,8 @@ import Foundation
 ///    resize came back in the stream, while the program redraws for its new size. When that
 ///    resize changed the size (`resizeEchoed(changedSize:)`, `expectRedraw`) over a screen the
 ///    user saw, the quiet before the redraw's first byte is `redrawStart` (700 ms): an agent lays
-///    out its whole transcript before it reprints it, and a key must not land in that reprint;
+///    out its whole transcript before it reprints it, and a key must not land in that reprint. Once the
+///    stream has shown that no size changed (`expectsNoRedraw`), nothing is waited for;
 /// 4. the sink has parsed everything it was given (`drained`), and nothing came meanwhile.
 ///
 /// 3 is left out for a stream that never left its socket and brought nothing (`arrived(still:)`), and a
@@ -95,6 +96,10 @@ final class CatchUpFence {
     private var resized = false
     /// Output came since that resize: the redraw has begun.
     private var redrawing = false
+    /// `Timing.redrawStart` is over, and it has not.
+    private var redrawOverdue = false
+    /// Counts those waits: only the newest ends one.
+    private var redrawSerial = 0
 
     /// Counts fences: a wait begun under an older one does nothing.
     private(set) var epoch = 0
@@ -109,6 +114,8 @@ final class CatchUpFence {
     private var quietEpoch = -1
     /// Counts quiet waits: one that was started over gives way to the newer one.
     private var quietSerial = 0
+    /// The `activity` after which it was quiet for the whole wait.
+    private var quietSince = -1
     /// Counts the caps armed: only the newest lowers the fence (conditions 1 and 2 began to
     /// hold again, or our resize changed the size).
     private var capSerial = 0
@@ -143,7 +150,8 @@ final class CatchUpFence {
         hasLeftScreen = false
         moves = false
         echoed = false
-        resized = false
+        // A redraw that was waited for as the pane parked, or since then, is due until the same moment.
+        resized = exact && redrawMayBegin
         redrawing = false
         onShow?()
         noteActivity()
@@ -166,7 +174,7 @@ final class CatchUpFence {
         if !isShown {
             capSerial += 1
             lowerWhenDrained(epoch: epoch, cap: capSerial)
-        } else if still, !hasChanged, ready {
+        } else if still, !hasChanged, ready, !awaitsRedraw {
             lowerWhenDrained(epoch: epoch, activity: activity)
         }
     }
@@ -203,12 +211,25 @@ final class CatchUpFence {
 
     /// Our resize was applied while the fence is up and may have changed the size, though the
     /// stream can't show it: a fresh stream's snapshot already has the new size, and the
-    /// program's redraw comes after it. Waits for that redraw as for one the echo showed. A
-    /// resize to the size the pane had costs `redrawStart` once, with nothing lost.
-    func expectRedraw() {
-        guard !resized else { return }
+    /// program's redraw comes after it. Waits for that redraw as for one the echo showed. Applied while the pane is
+    /// parked, with no fence: the next one waits for what is left of the time (`show`), unless the redraw had begun
+    /// before. `said`: the stream says that size, so what had begun is the redraw for it.
+    func expectRedraw(said: Bool = false) {
+        guard isUp else {
+            if said, resized, redrawing { return }
+            (resized, redrawing) = (true, false)
+            return waitForRedraw()
+        }
+        guard !resized else {
+            if !redrawing { waitForRedraw() }
+            return
+        }
         awaitRedraw()
     }
+
+    /// It did not change the size after all, so the program has nothing to redraw: what is left to wait for is
+    /// what any return waits for. Told before the arrival.
+    func expectsNoRedraw() { resized = false }
 
     /// Only over a screen the user saw: a pane that opens has nothing to keep still, and its
     /// keys are not held.
@@ -216,10 +237,26 @@ final class CatchUpFence {
         guard isShown, overScreen else { return }
         resized = true
         redrawing = false
+        waitForRedraw()
         noteActivity()
         // The cap counts from here, at its own length: a pane that never goes quiet still
         // comes down.
         if ready { armCap() }
+    }
+
+    /// The redraw has `redrawStart` to begin, once, from the later of the resize's answer and its size in the stream.
+    /// Neither the arrival, another message nor a park starts that over.
+    private func waitForRedraw() {
+        redrawOverdue = false
+        redrawSerial += 1
+        let serial = redrawSerial, sleep = self.sleep, start = timing.redrawStart
+        Task { [weak self] in
+            await sleep(start)
+            guard let self, self.redrawSerial == serial, self.resized, !self.redrawing else { return }
+            self.redrawOverdue = true
+            // Else the quiet wait goes on, and ends with the fence.
+            if self.ready, self.quietSince == self.activity { self.lowerWhenDrained(epoch: self.epoch, activity: self.activity) }
+        }
     }
 
     /// The fence waits for the program's redraw for our resize (`expectRedraw`).
@@ -291,7 +328,8 @@ final class CatchUpFence {
     }
 
     /// One wait at a time: it starts over while bytes keep coming. `restart`: a new wait takes
-    /// the place of the one asleep (the redraw began during the long wait for it).
+    /// the place of the one asleep (the redraw began). A redraw that may still begin has a wait of its own
+    /// beside this one (`waitForRedraw`), and the later of the two lowers the fence.
     private func armQuiet(restart: Bool = false) {
         guard restart || quietEpoch != epoch else { return }
         quietEpoch = epoch
@@ -305,7 +343,8 @@ final class CatchUpFence {
                 guard self.epoch == mine, self.ready, self.quietSerial == serial else { break }
                 guard self.activity == seen else { continue }
                 self.quietEpoch = -1
-                self.lowerWhenDrained(epoch: mine, activity: seen)
+                self.quietSince = seen
+                if !self.redrawMayBegin { self.lowerWhenDrained(epoch: mine, activity: seen) }
                 return
             }
             // Only this fence's own, newest wait gives the place back: a newer one has armed its own.
@@ -313,12 +352,11 @@ final class CatchUpFence {
         }
     }
 
-    /// The quiet that lowers the fence: longer once our resize came back, while the program
-    /// redraws, and longest until that redraw has begun.
-    private var quietWait: Duration {
-        if resized, !redrawing { return timing.redrawStart }
-        return echoed ? timing.resizeQuiet : timing.quiet
-    }
+    /// The quiet that lowers the fence: longer once our resize came back, while the program redraws.
+    private var quietWait: Duration { echoed ? timing.resizeQuiet : timing.quiet }
+
+    /// No quiet lowers the fence until the redraw has begun, or is overdue.
+    private var redrawMayBegin: Bool { resized && !redrawing && !redrawOverdue }
 
     private func armCap() {
         capSerial += 1
@@ -343,7 +381,9 @@ final class CatchUpFence {
                 return
             }
             self.onLowering?()
-            if self.epoch == mine { self.down() }
+            guard self.epoch == mine else { return }
+            self.resized = false
+            self.down()
         }
     }
 

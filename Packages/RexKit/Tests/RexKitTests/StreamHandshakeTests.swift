@@ -67,13 +67,13 @@ final class StreamHandshakeTests: XCTestCase {
 
     /// A stream that is live with its screen current, then its data socket drops and the RESUME
     /// that follows gets no answer.
-    private func silentResume(_ link: FakeLink, cellular: Bool = false) async -> Rig {
+    private func silentResume(_ link: FakeLink, _ plan: FakeLink.SocketPlan = .silent, cellular: Bool = false) async -> Rig {
         let r = rig(link, cellular: cellular)
         r.stream.start()
         await catchUp(r.stream, link)
         link.sockets[0].push([1, 2, 3, 4, 5])
         await settle()
-        link.plans = [.silent]
+        link.plans = [plan]
         link.sockets[0].drop()
         let resuming = await eventually { link.sockets.count == 2 && link.sockets[1].isResume }
         XCTAssertTrue(resuming)
@@ -196,6 +196,149 @@ final class StreamHandshakeTests: XCTestCase {
         XCTAssertEqual(link.count("data.connect"), 1)
         XCTAssertEqual(TerminalStream.retryDelays, [.seconds(3), .seconds(6), .seconds(12), .seconds(24), .seconds(30)])
     }
+
+    // MARK: A socket that is ended while it opens, and says so to nobody
+
+    func testAResumeOnASocketThatNeverOpensIsTriedAgain() async {
+        let link = FakeLink()
+        let r = await silentResume(link, .stuck)
+        r.gate.pass()
+        let live = await eventually { r.sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        XCTAssertTrue(link.sockets[1].aborted)
+        XCTAssertEqual(link.sockets.count, 3)
+        XCTAssertEqual(link.sockets.last?.isResume, true)
+        XCTAssertEqual(r.log.backoffs.filter { $0 != .seconds(30) }, [.seconds(3)], "the pause after any failed start")
+        XCTAssertEqual(link.count("data.connect"), 1)
+    }
+
+    func testAStartOnASocketThatNeverOpensIsTriedAgain() async {
+        let link = FakeLink()
+        link.plans = [.stuck]
+        let r = rig(link)
+        r.stream.start()
+        let sent = await eventually { link.sockets.first?.isHello == true }
+        XCTAssertTrue(sent)
+        r.gate.pass()
+        let live = await eventually { r.sink.statuses.last == .live }
+        XCTAssertTrue(live)
+        XCTAssertTrue(link.sockets[0].closed)
+        XCTAssertEqual(link.sockets.count, 2)
+        XCTAssertEqual(link.count("data.connect"), 2, "a ticket is good once")
+        XCTAssertEqual(r.log.backoffs.filter { $0 != .seconds(30) }, [.seconds(3)])
+    }
+
+    /// Nothing holds a stream that is over: not its deadline, and not a `send` that never returns.
+    func testAStoppedStreamIsNotKeptByASocketThatNeverOpens() async {
+        let link = FakeLink()
+        link.plans = [.stuck]
+        let control = RexControl(address: "http://127.0.0.1:9", client: ClientInfo(name: "test", version: "0", label: "test"))
+        var stream: TerminalStream? = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: "block:test")
+        let gate = DeadlineGate()
+        stream?.handshakeSleep = gate.sleep
+        stream?.start()
+        let sent = await eventually { link.sockets.first?.isHello == true }
+        XCTAssertTrue(sent)
+        weak let gone = stream
+        stream?.stop()
+        stream = nil
+        let freed = await eventually { gone == nil && gate.waiting == 0 }
+        XCTAssertTrue(freed)
+        XCTAssertTrue(link.sockets[0].closed)
+    }
+
+    /// Whatever moves the stream on ends the deadline with the handshake, and the socket as it means to.
+    func testParkStopAndRestartEndTheDeadlineAtOnce() async {
+        let ways: [(String, aborts: Bool, (TerminalStream) -> Void)] = [
+            ("park", true, { $0.park() }), ("stop", false, { $0.stop() }), ("restart", false, { $0.restart() }),
+        ]
+        for (name, aborts, end) in ways {
+            let link = FakeLink()
+            let r = await silentResume(link, .stuck)
+            link.held = ["data.connect"]
+            link.defaultPlan = .silent
+            let asked = r.gate.asked.count
+            end(r.stream)
+            let ended = await eventually { r.gate.waiting == r.gate.asked.count - asked }
+            XCTAssertTrue(ended, "\(name): \(r.gate.waiting) deadlines wait")
+            XCTAssertEqual(link.sockets[1].aborted, aborts, name)
+            XCTAssertEqual(link.sockets[1].closed, !aborts, name)
+            r.stream.stop()
+        }
+    }
+
+    /// A RESUME that failed is dropped without status 1000, which would end the stream at the server.
+    func testAResumeWithABadAnswerIsNotClosed() async {
+        let link = FakeLink()
+        let r = await silentResume(link)
+        link.defaultPlan = .silent
+        link.sockets[1].push([0x7f])
+        let over = await eventually { link.sockets[1].aborted || link.sockets[1].closed }
+        XCTAssertTrue(over)
+        XCTAssertFalse(link.sockets[1].closed)
+        r.stream.stop()
+    }
+
+    /// The answer and the deadline come in the same moment: one of them counts, and the other does nothing.
+    func testAWelcomeAndTheDeadlineAreNeverBothTaken() async {
+        for fresh in [true, false] {
+            for turns in 0..<12 {
+                let link = FakeLink()
+                let r: Rig
+                if fresh {
+                    link.plans = [.silent]
+                    r = rig(link)
+                    r.stream.start()
+                    let sent = await eventually { link.sockets.first?.isHello == true }
+                    XCTAssertTrue(sent)
+                } else {
+                    r = await silentResume(link)
+                }
+                let socket = link.sockets[link.sockets.count - 1]
+                await settle()
+                socket.push(FakeLink.welcome())
+                for _ in 0..<turns { await Task.yield() }
+                r.gate.pass()
+                let live = await eventually { r.sink.statuses.last == .live }
+                XCTAssertTrue(live)
+                let stayed = link.sockets.last === socket
+                XCTAssertEqual(socket.closed || socket.aborted, !stayed, "fresh \(fresh), \(turns) turns")
+                r.stream.stop()
+            }
+        }
+    }
+
+    /// The early socket is the start's own once its ticket is there, and nothing else holds it then.
+    func testAnEarlySocketIsClosedByItsDeadline() async {
+        for plan in [FakeLink.SocketPlan.silent, .stuck] {
+            let link = FakeLink()
+            link.plans = [plan]
+            let r = rig(link)
+            r.stream.start()
+            let sent = await eventually { link.sockets.first?.isHello == true }
+            XCTAssertTrue(sent)
+            await settle()
+            r.gate.pass()
+            let again = await eventually { link.sockets.count == 2 }
+            XCTAssertTrue(again)
+            XCTAssertTrue(link.sockets[0].closed, "the server would keep the pane's one stream on it")
+            r.stream.stop()
+        }
+    }
+
+    func testAFilesHandshakeOnASocketThatNeverOpensEnds() async {
+        let socket = FakeSocket(.stuck), gate = DeadlineGate()
+        var failure: Error?
+        Task { do { _ = try await socket.handshake(Data([1]), within: 10, sleep: gate.sleep) } catch { failure = error } }
+        let waits = await eventually { gate.waiting == 1 && !socket.sent.isEmpty }
+        XCTAssertTrue(waits)
+        gate.pass()
+        let ended = await eventually { failure is HandshakeTimeout }
+        XCTAssertTrue(ended)
+        XCTAssertTrue(socket.aborted)
+    }
+
+    // MARK: The deadline
 
     func testAnAnswerJustBeforeTheDeadlineEndsIt() async {
         let link = FakeLink()

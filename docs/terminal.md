@@ -206,8 +206,11 @@ socket to a host whose control connection has no welcome; it waits on
 - **A handshake does not wait for ever.** A HELLO or RESUME has one deadline, the connect deadline
   of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeWait`,
   `HandshakeClock`). Over SSH it starts again while the connection's bytes come, up to
-  60 s in all (`ProgressWait`). One scheduled wait, ended by the first answer, inert for a stream
-  that has moved on.
+  60 s in all (`ProgressWait`). A handshake has one end, set in one turn: the answer, the deadline, or
+  the stream moving on (`park`, `stop`, `restart`, the background). What comes second does nothing.
+  - The deadline always ends the socket, also one that nobody else holds any more, and the wait for it
+    (`HandshakeClock`). A `send` that the system never answers ends with its socket (`SendWaits`), so
+    it holds neither the stream nor the socket.
   - A RESUME with no answer is dropped without a status 1000 close, so the server keeps the
     stream and the token stays good; the fence is already up. The stream asks the control
     connection whether the host is there (`RexControl.checkLiveness`, a ping with the pong
@@ -264,11 +267,49 @@ socket to a host whose control connection has no welcome; it waits on
   each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
   Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one that is
   being checked already.
+- **A data socket that died while the control connection works** is found by typing
+  (`TerminalStream.silenceStep`). One timer starts when the control connection has answered a write
+  of typed text and the data socket has brought nothing since the text left. Reports and focus reports
+  start none, and neither does text of more than 1 KB, whose own way may be long. Any byte ends the
+  watch, and so do another check, the background, a park and a stop.
+  1. Nothing came for 3 s, or for 6 of the link's round trips if that is longer: one ping on the
+     data socket, and no fence. Most often the program has nothing to say, as at a password prompt,
+     and the pong ends the matter. From this ping on the socket has the patience of any check, 20 s
+     (30 s on cellular), and more where several panes share the link (The catch-up fence, below).
+  2. No pong for as long again: the quiet fence goes up, so nothing more is typed blind (about 6 s
+     after the key), and a second ping goes with it. Only a pong to a ping that left after the fence
+     went up, and after the answer to the last write, lowers it: an older one may have passed a
+     prompt that the program wrote since. The control connection is asked too, once.
+  3. 10 s after the first ping the socket is dropped, and its patience cut short, only where nothing
+     else explains the silence (`RexControl.carriesOnly`): the link was measured to be fast, this is
+     the connection's only live stream, no call is out, nothing shares the connection (so not over
+     SSH), and the control connection answered within a round trip and 150 ms. A message shows
+     nothing before it is whole, and after an outage each connection recovers in its own time.
+
+  Text that is still out is the control connection's to ask after: 5 s without an answer (10 s on
+  cellular), and it pings. Over HTTPS the pane's socket is pinged with it
+  (`TerminalStream.showLife`): after a gap of ten seconds that one may recover first, and its pong
+  gives the control connection's the time to come.
+
+  While reading is paused nothing is asked or judged, and the watch starts over when it goes on. The
+  text that began it was written once and is never written again. Where programs answer, this costs
+  one sleeping task and no packet.
+- **Rex refuses the RESUME of a socket that swallowed output** (REJECT `0x03`, seen with Rex 1.0.1):
+  it keeps what a stream says while no socket is there, but not what it had already sent. So a dead
+  socket on which the program answered costs a fresh start, with its snapshot, and one that swallowed
+  nothing doesn't.
+- **A snapshot that falls silent** is watched from the WELCOME to its end by one timer
+  (`TerminalStream.snapshotStep`), and nothing is asked: a pong would come behind the message under
+  way. Nothing for 30 s (45 s on cellular), times the number of streams of this connection that load at
+  that moment, drops the socket: four messages of 64 KB at once take 32 s at 8 KB/s. Then a RESUME
+  follows, or the fresh start after its refusal. Any message starts the time over, and over SSH any byte of the link. It doesn't run while reading is paused,
+  nor in the background.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
   host is dropped at once, without a status 1000 close: the fence goes up and
-  the token is kept. If the server still has the client at the welcome (over SSH, or after a lost
-  connection), each stream comes back with only the bytes it missed. Over HTTPS the app's cancel
-  of the control socket ends the client when it arrives, and the panes start fresh.
+  the token is kept. If the server still has the client at the welcome, each stream comes back
+  with only the bytes it missed. So that it has, over HTTPS the silent control socket is not
+  cancelled before that welcome, or for 60 s (`RexControl.keep`): URLSession's cancel sends a close
+  frame, and one that arrives ends the client.
 - URLSession can call a pong handler twice (the second time with an error, when the socket drops
   while the ping waits), so the ping and the socket's receive resume through `ResumeOnce`
   (`URLSessionStreamSocket.ping`): only the first call counts. A second resume of a checked
@@ -304,13 +345,14 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   1. the stream has arrived: the data socket's pong is there, to a ping that left at a RESUME's
      WELCOME with no snapshot and no screen read outstanding, at the end of a fresh snapshot (or of
      the screen read that stands in for it), at a wake, or as a lost control connection is back
-     (`TerminalStream.ask`; The arrival's pong, below). A snapshot still coming in has not arrived, whatever else answers:
+     (`TerminalStream.ask`; The arrival's pong, below). The end of a short snapshot needs no pong (A short snapshot,
+     below). A snapshot still coming in has not arrived, whatever else answers:
      after a drop in the middle of one, the RESUME brings the rest, and its end is what counts;
   2. no fit claim is on its way (`TerminalStream.setClaimPending`, set by the host from the
      request until the resize returned, the claim is released or the pane is lost);
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
      stream. After our resize changed the size over a screen the user saw, the wait for the
-     redraw's first byte is 700 ms (Our resize's redraw, below);
+     redraw's first byte is 700 ms, beside the quiet and never in its place (Our resize's redraw, below);
   4. the engine has parsed everything fed (`streamWhenParsed`), and nothing came meanwhile.
 - **A pane that never goes quiet** (`yes`, a build log) would never pass 3, not even for Ctrl-C.
   So 300 ms after 1 and 2 hold, the fence comes down once the engine has parsed what it has.
@@ -329,7 +371,23 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     change measures nothing. Before the first, 300 ms in all count.
   - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
     a 200 ms one), and one more behind an old pong. A warm pane's return asks
-    nothing: its stream ran on.
+    nothing, as its stream ran on, unless nothing came on its socket for 10 s or more (Parking).
+  - **A short snapshot** is its own arrival (`TerminalStream.arriveWithSnapshot`). Rex takes it as the HELLO
+    arrives ([rex-protocol.md](rex-protocol.md), The snapshot's moment), so its end answers the HELLO as a pong
+    answers a ping, and is held to the same age: no more than 150 ms over the shortest round trip, counted
+    from the moment the open socket was given the HELLO. This saves the first visit to a shell one round trip.
+    - It is not counted from the WELCOME: that and the end can sit in one stall and come together, seconds old.
+    - The round trip is the control connection's shortest on this route (`LinkSpeed.shortestTrip`), as the new
+      socket has none yet.
+    - The pong decides as before after a RESUME, a screen read or the second HELLO of one start, with no round trip
+      measured, with a claim out or answered since the HELLO, and with a server below revision 24.
+    - It decides too when iOS reported another path since the HELLO (`RexControl.pathReports`), if only a
+      suspicion: the age would be held to one route's trip on another. Such a report also forgets the shortest trip,
+      and the answer to anything sent before it sets no new one.
+    - Everything else the fence waits for stays, the 40 ms of quiet for what comes right behind the end too.
+    - URLSession takes a message before its socket is open and doesn't say when it sends it. So the HELLO
+      is held until then (`SocketOpening`). Over SSH the time counts from before the channel opens, and the pong
+      decides more often.
   - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
     the pong, so once the check is a second old, output came and the control connection is up, Ctrl-C goes
     (`TerminalStream.letPast`), pressed once or many times, with those that wait already. What else was typed before it is dropped, with
@@ -344,11 +402,14 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
       that waits, and is left out when that was dropped, however many boundaries come before it.
   - **One check** asks (`SocketCheck`). A new boundary puts its question in place of the last one, and
     only a return begins a new check. Its end is set as it begins, 60 s later, whatever comes and however
-    often it is asked again.
+    often it is asked again. Only the check after typed text has no end while the socket's own bytes come:
+    Rex refuses the RESUME of a socket dropped with output on its way, and the whole history would come
+    again.
   - **A socket that stays silent** is dropped, and a RESUME follows. At a return that is after the short
     waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
-    connect deadline (20 s, 30 s on cellular): panes that share a slow link can each have a message of
-    65,536 bytes under way, of which nothing shows before it is whole. Over SSH the pong waits behind
+    connect deadline (20 s, 30 s on cellular), for every two live streams of the connection: panes that
+    share a slow link can each have a message of 65,536 bytes under way, 8 s at 8 KB/s, of which nothing
+    shows before it is whole. Over SSH the pong waits behind
     everything the computer sends, and those bytes count as life.
   - What is left: the program may have written in the last round trip, as for any key typed on that
     link, or in the 150 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
@@ -420,6 +481,13 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     (each window's active pane counts; the rule knows the app, not the window).
   - A program that turns focus reports on while front is told `CSI I`. One that never asked is
     told nothing.
+  - A pane whose `CSI I` never left, as one that was dropped, never says `CSI O` (`ProgramFocus.tellsLoss`), also as its fence comes
+    down or its stream is back after a drop: its program may be in use at the computer. Such a pane is one of
+    a split that was never the active one, or one left before its stream was current. A `CSI O` that was handed on
+    once is said again each time the fence comes down, as it may have been lost with the connection; also where the
+    `CSI I` before it was lost with it.
+  - Not built: a `CSI I` counts as sent when it is handed on. One that the connection then refuses, or a quiet fence
+    drops from the queue, still lets its `CSI O` go.
   - The right to write the pasteboard (OSC 52) asks the same question, so a covered pane has
     neither.
 - **A file send** waits for the fence, then goes: the user picked a file, not a place on screen
@@ -443,8 +511,26 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   size than the stream had, or the claim's answer came while the fence was up, as when a fresh
   snapshot already has the new size), the fence waits for that redraw: up to 700 ms for its first
   byte, then 60 ms quiet, 2.5 s after the resize at most. The screen holds still and draws the
-  redraw as one frame. A resize to the size the pane had costs those 700 ms once, losing nothing.
-  A pane that opens does not wait.
+  redraw as one frame. A pane that opens does not wait.
+  - The 700 ms run once, from the later of the resize's answer and its size in the stream
+    (`CatchUpFence.waitForRedraw`). Neither the arrival nor another message starts them over, so a program that
+    redraws nothing is waited for no longer than that. An older server names no owner with a size, so a size that
+    changed without one counts as ours and starts them anew; the same size again doesn't.
+  - Their end stands in for the redraw only: the quiet after the arrival and after the last byte runs beside them,
+    and the later of the two lowers the fence.
+  - A shell's resize to the size it had redraws nothing, and the stream shows it: after a RESUME every change of size
+    comes as a `resize` message, in order and before the resize's answer. So the arrival's pong ends the wait
+    (`TerminalStream.showsNoRedraw`), if its ping left after that answer, the answer was to the newest size asked for,
+    the stream has that size, and no size changed behind the fence, whoever's it was. Nothing is asked for this: an
+    answer that comes after the arrival's ping left has the 700 ms.
+  - A fresh start and a screen read may have missed a change, so they wait, and so does a RESUME after a park in the
+    middle of one, or of a redraw: what may have changed counts until a fence comes down by itself.
+  - A redraw still waited for as the pane parks is waited for after a quick return too, until the same moment: a
+    pane that fits claims nothing then, and nothing else would say that a redraw is due. So is the redraw of a resize
+    that is answered only while the pane is parked: its 700 ms run from that answer, unless the stream had said that
+    size and the redraw had begun before the pane parked.
+  - Not built: the output that follows one resize counts as the redraw of a later one that is answered behind the same
+    fence, so a key may go before the later redraw begins.
   - Why: with only the 60 ms quiet wait the fence fell while the program was still laying out its
     reprint; a key typed then reached the program first, and the reprint scrolled under the
     user's typing.
@@ -563,10 +649,29 @@ is not a cold start.
     arrive, no timer): a build log is not followed unseen.
   - A warm pane comes back with no fence when nothing will change (`WarmReturn`): a mirror pane
     always, and a fitted pane still holding its claim at the size that fits, inside its 10 s
-    grace. It streamed at that size throughout, so typing goes at once, even on a busy pane. A
+    grace. It streamed at that size throughout, so typing goes at once, even on a busy pane. If
+    nothing came for 10 s or more, its socket may have died unseen: it is asked behind a quiet fence
+    (`TerminalStream.returnedWarm`), which a key typed at once waits out for one round trip. Typed
+    text that is already being asked after gets that fence and a ping of this return. A pong counts as
+    a byte, so the next return soon after asks nothing. A dead socket is dropped as for typed text
+    (Reconnect). A
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
+- **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
+  doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
+  show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same
+  computer that was left and whose snapshot isn't whole (`TerminalStream.loadsHistory`) stops first, and so does one
+  that is left while another still waits for its first screen (`TerminalHostPool.endLoad`). One with a screen of its
+  own parks, and keeps that screen, its claim's grace and the notice about keys that waited; one without is let go
+  once its 0.5 s are over, so a quick way back loses nothing.
+  - A pane was left when it is off screen and no window of the app has its tab selected (`TerminalHostPool.isSelected`):
+    every pane of the tab, not only the one that had the focus, and at once, since the next tab is selected before it
+    draws. Off screen for any other reason (a fold, a sheet, a move to another window, another pane of the
+    same tab) it goes on loading.
+  - A stream parked inside a snapshot on such a link starts fresh when it comes back: what the cut left on its way
+    makes its byte count no basis for a RESUME, and the phone frees what it had of the snapshot. A socket that had
+    dropped by itself inside one still tries it, for the 60 s from that drop on.
 - **All of them go** on a memory warning, on return after 10 minutes in the background, when
   their server is left or removed, and when their session closes (`ParkWatcher`). A pane on screen
   as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
@@ -645,12 +750,21 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     its way and the fence waits. `conflict` (session not attached again yet) is retried after
     250 ms, up to 8 times; a server's no ends the claim with the chip; a server from before
     ownership (`method_not_found`) is resized only.
+  - A release the connection lost is not sent again. One that began while its claim waited for the connection hasn't
+    left: it goes once the same client is back, since the server gives that client its panes back at the phone's size. A
+    new client has nothing to give back.
+  - The server tells clients apart, not the claims of one. A pane that is let go and opened again at once has a new
+    host, whose claim sends nothing until the old one is through: its last call has ended, whatever the answer, and
+    nothing waits for the connection (`FitClaim.follows`, `isReleasing`). The release would take the pane from it. For
+    the same reason the pause after a `conflict` is cut short as the host goes, and what it may have is given back at
+    once (`FitClaim.end`).
   - No take, resize or disown leaves before the pane's session is attached on the connection
     (`AttachGatedFitTransport`, `RexControl.mayCall`, `AttachWaits`). After a reconnect that
     started a new client, the server answers an early take with `conflict` before the app's
     `session.bootstrap`, and with a plain `bad_request` between the bootstrap and the attach,
     which can't be told from a real no and would end the claim. So the call waits for the attach's
-    answer, 2 s at most (`TerminalStream.attachWaitCap`). A wait that ends without the attach
+    answer, 2 s at most (`TerminalStream.attachWaitCap`), and a take or resize that the pane no
+    longer wants by then doesn't leave at all. A wait that ends without the attach
     (connection dropped, background, cap) counts as `conflict`. After a wait that hit its cap the
     next call for that session is not held, so an attach the connection's calls don't show (an
     older server) still ends in a take. With no connection nothing waits: the call fails unsent.

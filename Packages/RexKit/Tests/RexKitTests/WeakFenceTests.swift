@@ -207,7 +207,8 @@ final class WeakFenceTests: XCTestCase {
                 let what = "\(after), \(shape.rate) bytes a second"
                 let rig = WeakRig(.sockets, shape)
                 await rig.start(history: 1000)
-                rig.server.messageBytes = 20_000
+                // One is whole within a return's 2.5 s on the slower link too.
+                rig.server.messageBytes = 12_000
                 let flood = 1_000_000
                 switch after {
                 case .park: _ = await comeBack(rig, missed: flood)
@@ -260,7 +261,8 @@ final class WeakFenceTests: XCTestCase {
             let rig = WeakRig(.sockets, shape)
             await rig.start(history: 1000)
             _ = await comeBack(rig, missed: 0)
-            await rig.clock.advance(by: 5)
+            // Before the program's silence to that Return is asked about.
+            await rig.clock.advance(by: 2.5)
             let down = try XCTUnwrap(rig.pane.fence.last), asked = try XCTUnwrap(rig.sockets(of: rig.pane).last?.pings.first?.sent)
             XCTAssertFalse(down.up)
             // The ping leaves as the WELCOME comes.
@@ -300,7 +302,7 @@ final class WeakFenceTests: XCTestCase {
         let first = try XCTUnwrap(rig.sockets(of: rig.pane).last)
         first.ignoresPings = true
         let t0 = rig.time
-        for i in 0..<20 { rig.clock.after(Double(i) * 5) { rig.server.write(10, in: "block:1") } }
+        for i in 0..<20 { rig.clock.after(Double(i) * 5 + 2) { rig.server.write(10, in: "block:1") } }
         await rig.until(100) { first.isOver }
         XCTAssertEqual(try XCTUnwrap(first.endedAt) - t0, 60, accuracy: 1)
         await rig.until(5) { !rig.pane.stream.isFenced }
@@ -321,8 +323,9 @@ final class WeakFenceTests: XCTestCase {
             rig.server.write(500, in: "block:1")
             rig.pane.stream.send(text: "\r")
         }
-        await rig.until(60) { rig.pane.fed == 500 && !rig.pane.stream.isFenced }
-        XCTAssertEqual(rig.pane.fed, 500)
+        await rig.until(60) { rig.server.snapshots == 2 && !rig.pane.stream.isFenced }
+        XCTAssertFalse(rig.pane.stream.isFenced)
+        XCTAssertEqual(rig.server.refusals, [0x03], "what it swallowed comes with a new history only")
         await rig.clock.advance(by: 5)
         XCTAssertEqual(typed(rig), [])
         await rig.stop()
@@ -370,6 +373,8 @@ final class WeakFenceTests: XCTestCase {
             rig.server.messageBytes = WeakRexServer.mostInAMessage
             let sockets = rig.transport.panes.count
             await reconnect(rig)
+            // Over SSH the panes' channels went with the connection, and what was written to them would be lost.
+            await rig.until(5, step: 0.01) { rig.transport.panes.count == sockets + (kind == .sockets ? 0 : 4) && rig.panes.allSatisfy { $0.stream.isLive } }
             let t0 = rig.time
             for i in 1...4 { rig.server.write(WeakRexServer.mostInAMessage, in: "block:\(i)") }
             await rig.until(ReconnectPolicy.standard.connectDeadline + 0.3, step: 0.05) { false }
@@ -382,7 +387,6 @@ final class WeakFenceTests: XCTestCase {
                 XCTAssertEqual(pane.fed, WeakRexServer.mostInAMessage, "\(kind)")
                 XCTAssertFalse(pane.stream.isFenced, "\(kind)")
             }
-            // Over SSH the panes' channels went with the connection.
             XCTAssertEqual(rig.transport.panes.count, sockets + (kind == .sockets ? 0 : 4), "\(kind)")
             await rig.stop()
         }

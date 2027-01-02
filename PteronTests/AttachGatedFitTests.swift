@@ -191,6 +191,45 @@ final class AttachGatedFitTests: XCTestCase {
         XCTAssertEqual(refused, 0)
     }
 
+    /// The pane was left, by its tab or for good, while its call waited for the attach.
+    func testATakeNobodyWantsAnyMoreNeverLeavesAfterTheAttach() async {
+        for released in [true, false] {
+            let gate = FakeAttachGate()
+            let claim = makeClaim(gate)
+            claim.request(cols: 80, rows: 24)
+            await settleMainActor()
+            XCTAssertEqual(gate.waiting, 1)
+            if released { claim.release() } else { claim.pause() }
+            gate.attach()
+            await settleMainActor()
+            XCTAssertEqual(inner.calls, [], "released: \(released)")
+            XCTAssertFalse(claim.working)
+        }
+    }
+
+    func testAResizeNobodyWantsAnyMoreNeverLeavesAfterTheAttach() async {
+        for released in [true, false] {
+            let gate = FakeAttachGate(attached: true), other = FakeFitTransport()
+            let claim = FitClaim(transport: AttachGatedFitTransport(other) { await gate.mayCall() }, settle: {}, notYetPause: {})
+            var answers = 0
+            claim.onClaimed = { _, _ in answers += 1 }
+            claim.request(cols: 80, rows: 24)
+            await settleMainActor()
+            gate.newClient()
+            claim.request(cols: 60, rows: 30)
+            await settleMainActor()
+            XCTAssertEqual(gate.waiting, 1)
+            if released { claim.release() } else { claim.pause() }
+            gate.attach()
+            await settleMainActor()
+            XCTAssertEqual(other.calls, ["own", "resize 80x24"] + (released ? ["disown"] : []))
+            XCTAssertEqual(answers, 1, "no resize, no answer")
+            claim.request(cols: 60, rows: 30, reassert: true)
+            await settleMainActor()
+            XCTAssertEqual(Array(other.calls.suffix(2)), ["own", "resize 60x30"])
+        }
+    }
+
     func testAClaimLetGoBeforeTheAttachIsHeldUntilTheWaitEndsAndDisownsOnlyIfAttached() async {
         // Connected, the session not attached yet: the disown waits at the gate, and the wait
         // (which has its cap) is all that holds a claim whose pane is gone.
@@ -259,5 +298,23 @@ final class AttachGatedFitTests: XCTestCase {
         closed.cancel()
         await settleMainActor()
         XCTAssertEqual(other.calls, ["own", "resize 80x24"], "no disown for a client the server has not attached")
+    }
+
+    /// The session is attached only after the wait's cap, on the same connection. The person is back at the pane.
+    func testAPaneWhoseReleaseMissedTheAttachIsClaimedAgainOnTheSameConnection() async {
+        let gate = FakeAttachGate(attached: true)
+        let claim = makeClaim(gate)
+        claim.request(cols: 80, rows: 24)
+        await settleMainActor()
+        gate.newClient()
+        claim.release()
+        await settleMainActor()
+        gate.cap()
+        await settleMainActor()
+        gate.attach()
+        claim.request(cols: 60, rows: 30, reassert: true)
+        await settleMainActor()
+        XCTAssertEqual(inner.calls, ["own", "resize 80x24", "own", "resize 60x30"])
+        XCTAssertEqual(claimed, ["80x24", "60x30"])
     }
 }

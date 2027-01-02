@@ -47,6 +47,9 @@ final class WeakLink {
     var shape: LinkShape
     /// From now on nothing arrives, either way, and nobody is told.
     var isOut = false
+    /// For as long as this lasts all that is sent is lost, and each sender tries again as TCP does: a radio
+    /// that is gone for a while.
+    var losesAll = false
     private var random: SplitMix64
     private var pipes = [Pipe(), Pipe()]
 
@@ -64,6 +67,9 @@ final class WeakLink {
     }
 
     var time: Double { clock.now.timeIntervalSinceReferenceDate }
+    private let began = ContinuousClock.now
+    /// The same time on the clock that streams and sockets tell it by.
+    var instant: ContinuousClock.Instant { began + .seconds(time) }
 
     fileprivate func wants(_ lane: WeakFlow.Lane) {
         let pipe = pipes[lane.way.rawValue]
@@ -90,7 +96,7 @@ final class WeakLink {
     }
 
     private func loses(_ segment: WeakFlow.Segment, of lane: WeakFlow.Lane) -> Bool {
-        if segment.sends == 1, lane.loses.contains(segment.number) { return true }
+        if losesAll || segment.sends == 1 && lane.loses.contains(segment.number) { return true }
         return shape.loss > 0 && Double(random.below(1_000_000)) < shape.loss * 1_000_000
     }
 }

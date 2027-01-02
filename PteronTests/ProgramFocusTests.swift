@@ -76,6 +76,20 @@ struct ProgramFocusTests {
         #expect(focus.due(at: .current) == false, "nor the one that it left the front")
     }
 
+    /// Somebody at the computer may use the program: a report that never left gave it nothing to lose.
+    @Test func aLossIsToldOnlyBehindAGainThatLeaves() {
+        var focus = ProgramFocus()
+        #expect(!focus.tellsLoss(at: .changed))
+        focus.gainedHanded(at: 10)
+        focus.told(true)
+        #expect(focus.tellsLoss(at: .changed), "it waits in front of it")
+        #expect(!focus.tellsLoss(at: .current), "it was dropped with what waited")
+        focus.gainedLeft(at: 11)
+        #expect(focus.tellsLoss(at: .changed))
+        #expect(focus.tellsLoss(at: .current))
+        #expect(focus.tellsLoss(at: .asked))
+    }
+
     @Test func aClickWaitsOutTheWindowAfterAReportThatTheFocusWasGained() {
         var focus = ProgramFocus()
         #expect(focus.clickWait(at: 100) == 0, "no such report yet")

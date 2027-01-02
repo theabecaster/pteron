@@ -21,6 +21,8 @@ final class FakeLink: StreamLink {
         case fail
         /// Takes the handshake and answers nothing until the test does.
         case silent
+        /// The socket never opens: the HELLO or RESUME waits, and its end is told to nobody.
+        case stuck
     }
 
     private(set) var isConnected: Bool
@@ -207,6 +209,9 @@ final class FakeLink: StreamLink {
 final class FakeSocket: StreamSocket {
     private let plan: FakeLink.SocketPlan
     private(set) var sent: [[UInt8]] = []
+    /// What the socket says of when it was open and its HELLO left. Nil: that it can't say.
+    var opened: ContinuousClock.Instant?
+    var firstLeft: ContinuousClock.Instant?
     private(set) var closed = false
     private(set) var closeCode = 0
     /// How often the stream asked for a message (the handshake's answer included).
@@ -229,18 +234,24 @@ final class FakeSocket: StreamSocket {
     func send(_ data: Data) async throws {
         if case .fail = plan { throw URLError(.notConnectedToInternet) }
         sent.append([UInt8](data))
+        if case .stuck = plan { let _: Void = await withUnsafeContinuation { _ in } }
         // Only the handshake is answered; a file's bytes after it are not.
         guard sent.count == 1 else { return onSend?(data) ?? () }
         switch plan {
         case .welcome(let keep): deliver(.success(Data(FakeLink.welcome(keepMs: keep))))
         case .reject(let reason): deliver(.success(Data([0x82, reason])))
-        case .fail, .silent: break
+        case .fail, .silent, .stuck: break
         }
     }
 
     func receive() async throws -> Data? {
         receives += 1
-        if !inbox.isEmpty { return try inbox.removeFirst().get() }
+        pongs.asked()
+        if !inbox.isEmpty {
+            let next = inbox.removeFirst()
+            pongs.took(next)
+            return try next.get()
+        }
         return try await withCheckedThrowingContinuation { waiter = $0 }
     }
 
@@ -267,6 +278,8 @@ final class FakeSocket: StreamSocket {
     private(set) var aborted = false
     private var pongTasks: [TwicePongTask] = []
     private var heldPings: [CheckedContinuation<Void, Error>] = []
+    /// Answered, and behind messages that were written before the answer and are still to be read.
+    private var pongs = HeldPongs()
 
     var waitingPings: Int { heldPings.count }
 
@@ -274,6 +287,13 @@ final class FakeSocket: StreamSocket {
     func pong() {
         guard !heldPings.isEmpty else { return XCTFail("no ping is waiting") }
         heldPings.removeFirst().resume()
+    }
+
+    /// As the real ones: the pong keeps its place behind what was written before it.
+    func pingBehindMessages() async throws {
+        try await ping()
+        guard waiter == nil else { return }
+        try await withCheckedThrowingContinuation { pongs.hold($0, behind: inbox.count) }
     }
 
     func ping() async throws {
@@ -305,6 +325,7 @@ final class FakeSocket: StreamSocket {
 
     /// The socket ended: URLSession calls each pong handler (again) with an error.
     private func endPongs() {
+        pongs.fail(URLError(.cancelled))
         for t in pongTasks { t.callAgain(URLError(.cancelled)) }
         let failed = heldPings
         heldPings = []
@@ -406,7 +427,7 @@ final class SleepLog {
     /// would otherwise let typing overtake every action at once, the fence's cap and the second in
     /// which the screen keeps still, how long typed keys may wait and the silence of a checked socket,
     /// which would otherwise end every fence, what waits for it, or its socket at once.
-    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300), typedLife, longSilence]
+    var real: Set<Duration> = [.milliseconds(1500), .seconds(1), .milliseconds(300), typedLife, longSilence, cellularSilence]
     /// Waits that do not pass until the test says so (`release`): a test whose outcome must not
     /// depend on how fast the machine is holds the wait that would race it.
     var held: Set<Duration> = []
@@ -460,6 +481,8 @@ let typedLife = Duration.seconds(ReconnectPolicy.standard.connectDeadline)
 
 /// The silence a checked socket may keep that has just worked.
 let longSilence = typedLife * 2
+/// The same on a cellular network.
+let cellularSilence: Duration = .seconds(ReconnectPolicy.standard.connectDeadlineExpensive) * 2
 
 @MainActor
 func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "", policy: ReconnectPolicy = .standard) -> (TerminalStream, SleepLog) {
@@ -497,8 +520,9 @@ enum Wire {
 /// Gives a started stream its snapshot and waits until its fence is down: the screen is current.
 @MainActor
 func catchUp(_ stream: TerminalStream, _ link: FakeLink) async {
-    let has = await eventually { !link.sockets.isEmpty }
-    XCTAssertTrue(has, "no data socket")
+    // What comes before the HELLO ends an early socket.
+    let has = await eventually { link.sockets.last?.sent.isEmpty == false }
+    XCTAssertTrue(has, "no data socket with a HELLO")
     link.sockets.last?.push(Wire.opening)
     let down = await eventually { !stream.isFenced }
     XCTAssertTrue(down, "the fence stayed up")

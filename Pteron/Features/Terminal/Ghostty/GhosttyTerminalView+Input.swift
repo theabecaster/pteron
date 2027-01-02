@@ -205,14 +205,15 @@ extension GhosttyTerminalView {
     func sayFocus(_ moment: ProgramFocus.Moment) {
         guard !focusUntold, let gained = programFocus.due(at: moment) else { return }
         let report = core.input.focusReport(gained: gained)
-        guard !report.isEmpty else {
-            // A program that doesn't ask is told nothing, now or later for this change.
+        guard !report.isEmpty, gained || programFocus.tellsLoss(at: moment) else {
+            // A program that doesn't ask is told nothing, now or later for this change. Nor is one told
+            // of a loss that never heard it had the focus.
             programFocus.told(gained)
             return
         }
         guard let engineDelegate else { return }
         guard gained else {
-            if engineDelegate.engineSendReport(report) { programFocus.told(false) }
+            if engineDelegate.engineSendReport(report) { programFocus.toldLoss() }
             return
         }
         // A write of its own, never joined with a click, and timed from the moment it leaves:

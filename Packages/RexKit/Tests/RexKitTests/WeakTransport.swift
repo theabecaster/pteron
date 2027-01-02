@@ -105,6 +105,8 @@ final class WeakSocket: StreamSocket {
     /// The server answers no ping on this socket from now on.
     var ignoresPings = false
     private(set) var closeCode = 0
+    /// When the open socket took its first message.
+    private(set) var firstLeft: ContinuousClock.Instant?
 
     let askedAt: Double
     /// When this end gave the socket up or heard of its end.
@@ -149,6 +151,7 @@ final class WeakSocket: StreamSocket {
     func send(_ data: Data, done: @escaping (Error?) -> Void) {
         let go = { [self] (open: Bool) in
             guard open else { return done(URLError(.cancelled)) }
+            if firstLeft == nil { firstLeft = link.instant }
             flow.up.send(data.count) { [self] in transport.server.received(data, on: self) }
             done(nil)
         }

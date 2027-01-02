@@ -11,24 +11,37 @@ final class WeakRig {
         let stream: TerminalStream
         private let clock: FakeControlClock
         private(set) var statuses: [TerminalStream.Status] = []
+        /// What the person was told of input that was dropped.
+        private(set) var notices: [TerminalStream.Notice] = []
         private(set) var snapshotsBegun = 0
         private(set) var snapshotEnds: [Double] = []
         private(set) var fence: [(up: Bool, at: Double)] = []
         /// The program's output its screen was given.
         private(set) var fed = 0
+        /// The waits of its silence watch that run now.
+        private(set) var silenceWaits = 0
         /// Something came since the fence went up.
         private var moved = false
+        /// What came drew the same screen again.
+        var drawsTheSame = false
 
         init(_ rig: WeakRig, block: String) {
             clock = rig.clock
             stream = TerminalStream(control: rig.control, sessionID: "session:1", blockID: block)
-            let clock = rig.clock, start = ContinuousClock.now
+            let clock = rig.clock, link = rig.link
             let sleep: @MainActor (Duration) async -> Void = { await clock.sleep(seconds: $0 / .seconds(1)) }
             stream.sleep = sleep
             stream.handshakeSleep = sleep
             stream.earlySleep = sleep
-            stream.now = { start + .seconds(clock.now.timeIntervalSinceReferenceDate) }
+            stream.silenceSleep = { [unowned self] in
+                silenceWaits += 1
+                await sleep($0)
+                silenceWaits -= 1
+            }
+            stream.now = { link.instant }
             stream.sink = self
+            stream.onFenceNotice = { [unowned self] in notices.append($0) }
+            stream.onActionFailed = { [unowned self] in notices.append($0) }
         }
 
         func streamReset(cols: Int, rows: Int) {}
@@ -36,7 +49,7 @@ final class WeakRig {
         func streamGhosttySnapshot(_ part: GhosttySnapshotPart) -> Bool {
             moved = true
             if case .begin = part { snapshotsBegun += 1 }
-            if case .end = part { snapshotEnds.append(clock.now.timeIntervalSinceReferenceDate) }
+            if case .end(complete: true) = part { snapshotEnds.append(clock.now.timeIntervalSinceReferenceDate) }
             return true
         }
         func streamFeed(_ bytes: UnsafeBufferPointer<UInt8>) {
@@ -51,7 +64,7 @@ final class WeakRig {
             fence.append((up, clock.now.timeIntervalSinceReferenceDate))
             if up { moved = false }
         }
-        func streamShowsScreenItHeld() -> Bool { !moved }
+        func streamShowsScreenItHeld() -> Bool { drawsTheSame || !moved }
     }
 
     let clock = FakeControlClock()
@@ -125,6 +138,17 @@ final class WeakRig {
             await until(60) { !self.panes[i - 1].stream.isFenced }
         }
         await clock.advance(by: 10)
+    }
+
+    /// At rest on this link, and its round trip is known: `start` ran on a better one, whose measure says
+    /// nothing of this one.
+    func measured(history: Int = 1000, panes count: Int = 1) async {
+        await start(history: history, panes: count)
+        control.pathChanged(satisfied: true, expensive: control.onExpensivePath, interfaceChanged: true)
+        await clock.advance(by: link.shape.roundTrip + 1)
+        for p in panes { p.stream.wake() }
+        await until(20) { panes.allSatisfy { $0.stream.isCurrent } }
+        await clock.advance(by: 5)
     }
 
     /// The data sockets that carried this pane's streams, in order.

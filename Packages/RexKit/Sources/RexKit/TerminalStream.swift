@@ -448,6 +448,7 @@ public final class TerminalStream {
         didSet {
             check = nil
             shortest = nil
+            endSilenceWatch()
         }
     }
     /// Counts starts and stops. Work begun under an older value is stale and must do nothing.
@@ -509,13 +510,16 @@ public final class TerminalStream {
     /// True once a Ghostty snapshot could not be restored. The stream then reads the screen with
     /// `terminal.format` for the rest of its life. Until then the terminal is restored from the
     /// snapshot that starts every fresh data stream: no `terminal.size`, `terminal.format` and
-    /// `blob_read` round trips, and the server places the snapshot exactly in the stream, so no
-    /// output is lost or repeated around it.
+    /// `blob_read` round trips. Rex itself can skip or repeat lines when a stream opens while the
+    /// program floods it.
     public private(set) var ghosttySnapshotFailed = false
     /// Where a fresh stream's snapshot stands: expected, being passed to the sink, or going by
     /// unused (the old path takes over at the first Rex message, which follows the snapshot).
     private enum SnapshotState { case none, awaiting, restoring, refused }
-    private var snapshotState = SnapshotState.none
+    private var snapshotState = SnapshotState.none {
+        // Its watch sleeps for long: typed text needs one that looks sooner.
+        didSet { if snapshotState == .none, oldValue != .none { endSilenceWatch() } }
+    }
     /// Which stream's snapshot a restore's result belongs to. A RESUME goes on with the same one.
     public private(set) var snapshotSerial = 0
     /// Counts the screens given to the sink (`screenGiven`).
@@ -526,6 +530,13 @@ public final class TerminalStream {
     /// The pane has yet to be given its first screen: from a fresh start until its snapshot can be drawn
     /// (READY) or its text is read, also over a RESUME that goes on with that snapshot.
     public private(set) var owesFirstScreen = false
+
+    /// The pane's whole history is on its way, or about to be asked for.
+    public var loadsHistory: Bool { !isOver && (owesFirstScreen || snapshotState != .none) }
+
+    /// The pane came on screen, new or back from the park, and starts fresh: called in the turn it dials, before that.
+    public var onOpening: (@MainActor () -> Void)?
+    private var isOpening = false
 
     /// The pane is on screen. A pane that streams unseen sets it false: on cellular its fresh
     /// start takes a turn (`SnapshotTurns`). A pane on screen never waits, so one that comes on
@@ -786,7 +797,10 @@ public final class TerminalStream {
             self.fence.leftScreen()
             if self.inputWaits { self.dropWaiting(.paneChanged) }
         }
-        fence.onLowering = { [weak self] in self?.judgeWaiting() }
+        fence.onLowering = { [weak self] in
+            self?.sizeMoved = false
+            self?.judgeWaiting()
+        }
         fence.onDown = { [weak self] shown in
             guard let self else { return }
             self.inputChanged()
@@ -829,12 +843,37 @@ public final class TerminalStream {
     /// The host asked the server for a new size for this pane (true), or that ended: the pane
     /// was resized, the claim was given up, or another client took it. While one is on its way
     /// a raised fence stays up: the resize changes the screen.
-    public func setClaimPending(_ pending: Bool) { fence.setClaimPending(pending) }
+    public func setClaimPending(_ pending: Bool) {
+        if pending { claims += 1 }
+        if fence.claimPending, !pending { claimEnded = now() }
+        fence.setClaimPending(pending)
+    }
     public var isClaimPending: Bool { fence.claimPending }
 
-    /// The host's resize was answered while the fence is up: the program may redraw for it, and
-    /// the fence waits for that (`CatchUpFence.expectRedraw`).
-    public func resizedBehindFence() { fence.expectRedraw() }
+    /// The host's resize was answered while the fence is up or the pane is parked: the program may redraw for it, and
+    /// the fence, or the one of the return, waits for that (`CatchUpFence.expectRedraw`), until the
+    /// stream shows that no size changed.
+    public func resizedBehindFence(cols: Int, rows: Int) {
+        claimEnded = now()
+        answered = (claims, cols, rows)
+        fence.expectRedraw(said: (cols, rows) == (serverCols, serverRows))
+    }
+
+    /// The pane's size changed behind the fence, or may have where this stream can't show it: a fresh one begins with
+    /// the new size in its snapshot. Lasts until a fence comes down, also over a park: until then a redraw may be due.
+    private var sizeMoved = false
+    /// Counts the sizes the host asked for.
+    private var claims = 0
+    /// The last of them that was answered behind a fence or in the park, and its grid.
+    private var answered: (claim: Int, cols: Int, rows: Int)?
+
+    /// A shell redraws only for another size, and a stream that goes on says every change of it, in order and before
+    /// the resize's answer. So the arrival's pong after a RESUME shows that no redraw comes, if its ping left behind
+    /// the answer to the newest claim (`then`) and no change came by.
+    private func showsNoRedraw(since then: (claim: Int, cols: Int, rows: Int)?) -> Bool {
+        guard let then, then.claim == claims, !fence.claimPending, !sizeMoved else { return false }
+        return (then.cols, then.rows) == (serverCols, serverRows) && BlockCall.isShell(creator: creator)
+    }
 
     /// The sink's screen follows the stream again before the fence is down.
     public func screenFollows() { fence.follows() }
@@ -884,6 +923,7 @@ public final class TerminalStream {
         attachRetries = 0
         control.streamStarted(self)
         owesFirstScreen = true
+        isOpening = true
         raiseFence()
         Task { await self.fullStart() }
     }
@@ -914,6 +954,7 @@ public final class TerminalStream {
         control.inputActivity.remove(ObjectIdentifier(self))
         control.streamStopped(self)
         endSnapshotTurn()
+        leaveHandshake()
         ws?.close()
         ws = nil
         wakeReader()
@@ -926,8 +967,16 @@ public final class TerminalStream {
     ///
     /// Input still queued is dropped, as on `stop()`: keys typed for a pane must not go out when
     /// it is shown again later. A request that is out ends on its own and is never sent again.
+    ///
+    /// A snapshot that is cut here on a slow link is not resumed, and the sink lets go of what it has of it: what is
+    /// on its way counts as sent for the server, so it would refuse the count, after a connection and a round trip.
+    /// After a drop that came by itself the RESUME stays.
     public func park() {
         guard !stopped else { return }
+        if live, snapshotState != .none, control.linkIsMeasuredSlow {
+            token = nil
+            _ = sink?.streamGhosttySnapshot(.end(complete: false))
+        }
         stopped = true
         isParked = true
         cutRead()
@@ -950,6 +999,7 @@ public final class TerminalStream {
         if live || droppedAt == nil { droppedAt = now() }
         live = false
         endSnapshotTurn()
+        leaveHandshake()
         ws?.abort()
         ws = nil
         wakeReader()
@@ -964,6 +1014,7 @@ public final class TerminalStream {
         isParked = false
         stopped = false
         control.streamStarted(self)
+        isOpening = true
         raiseFence()
         let myGen = gen
         Task {
@@ -985,6 +1036,27 @@ public final class TerminalStream {
         if !owes { fence.arrived() }
     }
 
+    /// A pane whose stream ran on while it was off screen is on screen again, whether its size changes or
+    /// not (`returned`, which comes after this). A socket that said nothing for `restLimit` may have died
+    /// unseen: it is asked behind a quiet fence, which costs a key typed at once one round trip.
+    public func returnedWarm() {
+        guard !stopped, owesNothing, maySilenceWatch, link.isConnected, !control.awaitsVerdict else { return }
+        if let open = check {
+            guard open.after == .silence else { return }
+            // What was asked after typed text is asked anew for this return.
+            if open.isFenced { return ping() }
+        } else {
+            guard now() - lastByte >= Self.restLimit else { return }
+            raiseFence(quietly: true)
+            askSilent(fenced: true)
+        }
+        fenceSilent()
+        runSilenceWatch()
+    }
+
+    /// Its snapshot is on its way.
+    var isLoading: Bool { live && snapshotState != .none }
+
     /// The stream is live, with no snapshot and no screen read out.
     private var owesNothing: Bool { live && snapshotState == .none && !resyncing }
 
@@ -996,7 +1068,35 @@ public final class TerminalStream {
     /// The ping must not leave with the RESUME or the HELLO: the server answers it ahead of the replay,
     /// which it starts to write about 1 ms after its WELCOME.
     private func arriveIfCurrent() {
-        if owesNothing { ask(after: .stream) }
+        guard owesNothing else { return }
+        ask(after: .stream)
+    }
+
+    /// When this fresh stream's HELLO was handed to its socket, and the phone's path by then
+    /// (`RexControl.pathReports`). Nil for a RESUME and a second HELLO of one start.
+    private var askedForScreen: (at: ContinuousClock.Instant, path: Int)?
+    /// When the last claim was answered or given up. One answered before the HELLO left is in the snapshot; after that
+    /// the pane may have changed its size behind it.
+    private var claimEnded: ContinuousClock.Instant?
+    /// The snapshot ended in the message that is being taken apart.
+    private var snapshotEnded = false
+
+    /// The snapshot has ended. The server takes it as the HELLO arrives, so it has all the program wrote until then,
+    /// and a HELLO is as good a question as a ping: an end that comes as soon as a pong may (`latest`) is the arrival,
+    /// with no round trip more. The time counts from the HELLO. A WELCOME and an end that come together say nothing, as
+    /// both may have sat in one stall. Without a trip measured on this route, with any word of another route since the
+    /// HELLO, or with anything else open, the socket is asked.
+    private func arriveWithSnapshot() {
+        guard owesNothing else { return }
+        guard let asked = askedForScreen, asked.path == control.pathReports,
+              let trip = control.shortestTrip, now() - asked.at <= trip + Self.latePong,
+              claimEnded.map({ $0 < asked.at }) ?? true, control.serverRevision >= RexAPI.snapshotAtHello,
+              fence.isUp, !fence.claimPending, check == nil, !inFlight, !keptFrame,
+              !control.suspended || control.policy.worksInBackground else { return arriveIfCurrent() }
+        // What a first pong would have told of this socket.
+        shortest = trip
+        endSilenceWatch()
+        fence.arrived()
     }
 
     deinit {
@@ -1025,6 +1125,7 @@ public final class TerminalStream {
         token = nil
         snapshotSerial += 1
         endSnapshotTurn()
+        leaveHandshake()
         ws?.close()
         ws = nil
         wakeReader()
@@ -1088,8 +1189,8 @@ public final class TerminalStream {
     /// connection's verdict. Once that connection has answered, a data socket that still has
     /// not gets this long, then it is dropped.
     var wakeGrace: Duration = .milliseconds(500)
-    /// The end of every check, however alive its socket is. A RESUME then costs one handshake, and
-    /// brings nothing twice.
+    /// The end of a check, however alive its socket is. Not of one after typed text: its pong can be behind minutes
+    /// of output, and the socket's own bytes keep it.
     private static let checkLife: Duration = .seconds(60)
 
     /// The one check of the data socket: whether it works, and whether the stream is current. It begins
@@ -1105,11 +1206,19 @@ public final class TerminalStream {
             case stream
             /// A control connection that was lost and is back.
             case reconnect
+            /// Typed text that nothing came after (`silenceStep`), with the fence down, or the return of a
+            /// pane whose socket was silent (`returnedWarm`).
+            case silence
         }
         var after: Boundary
         /// When it began, and `received` then.
         let began: ContinuousClock.Instant
         let from: UInt64
+        /// After `.silence`: the fence went up for it, the control connection was asked too, and that answered
+        /// with nothing in its way.
+        var isFenced = false
+        var askedControl = false
+        var linkIsFree = false
         /// The ping whose pong counts.
         var ping = 0
         /// How often it was asked again since the last boundary.
@@ -1145,21 +1254,48 @@ public final class TerminalStream {
     /// The deadline of the handshake under way. One scheduled wait, ended with the handshake.
     private var handshakeClock: HandshakeClock?
 
+    /// The stream stops, parks or starts again: nothing waits for an answer any more.
+    private func leaveHandshake() {
+        handshakeClock?.leave()
+        handshakeClock = nil
+    }
+
+    /// What this stream's last data socket did when, and what it took to get it, since `forgetSockets()`.
+    public struct SocketTimes {
+        public fileprivate(set) var dialled, opened, hello, welcome, end: ContinuousClock.Instant?
+        public fileprivate(set) var sockets = 0, early = false
+    }
+    private var times = SocketTimes()
+    /// The socket they are of.
+    private weak var timed: (any StreamSocket)?
+
+    public var socketTimes: SocketTimes {
+        var t = times
+        t.opened = timed?.opened ?? t.opened
+        t.hello = timed?.firstLeft ?? t.hello
+        return t
+    }
+    /// The pane comes on screen: its times begin here.
+    public func forgetSockets() { (times, timed) = (SocketTimes(), nil) }
+
     /// A data socket that is open and has sent no HELLO or RESUME yet, with its deadline.
     @MainActor
     private final class OpenedSocket {
         let socket: any StreamSocket
         let openedAt: ContinuousClock.Instant
-        var clock: HandshakeClock?
+        let clock: HandshakeClock
         /// An early socket listens from the start, so that it knows when the server ends it:
         /// its first message, or its failure. After the HELLO that message is the answer.
         var first: Task<Result<Data?, Error>, Never>?
         /// The first message came. Before a HELLO it can only be the socket's end.
-        var answered = false
-        var closed = false
+        private var answered = false
+        private var closed = false
+        /// No HELLO can go on it any more.
+        var ended: Bool { answered || closed || clock.expired }
 
-        init(_ socket: any StreamSocket, at: ContinuousClock.Instant) {
+        init(_ socket: any StreamSocket, at: ContinuousClock.Instant, clock: HandshakeClock) {
             self.socket = socket
+            self.clock = clock
             openedAt = at
         }
 
@@ -1174,9 +1310,9 @@ public final class TerminalStream {
         }
 
         func close() {
-            guard !closed else { return }
+            guard !closed, !clock.expired else { return }
             closed = true
-            clock?.end()
+            clock.leave()
             socket.close()
         }
     }
@@ -1212,16 +1348,19 @@ public final class TerminalStream {
     private func openEarly() -> OpenedSocket? {
         dropEarly()
         guard mayOpen, let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return nil }
-        let opened = OpenedSocket(socket, at: now())
-        // The handshake's one deadline starts here and covers the wait for the ticket too.
-        opened.clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak opened] in
-            guard let opened, !opened.closed else { return }
-            opened.closed = true
-            opened.socket.close()
-        }
+        let opened = opens(socket, fresh: true)
         opened.listen()
         early = opened
         return opened
+    }
+
+    /// A socket as it opens. The one deadline of its handshake starts here, so an early one's covers the wait for
+    /// the ticket too: the connect deadline of the path the phone is on (`RexControl.dataHandshakeWait`).
+    private func opens(_ socket: any StreamSocket, fresh: Bool) -> OpenedSocket {
+        let sockets = times.sockets + 1
+        (times, timed) = (SocketTimes(), socket)
+        (times.sockets, times.dialled) = (sockets, now())
+        return OpenedSocket(socket, at: now(), clock: HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep))
     }
 
     /// Keeps the early socket through the wait for the session's attach, for `limit` at most.
@@ -1245,25 +1384,11 @@ public final class TerminalStream {
         // No socket is judged or asked there, and what it answers there says nothing of the return,
         // which begins a new check: `wake()`, or the control connection's first word (`settleCheck`).
         check = nil
+        endSilenceWatch()
         returning = true
         handshakeClock?.expireNow()
         dropEarly()
         endSnapshotTurn()
-    }
-
-    /// Sets the one deadline of `socket`'s handshake: the connect deadline of the path the
-    /// phone is on (`RexControl.dataHandshakeWait`). When it passes, the socket's wait is
-    /// ended: a RESUME is dropped with no close frame (`abort`), so the server keeps the stream
-    /// and the token stays good; a HELLO is closed with status 1000, which also ends a stream
-    /// the server may have opened for it. It does nothing for a stream that has moved on (`gen`).
-    private func beginHandshake(_ socket: any StreamSocket, fresh: Bool, gen myGen: Int) -> HandshakeClock {
-        handshakeClock?.end()
-        let clock = HandshakeClock(control.dataHandshakeWait, sleep: handshakeSleep) { [weak self, weak socket] in
-            guard let self, let socket, myGen == self.gen, !self.stopped else { return }
-            if fresh { socket.close() } else { socket.abort() }
-        }
-        handshakeClock = clock
-        return clock
     }
 
     /// A RESUME got no answer in time, with the control connection up, or was given up for the
@@ -1352,6 +1477,8 @@ public final class TerminalStream {
         guard boundary == .wake || !control.suspended || control.policy.worksInBackground else { return check = nil }
         // One that waited for the verdict since the return had its time until now.
         let waited = check.map { $0.after == .wake && $0.wait == nil } == true && snapshotState == .none
+        // The silence watch looks out for typed text, and this answers for that too.
+        if snapshotState == .none { endSilenceWatch() }
         var next = SocketCheck(after: boundary, began: now(), from: received)
         if boundary != .wake, let open = check {
             next = open
@@ -1364,30 +1491,48 @@ public final class TerminalStream {
         if !control.awaitsVerdict { judge(after: waited ? wakeGrace : patience) }
     }
 
+    /// The longest time of a pong that had nothing in front of it.
+    private var latest: Duration { shortest.map { $0 + Self.latePong } ?? Self.lateFirstPong }
+
     private func ping() {
         guard let socket = ws else { return }
-        let before = received, left = now(), route = routes
+        let before = received, left = now(), route = routes, resize = answered
         checkSerial += 1
         let serial = checkSerial
         check?.ping = serial
         Task { [weak self] in
             let answered = (try? await socket.pingBehindMessages()) != nil
             guard let self, self.ws === socket, let check = self.check else { return }
-            guard answered else { return check.ping == serial ? self.dropFailed(socket) : () }
+            guard answered else {
+                guard check.ping == serial else { return }
+                if !self.fence.isUp { self.raiseFence(quietly: true) }
+                return self.dropFailed(socket)
+            }
             self.pongs &+= 1
-            let took = self.now() - left, late = self.shortest.map { $0 + Self.latePong } ?? Self.lateFirstPong
+            self.lastByte = self.now()
+            let took = self.now() - left, late = self.latest
             // Without output in front of it, or shorter than any other.
             if self.routes == route, self.received == before || took < self.shortest ?? .zero { self.shortest = min(self.shortest ?? took, took) }
             guard check.ping == serial else { return }
-            if self.owesNothing, self.received != before, took > late, check.repeats < Self.pongRepeats {
+            if self.fence.isUp, self.owesNothing, self.received != before, took > late, check.repeats < Self.pongRepeats {
                 self.check?.repeats += 1
                 return self.ping()
             }
+            // It left before the fence went up, and the screen may have changed behind it. Or a write is still out:
+            // its answer asks anew (`textEnded`).
+            let textIsOut = self.inFlight && self.textIsOut
+            if check.after == .silence, self.fence.isUp, !check.isFenced || textIsOut {
+                self.check?.isFenced = true
+                if !textIsOut { self.ping() }
+                return
+            }
             self.check = nil
+            if check.after == .silence { self.endSilenceWatch() }
             // Under a kept frame it is an earlier return's pong, and may be as old as that: the
             // next `wake()` checks anew.
             guard self.owesNothing, !self.keptFrame else { return }
-            self.fence.arrived(still: check.after == .reconnect)
+            if check.after == .stream, self.showsNoRedraw(since: resize) { self.fence.expectsNoRedraw() }
+            self.fence.arrived(still: check.after == .reconnect || check.after == .silence)
         }
     }
 
@@ -1413,27 +1558,32 @@ public final class TerminalStream {
     /// each have one under way. So a return has its short patience only outside a snapshot.
     private var patience: Duration {
         let deadline = Duration.seconds(control.dataHandshakeWait.seconds())
-        guard check?.after == .wake else { return deadline * 2 }
+        // It holds two such messages at 8 KB/s.
+        guard check?.after == .wake else { return deadline * 2 * max((control.streamsLive + 1) / 2, 1) }
         return snapshotState == .none ? wakeTimeout : max(wakeTimeout, deadline)
     }
 
     /// Drops the checked socket once it was silent for a whole wait: `first`, then `patience` each time.
-    /// While its bytes come its pong is behind them, until the check's own end. A newer wait takes the
-    /// place of this one.
+    /// While its bytes come its pong is behind them, until the check's own end (`checkLife`). A newer wait takes
+    /// the place of this one.
     private func judge(after first: Duration) {
-        guard let end = check.map({ $0.began + Self.checkLife }) else { return }
+        guard let open = check else { return }
+        let end = open.began + Self.checkLife, isTyped = open.after == .silence
         checkSerial += 1
         check?.wait = checkSerial
         let mine = checkSerial, sleep = self.sleep
-        var next = min(first, end - now()), seen = signs
+        var next = isTyped ? first : min(first, end - now()), seen = (all: signs, own: received)
         Task { [weak self] in
             while true {
                 await sleep(next)
                 // No pong comes past a message that nobody reads: `resumeReading()` starts over.
                 guard let self, self.check?.wait == mine, !self.readingPaused, let socket = self.ws else { return }
-                guard self.signs != seen, self.now() < end else { return self.drop(socket, gen: self.gen) }
-                seen = self.signs
-                next = min(self.patience, end - self.now())
+                let left = end - self.now()
+                guard isTyped && self.received != seen.own || self.signs != seen.all && left > .zero else {
+                    return self.drop(socket, gen: self.gen)
+                }
+                seen = (self.signs, self.received)
+                next = isTyped ? self.patience : min(self.patience, left)
             }
         }
     }
@@ -1442,6 +1592,10 @@ public final class TerminalStream {
     /// that nobody checked yet is.
     private func settleCheck() {
         if returning, check == nil, fence.isUp, !fence.hasArrived, !stopped, owesNothing { ask(after: .wake) }
+        if returning, live, snapshotState != .none {
+            lastByte = now()
+            runSilenceWatch()
+        }
         returning = false
         guard let check, check.wait == nil else { return }
         judge(after: check.after == .wake && snapshotState == .none ? wakeGrace : patience)
@@ -1463,8 +1617,167 @@ public final class TerminalStream {
     /// is under way takes none as it is, and its pong would be behind all of that. One that is
     /// being checked goes on with that check.
     func controlLate() {
-        guard snapshotState == .none, !resyncing, check == nil else { return }
+        guard snapshotState == .none, !resyncing, check == nil || check?.after == .silence && !fence.isUp else { return }
         checkSocket()
+    }
+
+    // MARK: A socket that says nothing (docs/terminal.md, Reconnect)
+
+    /// The wait of the silence watch. Apart from `sleep`, which tests skip: skipping this one would take
+    /// every socket for silent.
+    var silenceSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Typed text was delivered at this time, and nothing came on this socket since it left.
+    private var typedAt: ContinuousClock.Instant?
+    /// `received` as the text that left last did.
+    private var receivedAtSend: UInt64 = 0
+    /// Text longer than this takes its time on a slow link, and so does what the program writes to it.
+    private static let shortText = 1024
+    /// The one timer behind `silenceStep`. It sleeps on when a byte came and more is typed.
+    private var silenceWatch: Task<Void, Never>?
+    /// When the last message or WELCOME came on the data socket, or reading went on.
+    private var lastByte: ContinuousClock.Instant = .now
+    private static let restLimit: Duration = .seconds(10)
+    /// What a connection that all sockets share had brought at the last look at a snapshot.
+    private var linkHeard: UInt64 = 0
+    /// How long after its ping a silent socket is dropped, when the control connection works.
+    private static let silenceLimit: Duration = .seconds(10)
+
+    /// How long delivered text, and then the ping, may go without an answer: a program answers a key within
+    /// a round trip, or not at all.
+    private var silenceWait: Duration { max(.seconds(3), (shortest ?? .zero) * 6) }
+
+    /// Nothing waits or asks in the background, nor while a pong could only come behind a message that nobody reads.
+    private var maySilenceWatch: Bool { !readingPaused && (!control.suspended || control.policy.worksInBackground) }
+
+    private func endSilenceWatch() {
+        typedAt = nil
+        silenceWatch?.cancel()
+        silenceWatch = nil
+    }
+
+    /// The socket brought something: it lives. A fence that is up still waits for the pong behind what came.
+    private func heardSomething() {
+        lastByte = now()
+        typedAt = nil
+        if check?.after == .silence, check?.isFenced == false { check = nil }
+    }
+
+    /// Text leaves. Nobody watches while a long one is on its way.
+    private func textLeaves(_ text: String) {
+        receivedAtSend = received
+        guard text.utf8.count > Self.shortText else { return }
+        typedAt = nil
+        if check?.after == .silence, check?.isFenced == false { check = nil }
+    }
+
+    /// A write is answered. A program may have nothing to say to its text, so this only watches.
+    private func textEnded(_ text: String, delivered: Bool) {
+        // The fence went up while it was out. What it does to the screen comes behind this answer.
+        if check?.after == .silence, check?.isFenced == true { return ping() }
+        guard delivered, typedAt == nil, live, check == nil, snapshotState == .none, received == receivedAtSend, maySilenceWatch,
+              text.utf8.count <= Self.shortText else { return }
+        typedAt = now()
+        runSilenceWatch()
+    }
+
+    /// The control connection got no answer to typed text for a while, and has asked whether the host is there. After
+    /// a gap each connection recovers in its own time, and a pong here, which is no verdict on this socket, gives
+    /// that one the time for its own (`PongWait`). Over SSH they are one connection.
+    func showLife() {
+        guard live, inFlight, textIsOut, !readingPaused, control.dataHandshakeWait.heard() == 0, let socket = ws else { return }
+        Task { try? await socket.ping() }
+    }
+
+    private func runSilenceWatch() {
+        guard silenceWatch == nil, maySilenceWatch else { return }
+        let sleep = silenceSleep
+        silenceWatch = Task { [weak self] in
+            while !Task.isCancelled, let wait = self?.silenceStep() { await sleep(wait) }
+            if !Task.isCancelled { self?.silenceWatch = nil }
+        }
+    }
+
+    /// What the silence has come to, and how long until the next look; nil when there is nothing to watch.
+    ///
+    /// Delivered text that nothing came after for `silenceWait` costs one ping, with no fence: most often the
+    /// program has nothing to say. From that ping on the socket has the patience of any check (`judge`). Without a
+    /// pong for `silenceWait` the fence goes up quietly, with a ping of its own, and the control connection is
+    /// asked, once. Only where that proves that nothing else is on the line is the socket dropped sooner
+    /// (`dropSilent`).
+    private func silenceStep() -> Duration? {
+        if snapshotState != .none { return snapshotStep() }
+        guard maySilenceWatch else { return nil }
+        if let typed = typedAt {
+            let left = typed + silenceWait - now()
+            guard left <= .zero else { return left }
+            askSilent()
+        }
+        guard let open = check, open.after == .silence else { return nil }
+        if !open.askedControl {
+            let left = open.began + silenceWait - now()
+            guard left <= .zero else { return left }
+            fenceSilent()
+            check?.askedControl = true
+            askControl()
+        }
+        let left = open.began + Self.silenceLimit - now()
+        guard left <= .zero else { return left }
+        dropSilent()
+        return nil
+    }
+
+    /// The same for a snapshot on its way. Nothing is asked: a pong would come behind the message under
+    /// way, and says no more than that message does. So the socket is dropped once nothing came for three
+    /// connect deadlines, and as often that as streams of this connection load: each may have a message of 64 KB
+    /// under way, and they share the line.
+    private func snapshotStep() -> Duration? {
+        guard live, maySilenceWatch, let socket = ws else { return nil }
+        let heard = control.dataHandshakeWait.heard()
+        if heard != linkHeard {
+            linkHeard = heard
+            lastByte = now()
+        }
+        let left = lastByte + .seconds(control.dataHandshakeWait.seconds()) * 3 * max(control.streamsLoading, 1) - now()
+        guard left <= .zero else { return left }
+        drop(socket, gen: gen)
+        return nil
+    }
+
+    /// Pings the data socket, and leaves the fence as it is. `fenced`: that went up for it, just now.
+    private func askSilent(fenced: Bool = false) {
+        typedAt = nil
+        check = SocketCheck(after: .silence, began: now(), from: received, isFenced: fenced)
+        ping()
+        judge(after: patience)
+    }
+
+    /// The fence goes up for a silent socket, with a ping of its own: an older one's pong says nothing of what the
+    /// program wrote since.
+    private func fenceSilent() {
+        guard check?.isFenced == false else { return }
+        check?.isFenced = true
+        raiseFence(quietly: true)
+        ping()
+    }
+
+    /// Asks the control connection, behind the data socket's unanswered ping, whether the link is free: it
+    /// answers as fast as the link can, and nothing large is on its way. A later answer is none: the link was
+    /// away, and each connection recovers in its own time.
+    private func askControl() {
+        guard control.carriesOnly(self), let asked = check?.ping else { return }
+        let link = self.link, left = now()
+        Task { [weak self] in
+            guard await link.paceProbe() == .answered, let self, self.check?.ping == asked,
+                  self.now() - left <= self.latest else { return }
+            self.check?.linkIsFree = true
+        }
+    }
+
+    /// Drops the silent socket before its patience ends, if nothing but its end explains the silence.
+    private func dropSilent() {
+        guard let open = check, open.linkIsFree, open.from == received, owesNothing, control.carriesOnly(self),
+              let socket = ws else { return }
+        drop(socket, gen: gen)
     }
 
     /// Ends a socket that stopped answering, if it is still this stream's: its `receive` fails,
@@ -1485,8 +1798,19 @@ public final class TerminalStream {
     /// Goes on reading where `pauseReading()` stopped.
     public func resumeReading() {
         // Its pong could not come while a message was unread.
-        if readingPaused, check?.wait != nil { judge(after: patience) }
+        if readingPaused, let open = check {
+            if open.after == .silence, !open.isFenced {
+                check = nil
+                typedAt = now()
+            } else if open.wait != nil {
+                check?.linkIsFree = false
+                judge(after: patience)
+            }
+        }
+        if typedAt != nil { typedAt = now() }
+        lastByte = now()
         readingPaused = false
+        if typedAt != nil || live && snapshotState != .none { runSilenceWatch() }
         wakeReader()
     }
 
@@ -1672,7 +1996,8 @@ public final class TerminalStream {
                 snapshotState = .none
                 let serial = snapshotSerial
                 screenGiven { $0.snapshotSerial == serial && !$0.ghosttySnapshotFailed }
-                arriveIfCurrent()
+                snapshotEnded = true
+                times.end = now()
                 return true
             }
         } else if ok {
@@ -1740,6 +2065,7 @@ public final class TerminalStream {
                     owner = size.str("owner")
                     cellPixels = CellPixels(size)
                 }
+                sizeMoved = true
                 fence.changed()
                 sink?.streamReset(cols: serverCols, rows: serverRows)
                 sink?.streamResized(cols: serverCols, rows: serverRows, owner: owner)
@@ -1794,6 +2120,10 @@ public final class TerminalStream {
         // A fresh start needs a ticket, and so the control connection. It isn't tried without.
         guard mayOpen else { waitForControl(); return }
         owesFirstScreen = true
+        if isOpening {
+            isOpening = false
+            onOpening?()
+        }
         let epoch = connectEpoch
         sink?.streamStatus(.connecting)
         do {
@@ -1856,7 +2186,7 @@ public final class TerminalStream {
                 } catch {
                     if let opened, myGen == gen, !stopped, early === opened {
                         let conflict = (error as? RexError)?.code == "conflict"
-                        switch EarlySocket.step(ticket: conflict ? .conflict : .failed, ended: opened.answered || opened.closed,
+                        switch EarlySocket.step(ticket: conflict ? .conflict : .failed, ended: opened.ended,
                                                 age: now() - opened.openedAt) {
                         case .keep(let limit): keepEarly(opened, for: limit)
                         case .hello, .freshSocket, .close: dropEarly()
@@ -1876,15 +2206,16 @@ public final class TerminalStream {
                 token = nil
                 do {
                     if let opened, early === opened,
-                       EarlySocket.step(ticket: .arrived, ended: opened.answered || opened.closed, age: now() - opened.openedAt) == .hello {
+                       EarlySocket.step(ticket: .arrived, ended: opened.ended, age: now() - opened.openedAt) == .hello {
                         early = nil
                         earlySerial += 1
-                        try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot)
+                        times.early = true
+                        try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: true)
                     } else {
                         // No early socket, or one that ended or grew too old before the ticket
                         // came: a new socket for this ticket, as a start without one opens it.
                         if early === opened { dropEarly() }
-                        try await openData(hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot)
+                        try await openData(hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: busyRetries == 0)
                     }
                     break
                 } catch let refused as Refused
@@ -2086,52 +2417,48 @@ public final class TerminalStream {
         return String(decoding: u[0..<i], as: UTF8.self)
     }
 
-    private func openData(hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool = false) async throws {
+    private func openData(hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool = false, isFirst: Bool = false) async throws {
         // The host's one gate: no data socket while its control connection has no welcome, in
         // the background, or before that connection's verdict after it. A host that is backing
         // off, dormant or held is asked by the control connection alone.
         guard mayOpen else { throw RexError.unsent("not connected") }
         let socket = try link.openDataSocket(subprotocol: "rex.data.terminal.v1")
-        try await handshake(OpenedSocket(socket, at: now()), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
+        try await handshake(opens(socket, fresh: fresh), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot, isFirst: isFirst)
     }
 
     /// Sends `hello` on an open socket and takes the answer. The socket is one opened for it
     /// just now, or a fresh start's early socket, whose deadline has been running since it
-    /// opened and whose first message is already being waited for.
-    private func handshake(_ opened: OpenedSocket, hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool) async throws {
-        let socket = opened.socket
+    /// opened and whose first message is already being waited for. `isFirst`: the first HELLO of a start.
+    private func handshake(_ opened: OpenedSocket, hello: [UInt8], gen myGen: Int, fresh: Bool, collectSnapshot: Bool, isFirst: Bool) async throws {
+        let socket = opened.socket, clock = opened.clock
+        if let older = handshakeClock {
+            older.leave()
+            older.endSocket()
+        }
+        handshakeClock = clock
         ws = socket
-        // The handshake does not wait for ever: one deadline, ended with the first answer.
-        let clock: HandshakeClock
-        if let running = opened.clock {
-            handshakeClock?.end()
-            handshakeClock = running
-            clock = running
-        } else {
-            clock = beginHandshake(socket, fresh: fresh, gen: myGen)
-        }
-        func over() {
-            clock.end()
-            if handshakeClock === clock { handshakeClock = nil }
-        }
+        times.hello = now()
+        askedForScreen = isFirst && !inFlight ? (now(), control.pathReports) : nil
+        defer { if handshakeClock === clock { handshakeClock = nil } }
         do {
             // `stop()` or `restart()` may run during either wait. A handshake that finishes
             // after that must change nothing.
-            try await socket.send(Data(hello))
-            guard myGen == gen, !stopped else { throw CancellationError() }
-            let answer: Data?
-            if let first = opened.first { answer = try await first.value.get() } else { answer = try await socket.receive() }
+            let first = opened.first
+            let answer = try await clock.run { [weak self] in
+                try await socket.send(Data(hello))
+                guard let self, myGen == self.gen, !self.stopped else { throw CancellationError() }
+                if let first { return try await first.value.get() }
+                return try await socket.receive()
+            }
             guard let d = answer else { throw RexError.local("bad handshake") }
-            over()
+            if let left = socket.firstLeft { askedForScreen?.at = left }
             try acceptWelcome([UInt8](d), gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot)
         } catch {
-            over()
-            if ws === socket { ws = nil }
-            // The deadline ended it, the way that fits a RESUME or a HELLO (`beginHandshake`).
-            if clock.expired { throw HandshakeTimeout() }
-            // This socket is of no use, to this start or a newer one. Status 1000 also ends a
-            // stream the server may have opened for it.
-            socket.close()
+            // Whatever moved the stream on has ended the socket, and so has the deadline.
+            if ws === socket {
+                ws = nil
+                if !clock.expired { clock.endSocket() }
+            }
             throw error
         }
         receive(socket, gen: myGen)
@@ -2149,13 +2476,17 @@ public final class TerminalStream {
             throw Refused(reason: reason)
         }
         let welcome = try DataFrame.welcome(b)
+        times = socketTimes
+        times.welcome = now()
         token = welcome.token
         welcomedGeneration = link.clientGeneration
         resumeWindow = .milliseconds(Int64(welcome.resumeWindowMs))
         droppedAt = nil
+        lastByte = now()
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
         if snapshotState == .none, !owesScreenRead { owesFirstScreen = false }
+        isOpening = false
         failedStarts = 0
         attachRetries = 0
         live = true
@@ -2170,6 +2501,7 @@ public final class TerminalStream {
         } else {
             arriveIfCurrent()
         }
+        if snapshotState != .none { runSilenceWatch() }
     }
 
     /// Reads the socket until it fails or the stream moves on (`gen`). While reading is paused
@@ -2191,6 +2523,7 @@ public final class TerminalStream {
                 guard let message else { continue }
                 // Counted as it is used: a RESUME must give exactly the bytes taken so far.
                 self.received += UInt64(message.count)
+                self.heardSomething()
                 self.consume(message)
                 // The sink may have stopped or restarted the stream from inside a callback.
                 guard myGen == self.gen else { return }
@@ -2205,6 +2538,7 @@ public final class TerminalStream {
         owesScreenRead = false
         received = 0
         sizesSaid = 0
+        sizeMoved = true
         filter = APCFilter(nonce: nn, passesSnapshot: collectSnapshot)
         snapshotState = collectSnapshot ? .awaiting : .none
     }
@@ -2231,10 +2565,13 @@ public final class TerminalStream {
             if !self.resyncing { sink?.streamFeed(out) }
         }, message: { m in
             guard self.gen == myGen else { return }
-            if m.str("type") == "resize", let me = self.link.clientID, m["owner"] as? String == me {
-                // A size the pane didn't have makes the program redraw.
-                let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
-                fence.resizeEchoed(changedSize: (max(c, 2), max(r, 2)) != (self.serverCols, self.serverRows))
+            let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
+            let resizes = m.str("type") == "resize", moves = resizes && (max(c, 2), max(r, 2)) != (self.serverCols, self.serverRows)
+            if moves, fence.isUp { self.sizeMoved = true }
+            let owner = m["owner"] as? String
+            if resizes, owner.map({ $0 == self.link.clientID }) ?? moves {
+                // A size the pane didn't have makes the program redraw. One that nobody is named for may be ours.
+                fence.resizeEchoed(changedSize: moves)
             } else {
                 fence.changed()
             }
@@ -2246,9 +2583,8 @@ public final class TerminalStream {
             }
             switch m.str("type") {
             case "resize":
-                let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
                 self.sizesSaid += 1
-                self.owner = m["owner"] as? String
+                self.owner = owner
                 self.serverCols = max(c, 2); self.serverRows = max(r, 2)
                 self.cellPixels = CellPixels(m)
                 sink?.streamResized(cols: self.serverCols, rows: self.serverRows, owner: self.owner)
@@ -2259,6 +2595,10 @@ public final class TerminalStream {
             default: break
             }
         })
+        if snapshotEnded {
+            snapshotEnded = false
+            if gen == myGen { arriveWithSnapshot() }
+        }
         fence.look()
     }
 
@@ -2782,11 +3122,13 @@ public final class TerminalStream {
         if let observer = writeObserver { observer.left(through: seq(item)) }
         switch item.body {
         case .text(let text):
+            textLeaves(text)
             // The round trip runs from here, so time spent waiting in the queue never counts.
             // Without a gate nothing is timed.
             let timed = echoGate.map { _ in Flight(started: echoNow(), syncMark: syncCalls?.mark) }
             let ended: @MainActor (Error?) -> Void = { failure in
                 if failure == nil { self.onWritten?() }
+                if epoch == self.inputEpoch { self.textEnded(text, delivered: failure == nil) }
                 self.finished(item, failure: failure, id: id, epoch: epoch, timed: timed)
             }
             let write = writeRequest(text)

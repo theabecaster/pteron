@@ -86,7 +86,7 @@ public final class RexControl {
     /// that leaves it out speaks revision 0). 0 before the first welcome.
     public private(set) var negotiatedRevision = 0
     /// The newest revision the server speaks (`api_server_revision`; left out means 0).
-    public private(set) var serverRevision = 0
+    public internal(set) var serverRevision = 0
     /// Optional behaviors the server lists in its welcome. Names this build doesn't know are
     /// kept and never looked at.
     public private(set) var features: Set<String> = []
@@ -225,6 +225,13 @@ public final class RexControl {
     /// Every round trip shows on this link, by the ones measured on it (`LinkSpeed`); until one was, by its path:
     /// cellular and a hotspot count as slow. The one place that says so.
     public var linkIsSlow: Bool { link.isSlow ?? pathExpensive }
+    /// The same by its round trips alone: false until one was measured, whatever the path. For what takes something
+    /// away from a pane, which a fast cellular link must not see.
+    public var linkIsMeasuredSlow: Bool { link.isSlow == true }
+    /// The shortest round trip measured on the route the phone is on now.
+    var shortestTrip: Duration? { link.shortestTrip.map { .seconds($0) } }
+    /// Counts the path's reports after the first. Each may be another route, long before `RouteWatch` is sure of it.
+    private(set) var pathReports = 0
     /// How many reads of a sync this connection takes at once (`CallGate.limit`). On a slow link it doubles each time
     /// as many came back together without waiting for each other, and halves when one did, so a thin one stays narrow
     /// and 3G is at its most after two round trips.
@@ -241,6 +248,10 @@ public final class RexControl {
     #if DEBUG
     /// Testing: how long every round trip is taken to be, however busy the machine is.
     public var tripForTesting: Double?
+    /// The link's next trip, without a connection: it decides, as a new socket's first one does.
+    public func measureForTesting(_ trip: Double) {
+        measure { $0.connects(at: 0); $0.answered(sentAt: 0, at: trip) }
+    }
     #endif
     /// One fresh snapshot at a time for this host while the link is slow (`SnapshotTurns`).
     let snapshotTurns = SnapshotTurns()
@@ -375,6 +386,7 @@ public final class RexControl {
         generation += 1
         pingTimer?.cancel()
         pingOut = nil
+        endKept()
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         attachWaits.cancelAll()
@@ -613,7 +625,7 @@ public final class RexControl {
             }
             guard let self else { return }
             self.pingOut = nil
-            self.handleDrop(gen: gen, failure: .timedOut())
+            self.handleDrop(gen: gen, failure: .timedOut(), keeps: !shared)
         }
     }
 
@@ -696,6 +708,7 @@ public final class RexControl {
             guard self.state == .connected, !self.pending.isEmpty else { return }
             if self.quiet >= self.policy.activityTimeout(expensive: self.pathExpensive) {
                 self.ping(deadline: self.policy.pongDeadline(expensive: self.pathExpensive))
+                for s in self.streams.values { s.stream?.showLife() }
             } else {
                 self.armWatchdog()
             }
@@ -766,10 +779,35 @@ public final class RexControl {
 
     // MARK: Retrying
 
+    /// The control socket that got no answer, and the end of its time.
+    private var kept: (socket: any ControlSocket, end: Task<Void, Never>)?
+    /// As long as Rex keeps a client that lost its connection.
+    private static let keepsFor: TimeInterval = 60
+
+    /// Leaves a silent socket open, for nothing but its silence. URLSession's `cancel()` sends a close frame,
+    /// and where only the way was gone for a while, that arrives with all the rest: the server then ends the
+    /// client and all its streams, which the next hello would have continued. Nobody hears of what still
+    /// comes on it (`generation`). It ends with the next welcome, `disconnect()`, the background, once nothing
+    /// is tried any more, or after `keepsFor`.
+    private func keep(_ socket: any ControlSocket) {
+        endKept()
+        kept = (socket, Task { [weak self, clock] in
+            await clock.sleep(seconds: Self.keepsFor)
+            if !Task.isCancelled { self?.endKept() }
+        })
+    }
+
+    private func endKept() {
+        kept?.end.cancel()
+        kept?.socket.cancel()
+        kept = nil
+    }
+
     /// The one place a failed or dropped socket is handled: once per generation, so a socket that
     /// fails several ways at once counts once and backs off once. `dialled` false: the attempt was
-    /// not made (`RexTransport.standstill`), so it says nothing about the host or the tunnel.
-    private func handleDrop(gen: Int, failure: ConnectionFailure, dialled: Bool = true, final: Bool = false) {
+    /// not made (`RexTransport.standstill`), so it says nothing about the host or the tunnel. `keeps`: the socket
+    /// said nothing, and is not cancelled yet (`keep`).
+    private func handleDrop(gen: Int, failure: ConnectionFailure, dialled: Bool = true, final: Bool = false, keeps: Bool = false) {
         guard gen == generation else { return }
         generation += 1
         pingTimer?.cancel()
@@ -777,7 +815,7 @@ public final class RexControl {
         let wasConnected = state == .connected
         welcomeDeadline?.cancel()
         welcomeDeadline = nil
-        task?.cancel()
+        if keeps, wantConnected, reconnectToken != nil, !triesOnce, refusal == nil, let task { keep(task) } else { task?.cancel() }
         task = nil
         attachWaits.cancelAll()
         failAll(RexError.local("connection lost"))
@@ -838,6 +876,7 @@ public final class RexControl {
         onSocketDead?()
         guard wantConnected else { return }
         if retryStopped {
+            endKept()
             cancelRetry()
             governor.stopped(governorID)
             return
@@ -1046,6 +1085,7 @@ public final class RexControl {
     public func enteredBackground() {
         suspended = true
         guard !policy.worksInBackground else { return }
+        endKept()
         // Nothing waits in the background: a stream that waited for its session's attach is told.
         attachWaits.cancelAll()
         awaitsVerdict = true
@@ -1157,8 +1197,10 @@ public final class RexControl {
         let moved = interfaceChanged || kindChanged && !first
         pathIsKnown = true
         pathSatisfied = satisfied
+        if !first { pathReports += 1 }
         measure {
             if satisfied { pathExpensive = expensive }
+            if !first { $0.doubted(at: clock.uptime) }
             if moved { $0.rerouted(at: clock.uptime, costly: pathExpensive, kindChanged: kindChanged) }
         }
         if satisfied { beganWithoutPath = nil }
@@ -1404,6 +1446,7 @@ public final class RexControl {
                 return handleDrop(gen: generation, failure: ConnectionFailure(
                     domain: ConnectionFailure.rexDomain, code: code, message: "The server speaks \(m.str("protocol") ?? "no named protocol"), not \(Self.protocolName).", closeCode: code))
             }
+            endKept()
             // Before the new token and ID are taken: was a client to be continued, and is it gone?
             let sentToken = reconnectToken != nil
             let client = m.obj("client")
@@ -1474,6 +1517,17 @@ public final class RexControl {
         if streams[stream.blockID]?.stream === stream { streams[stream.blockID] = nil }
     }
 
+    /// The data sockets that carry a stream now, and those of them whose snapshot is on its way.
+    var streamsLive: Int { streams.values.count { $0.stream?.isLive == true } }
+    var streamsLoading: Int { streams.values.count { $0.stream?.isLoading == true } }
+
+    /// On a link that was measured to be fast, nothing but `stream` can have a large message under way: one shows
+    /// nothing before it is whole, and the others wait behind it.
+    func carriesOnly(_ stream: TerminalStream) -> Bool {
+        link.isSlow == false && sentAt.isEmpty && (transport?.heard ?? 0) == 0
+            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isLive } ?? false }
+    }
+
     /// The running stream of a block, whose queue every input to that pane goes through. Nil
     /// when no pane of this connection shows the block.
     public func stream(block: String) -> TerminalStream? {
@@ -1485,6 +1539,11 @@ public final class RexControl {
     public var firstScreenOwed: Bool? {
         let shown = streams.values.compactMap(\.stream).filter(\.isOnScreen)
         return shown.isEmpty ? nil : shown.contains(where: \.owesFirstScreen)
+    }
+
+    /// Whether that screen is on its way: the server has begun to send it.
+    public var firstScreenArrives: Bool {
+        streams.values.contains { $0.stream.map { $0.isOnScreen && $0.isLive && $0.owesFirstScreen } ?? false }
     }
 
     // MARK: Calls

@@ -301,6 +301,7 @@ final class CatchUpFenceHostTests: XCTestCase {
         host.term.core.sync()
         bringToFront(host)
         XCTAssertTrue(host.term.programFocus.said, "told while the stream was current")
+        host.term.programFocus.gainedLeft(at: 0)
         // Whatever waited goes with the stop; the stream starts again behind its fence.
         stream.stop()
         stream.start()
@@ -339,17 +340,35 @@ final class CatchUpFenceHostTests: XCTestCase {
         leave(host)
     }
 
-    func testAPaneThatIsNotInFrontSaysSoWhenTheFenceComesDown() {
+    /// Somebody at the computer may use that program: it must not hear that it lost the focus from a
+    /// phone that never gave it any. Each time the stream is back counts, and on screen or not.
+    func testAPaneThatNeverSaidItWasInFrontSaysNothingWhenTheFenceComesDown() {
         let (host, stream) = makeHost()
         host.term.feed(text: "\u{1b}[?1004h")
         host.term.core.sync()
-        // Not in front. Whether the program knows is not known: an earlier report may have
-        // been dropped with a parked stream's queue.
+        for round in 1...2 {
+            stream.start()
+            stream.fence.reset()
+            XCTAssertFalse(stream.hasPendingInput, "round \(round)")
+            stream.stop()
+        }
+        // In front at last, it says so, and once that left, also that it is no more.
         stream.start()
         stream.fence.reset()
-        XCTAssertTrue(stream.hasPendingInput)
-        XCTAssertFalse(host.term.programFocus.said)
+        bringToFront(host)
+        for left in [false, true] {
+            host.isActive = true
+            XCTAssertTrue(stream.hasPendingInput)
+            XCTAssertTrue(host.term.programFocus.said)
+            if left { host.term.programFocus.gainedLeft(at: 0) }
+            stream.stop()
+            host.isActive = false
+            stream.start()
+            stream.fence.reset()
+            XCTAssertEqual(stream.hasPendingInput, left)
+        }
         stream.stop()
+        leave(host)
     }
 
     func testNoFocusReportForAProgramThatNeverAsked() {

@@ -20,6 +20,8 @@ final class FakeFitTransport: FitClaimTransport {
 
     /// The answers the next calls of a kind get, in order; `done` once they run out.
     var answers: [String: [FitClaimAnswer]] = [:]
+    /// The client the connection is on the server: a test counts it up for a new one.
+    var client = 0
     /// Waiting for the control connection (`whenConnected`).
     private var connectWaiters: [@MainActor () -> Void] = []
     var waitsForConnection: Bool { !connectWaiters.isEmpty }
@@ -156,6 +158,147 @@ final class FitClaimTests: XCTestCase {
         transport.connect()
         await settleMainActor()
         XCTAssertEqual(transport.calls, ["own", "resize 80x24"])
+    }
+
+    /// The server knows one client, not its claims: a late release would take the pane from the next host's claim.
+    func testTheNextClaimOfAPaneWaitsForTheReleaseOfTheOneBefore() async {
+        transport.held = ["own", "disown"]
+        let old = makeClaim(), next = makeClaim()
+        old.request(cols: 80, rows: 24)
+        await settleMainActor()
+        old.release()
+        next.follows(old)
+        next.request(cols: 60, rows: 30)
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own"])
+        transport.finish("own")
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "disown"])
+        transport.held = []
+        transport.finish("disown")
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "disown", "own", "resize 60x30"])
+        XCTAssertEqual(transport.mostInFlight, 1)
+        XCTAssertEqual(claimed, ["60x30"])
+    }
+
+    /// Whatever the call of the one before is answered.
+    func testTheNextClaimOfAPaneGoesOnAlsoWhenTheReleaseBeforeItFailed() async {
+        transport.held = ["disown"]
+        transport.answers = ["disown": [.offline]]
+        let old = makeClaim(), next = makeClaim()
+        old.request(cols: 80, rows: 24)
+        await settleMainActor()
+        old.release()
+        next.follows(old)
+        next.request(cols: 60, rows: 30)
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown"])
+        transport.finish("disown")
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown", "own", "resize 60x30"])
+        XCTAssertFalse(transport.waitsForConnection)
+    }
+
+    /// The take may have landed, and the server gives a client that returns its panes back. Either claim may hear first
+    /// that the connection is back.
+    func testAReleaseThatWaitsForTheConnectionLeavesOnceBeforeTheNextTakeAndOnlyAsTheSameClient() async {
+        for (nextFirst, sameClient) in [(false, true), (true, true), (false, false), (true, false)] {
+            let transport = FakeFitTransport(), what = "next first: \(nextFirst), same client: \(sameClient)"
+            transport.answers = ["own": [.offline, .offline]]
+            let old = FitClaim(transport: transport, settle: {}), next = FitClaim(transport: transport, settle: {})
+            for claim in nextFirst ? [next, old] : [old, next] {
+                claim.request(cols: claim === old ? 80 : 60, rows: 30)
+                await settleMainActor()
+            }
+            old.end()
+            next.follows(old)
+            await settleMainActor()
+            XCTAssertEqual(transport.calls, ["own", "own"], "nothing can leave yet, \(what)")
+            if !sameClient { transport.client += 1 }
+            for _ in 0..<2 {
+                transport.connect()
+                await settleMainActor()
+            }
+            XCTAssertEqual(transport.calls, ["own", "own"] + (sameClient ? ["disown"] : []) + ["own", "resize 60x30"], what)
+            XCTAssertEqual(transport.mostInFlight, 1, what)
+        }
+    }
+
+    func testAReleaseThatWaitsForTheConnectionLeavesWithNobodyAfterIt() async {
+        for sameClient in [true, false] {
+            let transport = FakeFitTransport()
+            transport.answers = ["resize": [.offline]]
+            let claim = FitClaim(transport: transport, settle: {})
+            claim.request(cols: 80, rows: 24)
+            await settleMainActor()
+            claim.end()
+            await settleMainActor()
+            XCTAssertEqual(transport.calls, ["own", "resize 80x24"])
+            if !sameClient { transport.client += 1 }
+            for _ in 0..<2 {
+                transport.connect()
+                await settleMainActor()
+            }
+            XCTAssertEqual(transport.calls, ["own", "resize 80x24"] + (sameClient ? ["disown"] : []))
+        }
+    }
+
+    /// A server from before block ownership answers the release with an error, and the next claim goes on.
+    func testAReleaseThatWaitsForTheConnectionHoldsNobodyOnAnOlderServer() async {
+        transport.answers = ["own": [.unsupported, .unsupported], "resize": [.offline]]
+        let old = makeClaim(), next = makeClaim()
+        old.request(cols: 80, rows: 24)
+        await settleMainActor()
+        old.end()
+        next.follows(old)
+        next.request(cols: 60, rows: 30)
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24"])
+        transport.connect()
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown", "own", "resize 60x30"])
+        XCTAssertEqual(claimed, ["60x30"])
+    }
+
+    /// The pane moved to another session with its claim in place, and its host goes while the one before still waits.
+    func testAThirdClaimWaitsForBothReleasesBeforeIt() async {
+        transport.answers = ["resize": [.done, .offline]]
+        let moved = makeClaim(), third = makeClaim()
+        var first: FitClaim? = makeClaim()
+        for claim in [moved, first] {
+            claim?.request(cols: 80, rows: 24)
+            await settleMainActor()
+        }
+        let before = transport.calls
+        first?.end()
+        moved.follows(first!)
+        first = nil
+        await settleMainActor()
+        moved.end()
+        third.follows(moved)
+        third.request(cols: 60, rows: 30)
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, before)
+        transport.connect()
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, before + ["disown", "disown", "own", "resize 60x30"])
+    }
+
+    /// Connected, nothing waits: the pause before a call is asked again is cut short.
+    func testAClaimThatPausesIsGivenBackAtOnceAsItsHostGoes() async {
+        transport.answers = ["resize": [.notYet]]
+        let claim = FitClaim(transport: transport, settle: {}, notYetPause: { [unowned self] in
+            await withCheckedContinuation { self.settles.append($0) }
+        })
+        claim.request(cols: 80, rows: 24)
+        await settleMainActor()
+        claim.end()
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown"])
+        settles.removeAll { $0.resume(); return true }
+        await settleMainActor()
+        XCTAssertEqual(transport.calls, ["own", "resize 80x24", "disown"])
     }
 
     func testAClaimLetGoWhileItWaitsToAskAgainIsFreedAndSendsNothing() async {

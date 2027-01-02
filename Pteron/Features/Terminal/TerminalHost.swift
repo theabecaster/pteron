@@ -232,7 +232,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// connection's own count (`RexControl.clientGeneration`). Tests put their own here.
     var clientGeneration: (() -> Int)?
     /// Own, resize, give back: every fit-mode call to the server goes through here, in order.
-    private let claim: FitClaim
+    let claim: FitClaim
     private var started = false
     private var lastBounds: CGSize = .zero
     private var serverSize: (Int, Int) = (80, 24)
@@ -345,6 +345,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// (`leftForAnother`), cleared when it is back (`cameBackOnScreen`). A fold, which moves
     /// the pane through no window for a moment, never sets it.
     private var leftScreen = true
+    /// Out of its window for less than `leaveTiming.settle`.
+    var isSettling: Bool { stopWork != nil }
+    /// Out of its window, whether for good or not.
+    var onOutOfWindow: (() -> Void)?
     /// This pane became the front pane. The pool tells the panes that are on their way out.
     var onCameToFront: (() -> Void)?
     /// Whether another pane of its window is the front pane now.
@@ -553,6 +557,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Writes a line about this pane's computer into the connection log (`ownerChanged`,
     /// `resizedElsewhere`). Nil where there is no log.
     var note: ((ConnectionEvent) -> Void)?
+    /// How the pane came on screen and when, until the connection log has its line (`visitEnds`).
+    private var visit: (how: ConnectionEvent.Visit, at: ContinuousClock.Instant)?
     /// Hears the computer's owner and typing-aid news for this pane again, as at the start: a
     /// tab that another client moved closed the pane's news here first (`moved(to:)`).
     var reobserve: (() -> Void)?
@@ -2007,6 +2013,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // It left with its window.
         guard !windowAway else { return }
         backgroundedAt = CACurrentMediaTime()
+        visitEnds(left: true)
         // First of all: no GPU work of a picture may follow.
         pictureFollowsUse()
         leftAt = Date()
@@ -2245,10 +2252,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // Its tab was left for one whose pane is in front already: gone for good.
             if anotherIsFront?() == true { leftForAnother() }
             scheduleStop()
+            onOutOfWindow?()
         } else {
             cancelStopWork()
             cancelGraceWork()
             if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)") }  // PERF
+            if !started, visit == nil { visitBegins(.cold) }
             cameBackOnScreen()
             // Claim again what was paused, if the size still isn't the one that fits, and take
             // the pane first: another client may have it now.
@@ -2364,6 +2373,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func park() {
         guard !isParked else { return }
         isParked = true
+        visitEnds(left: true)
         dropPicture()
         runCopy.drop()
         isWarm = false
@@ -2397,6 +2407,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func warm() {
         guard !isWarm, !isParked else { return }
         isWarm = true
+        visitEnds(left: true)
         pictureFollowsUse()
         if away.end() { endAway() }
         term.core.dropFrameEcho()
@@ -2416,6 +2427,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         onUnparked?()
         term.restoreDrawables()
         PerfProbe.active?.mounted(self, kind: .warm); LinkMarks.mark("mount", "warm \(stream.blockID)")  // PERF
+        visitBegins(.warm)
+        stream.returnedWarm()
         // Only a claim about to be made changes the screen of a pane that streamed all along
         // (`WarmReturn`). A claim that lapsed is known now, and the fence goes up at once.
         // Whether the pane fits another grid is known at the layout that comes in this turn,
@@ -2447,7 +2460,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         showLoader()
         term.restoreDrawables()
         PerfProbe.active?.mounted(self, kind: .parked); LinkMarks.mark("mount", "parked \(stream.blockID)")  // PERF
+        visitBegins(.parked)
         stream.unpark()
+        visitWaits()
     }
 
     /// The pool lets the pane go for good.
@@ -2483,6 +2498,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func stop() {
         isParked = false
         isWarm = false
+        visitEnds(left: true)
         dropPicture()
         if away.end() { endAway() }
         loader?.removeFromSuperview()
@@ -2501,7 +2517,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         stoppingStream = false
         // Gives the pane back once any call in flight has returned; no resize follows.
         claimedSize = nil
-        releaseClaim()
+        claim.end()
+        stream.setClaimPending(false)
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         started = false
@@ -2578,6 +2595,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Back from warm: this layout decides whether a claim follows, once.
         let back = returnedWarm
         returnedWarm = false
+        defer { if back { visitWaits() } }
         switch sizing {
         case .fit:
             guard !lostOwnership else { return }
@@ -2630,6 +2648,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         started = true
         showLoader()
         stream.start()
+        visitWaits()
     }
 
     // MARK: The loader
@@ -2664,6 +2683,32 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Its text may be saved as the tab's last: the screen is live, or the stream dropped and nothing
     /// has come since, so it is whole and has a date.
     var hasScreenToKeep: Bool { hasLiveScreen || hasScreen && !paneClosed && lastCurrent != nil && !changedSinceCurrent }
+
+    private func visitBegins(_ how: ConnectionEvent.Visit) {
+        visit = (how, .now)
+        stream.forgetSockets()
+    }
+
+    /// The visit ends as keys can go to the pane. One that closed is never current.
+    private func visitWaits() {
+        guard let began = visit?.at else { return }
+        stream.whenCurrent { [weak self] in
+            if self?.visit?.at == began { self?.visitEnds() }
+        }
+    }
+
+    /// Keys go to the pane now, or it was left before they could: the connection log gets its line for this visit.
+    private func visitEnds(left: Bool = false) {
+        guard let v = visit else { return }
+        visit = nil
+        func since(_ then: ContinuousClock.Instant?) -> Int64? { then.map { Int64(($0 - v.at) / .milliseconds(1)) } }
+        let socket = stream.socketTimes
+        var times = ConnectionEvent.VisitTimes(key: left ? nil : since(.now))
+        (times.dialled, times.open, times.hello) = (since(socket.dialled), since(socket.opened), since(socket.hello))
+        (times.welcome, times.end) = (since(socket.welcome), since(socket.end))
+        (times.sockets, times.early) = (socket.sockets, socket.early)
+        note?(.visit(v.how, slow: stream.control.linkIsMeasuredSlow, times))
+    }
 
     private func noteNotCurrent() {
         guard hasScreen, lastCurrent == nil else { return }
@@ -2805,9 +2850,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if claim.resizeLeftOut { ownResizeSeen = true } else if holdsForCatchUp { resizedUnderHold = true }
         // A resize that went out behind the fence makes the program redraw, even where the
         // stream can't show the size changing (a fresh stream's snapshot has the new size): the
-        // fence waits for that redraw, and the screen holds still until it is over.
-        if !claim.resizeLeftOut, stream.isFenced { stream.resizedBehindFence() }
-        stream.setClaimPending(false)
+        // fence waits for that redraw, and the screen holds still until it is over. For a parked
+        // pane that is the fence of its return, which finds the size in place and claims nothing.
+        if !claim.resizeLeftOut, stream.isFenced || isParked { stream.resizedBehindFence(cols: cols, rows: rows) }
+        // A newer size that still settles is on its way.
+        stream.setClaimPending(claim.isSettling)
         // Answered is not applied: a resize the server keeps for later leaves the pane at
         // another client's size (`checkFit`).
         scheduleFitCheck()
@@ -3209,6 +3256,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func streamStatus(_ status: TerminalStream.Status) {
         PerfProbe.active?.status(status, host: self)  // PERF
         if case .ended = status { paneClosed = true } else { paneClosed = false }
+        if paneClosed { visitEnds(left: true) }
         if status != .live { dropPicture() }
         composeWaits()
         windowPanes?.screenNews()

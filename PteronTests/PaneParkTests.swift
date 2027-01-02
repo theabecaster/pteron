@@ -1,4 +1,4 @@
-import RexKit
+@_spi(Bench) @testable import RexKit
 import XCTest
 @testable import Pteron
 
@@ -7,6 +7,8 @@ import XCTest
 @MainActor
 final class PaneParkTests: XCTestCase {
     private var window: UIWindow!
+    /// The hosts hold their pool weakly.
+    private var keptPools: [TerminalHostPool] = []
 
     override func setUp() async throws {
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
@@ -17,6 +19,7 @@ final class PaneParkTests: XCTestCase {
     override func tearDown() async throws {
         window.isHidden = true
         window = nil
+        keptPools = []
     }
 
     private func pause(_ seconds: TimeInterval) {
@@ -106,10 +109,17 @@ final class PaneParkTests: XCTestCase {
         TerminalHostPool.Key(server: server, session: session, block: "b\(n)")
     }
 
+    private func offlineControl() -> RexControl {
+        RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+    }
+
     private func pooledHost(_ pool: TerminalHostPool, _ key: TerminalHostPool.Key, transport: FakeFitTransport? = nil,
-                            sizing: SizingMode = .mirror) -> TerminalHost {
-        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
-        let stream = TerminalStream(control: control, sessionID: key.session, blockID: key.block)
+                            sizing: SizingMode = .mirror, trip: Double? = nil, link: ScriptedEchoLink? = nil,
+                            control: RexControl? = nil) -> TerminalHost {
+        let control = control ?? offlineControl()
+        if let trip { control.measureForTesting(trip) }
+        let stream = link?.stream(control: control, sessionID: key.session, blockID: key.block, echoGate: nil)
+            ?? TerminalStream(control: control, sessionID: key.session, blockID: key.block)
         let claim = transport.map { FitClaim(transport: $0, settle: {}) }
         let host = TerminalHost(stream: stream, sizing: sizing, fontSize: 12, theme: ThemeStore.fallback, claim: claim)
         host.leaveTiming = TerminalHost.LeaveTiming(settle: 0.02, claimGrace: 0.4, backgroundGrace: 0)
@@ -309,8 +319,8 @@ final class PaneParkTests: XCTestCase {
     // MARK: Hazard 7: the claim grace
 
     /// A fitted host that has claimed its size.
-    private func claimedHost(_ pool: TerminalHostPool, _ transport: FakeFitTransport) -> TerminalHost {
-        let host = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+    private func claimedHost(_ pool: TerminalHostPool, _ transport: FakeFitTransport, control: RexControl? = nil) -> TerminalHost {
+        let host = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
@@ -558,6 +568,28 @@ final class PaneParkTests: XCTestCase {
         host.removeFromSuperview()
     }
 
+    /// Its socket may have died unseen: it is asked before a key goes, and nobody sees that.
+    func testAWarmPaneWhoseSocketWasQuietIsAskedOnReturn() async {
+        let link = ScriptedEchoLink(writeDelay: .zero) { _ in await Task.yield() }
+        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        let stream = link.stream(control: control, sessionID: "s", blockID: "b", echoGate: nil)
+        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
+        let began = ContinuousClock.now
+        stream.now = { began }
+        stream.start()
+        await eventually { stream.isLive && stream.isCurrent }
+        for (away, asked) in [(9, false), (11, true)] {
+            host.warm()
+            stream.now = { began + .seconds(away) }
+            host.cameBackOnScreen()
+            XCTAssertEqual(stream.isCurrent, !asked, "\(away) s")
+            XCTAssertFalse(host.isCatchingUp, "\(away) s")
+            await eventually { stream.isCurrent }
+            XCTAssertTrue(stream.isCurrent, "\(away) s")
+        }
+        stream.stop()
+    }
+
     func testAWarmFittedPaneWhoseClaimLapsedIsFencedOnReturn() throws {
         let pool = warmPool()
         let transport = FakeFitTransport()
@@ -767,6 +799,431 @@ final class PaneParkTests: XCTestCase {
         XCTAssertEqual(transport.calls, [], "mirror never takes or resizes, on a return either")
         XCTAssertFalse(host.stream.isClaimPending)
         host.removeFromSuperview()
+    }
+
+    // MARK: A load nobody waits for
+
+    private func show(_ host: TerminalHost) {
+        host.frame = window.bounds
+        window.addSubview(host)
+        host.layoutIfNeeded()
+    }
+
+    /// The pane has a screen from before, as one whose stream starts afresh.
+    private func giveScreen(_ host: TerminalHost) {
+        host.streamSnapshot("old")
+        XCTAssertTrue(eventuallyOnRunLoop { host.hasScreen })
+    }
+
+    func testAPaneThatOpensOnASlowLinkEndsTheLoadsOfThoseThatWereLeft() {
+        for (trip, ends) in [(0.3, true), (0.02, false), (nil, false)] {
+            let pool = warmPool()
+            let fresh = pooledHost(pool, key(1), trip: trip), reloads = pooledHost(pool, key(2), trip: trip)
+            for host in [fresh, reloads] { showAndLeaveWarm(host) }
+            giveScreen(reloads)
+            XCTAssertEqual(pool.warm, [key(1), key(2)])
+            let opened = pooledHost(pool, key(3), trip: trip)
+            // Another computer's link is another one.
+            let elsewhere = pooledHost(pool, key(4, server: UUID()), trip: trip)
+            show(elsewhere)
+            elsewhere.stream.onOpening?()
+            XCTAssertEqual(pool.warm, [key(1), key(2)])
+            show(opened)
+            opened.stream.onOpening?()
+            XCTAssertEqual(pool.warm, ends ? [] : [key(1), key(2)], "\(String(describing: trip))")
+            XCTAssertEqual(pool.host(for: key(1)) == nil, ends, "it had nothing to show")
+            XCTAssertEqual(reloads.isParked, ends)
+            XCTAssertTrue(reloads.hasScreen)
+            for host in [opened, elsewhere] { host.removeFromSuperview() }
+        }
+    }
+
+    func testAPaneLeftWhileAnotherWaitsForItsFirstScreenStopsLoading() {
+        for trip in [0.3, 0.02] {
+            let pool = warmPool(), transport = FakeFitTransport()
+            let waits = pooledHost(pool, key(1), trip: trip)
+            let fresh = pooledHost(pool, key(2), trip: trip)
+            let reloads = pooledHost(pool, key(3), transport: transport, sizing: .fit, trip: trip)
+            show(waits)
+            for host in [fresh, reloads] { show(host) }
+            giveScreen(reloads)
+            XCTAssertTrue(eventuallyOnRunLoop { !reloads.stream.isClaimPending })
+            for host in [fresh, reloads] {
+                host.removeFromSuperview()
+                XCTAssertTrue(eventuallyOnRunLoop { host.isWarm || !host.isSettling })
+            }
+            XCTAssertEqual(pool.warm, trip > 0.1 ? [] : [key(2), key(3)])
+            XCTAssertEqual(pool.parked, trip > 0.1 ? [key(3)] : [])
+            XCTAssertEqual(pool.host(for: key(2)) == nil, trip > 0.1)
+            XCTAssertFalse(transport.calls.contains("disown"), "its size stays for the grace")
+            waits.removeFromSuperview()
+        }
+    }
+
+    /// The connection log gets one line for each time a pane comes on screen, however often its fence moves.
+    func testEveryVisitIsOneLineOfTheConnectionLog() {
+        let pool = warmPool(), host = pooledHost(pool, key(1), trip: 0.3)
+        var lines: [String] = []
+        host.note = { lines.append($0.summary.replacingOccurrences(of: #"\d+ms"#, with: "Nms", options: .regularExpression)) }
+        show(host)
+        XCTAssertEqual(lines, [], "no key could go yet")
+        giveScreen(host)
+        host.stream.fence.reset()
+        XCTAssertEqual(lines, ["pane shown cold slow=yes key after=Nms"])
+        host.stream.fence.raise(exact: true)
+        host.stream.fence.reset()
+        XCTAssertEqual(lines.count, 1)
+        host.removeFromSuperview()
+        XCTAssertTrue(eventuallyOnRunLoop { host.isWarm })
+        show(host)
+        XCTAssertEqual(lines.dropFirst(), ["pane shown warm slow=yes key after=Nms"])
+        host.removeFromSuperview()
+        host.park()
+        show(host)
+        host.removeFromSuperview()
+        host.park()
+        XCTAssertEqual(lines.dropFirst(2), ["pane shown parked slow=yes left before a key could go"])
+    }
+
+    /// A fence that comes down because the pane closed lets no key go.
+    func testAPaneThatClosesIsNotSaidToTakeAKey() {
+        let pool = warmPool(), host = pooledHost(pool, key(1), trip: 0.3)
+        var lines: [String] = []
+        host.note = { lines.append($0.summary) }
+        show(host)
+        giveScreen(host)
+        host.streamFence(false, screen: false)
+        host.streamStatus(.ended("closed"))
+        XCTAssertEqual(lines, ["pane shown cold slow=yes left before a key could go"])
+        host.evict()
+    }
+
+    /// The screen may follow the program again while its stream still waits: that is no key yet.
+    func testAWarmPaneTakesAKeyOnceItsQuietSocketAnswered() async {
+        let link = ScriptedEchoLink(writeDelay: .zero) { _ in await Task.yield() }
+        let pool = warmPool(), host = pooledHost(pool, key(1), link: link), stream = host.stream
+        var lines = 0
+        host.note = { if $0.kind == .visit { lines += 1 } }
+        let began = ContinuousClock.now
+        stream.now = { began }
+        show(host)
+        await eventually { stream.isCurrent && host.stream.isLive }
+        XCTAssertEqual(lines, 1)
+        host.removeFromSuperview()
+        await eventually { host.isWarm }
+        stream.now = { began + .seconds(11) }
+        show(host)
+        XCTAssertFalse(stream.isCurrent, "its socket is asked")
+        XCTAssertEqual(lines, 1)
+        await eventually { stream.isCurrent }
+        XCTAssertEqual(lines, 2)
+        host.evict()
+    }
+
+    /// Both panes of a split, the one that had the focus and the other, whichever window event comes first.
+    func testEveryPaneOfTheTabThatWasLeftStopsBeforeTheNextOneDials() {
+        for shownFirst in [false, true] {
+            let pool = warmPool()
+            let active = pooledHost(pool, key(1), trip: 0.3), other = pooledHost(pool, key(2), trip: 0.3)
+            let opened = pooledHost(pool, key(3), trip: 0.3)
+            for host in [active, other, opened] { host.leaveTiming.settle = 30 }
+            for host in [active, other] {
+                show(host)
+                host.appActiveChanged(true)
+            }
+            active.isActive = true
+            var selected = !shownFirst
+            pool.isSelected = { _ in selected }
+            if shownFirst { show(opened) }
+            for host in [active, other] { host.removeFromSuperview() }
+            if !shownFirst {
+                XCTAssertFalse(active.isParked || other.isParked, "it may be a fold")
+                selected = false
+                show(opened)
+            }
+            opened.stream.onOpening?()
+            XCTAssertTrue(active.isParked, "shown first: \(shownFirst)")
+            XCTAssertTrue(other.isParked, "shown first: \(shownFirst)")
+            for host in [active, other, opened] { host.evict() }
+        }
+    }
+
+    /// On a slow link a fitted pane on screen, claimed and with its history, and another that is not shown yet. Every
+    /// fresh start of the first gets `ready` of its snapshot, and the test delivers `rest`.
+    private func fittedAndCurrent(_ transport: FakeFitTransport) async throws
+        -> (pane: TerminalHost, other: TerminalHost, link: ScriptedEchoLink, ready: [UInt8], rest: [UInt8]) {
+        let source = GhosttyCore(cols: 40, rows: 10)
+        source.feed(Array(((0..<500).map { "line \($0)\r\n" }.joined() + "$ ").utf8))
+        source.sync()
+        let cut = try cutAtReady(try XCTUnwrap(source.encodeSnapshot()))
+        let link = ScriptedEchoLink(writeDelay: .zero, opening: cut.ready) { _ in await Task.yield() }
+        let pool = warmPool()
+        keptPools.append(pool)
+        let a = pooledHost(pool, key(1), transport: transport, sizing: .fit, trip: 0.3, link: link)
+        let b = pooledHost(pool, key(2), trip: 0.3)
+        a.leaveTiming = TerminalHost.LeaveTiming(settle: 30, claimGrace: 30, backgroundGrace: 0)
+        show(a)
+        await eventually { a.snapshot.count > 0 && transport.calls.count == 2 }
+        let size = try XCTUnwrap(a.claimWanted)
+        let rest = cut.rest + Array("\u{1b}_rex1;1;{\"type\":\"resize\",\"cols\":\(size.cols),\"rows\":\(size.rows)}\u{1b}\\".utf8)
+        link.deliver(rest)
+        await eventually { a.stream.isCurrent && a.hasScreen }
+        return (a, b, link, cut.ready, rest)
+    }
+
+    /// A tab whose history comes anew is left for another in the middle of it and opened again: it shows its old screen
+    /// meanwhile, holds nothing of what was cut, and comes back with its history, its claim and its held input whole.
+    func testATabThatIsLeftInTheMiddleOfItsLoadAndOpenedAgainIsWhole() async throws {
+        let transport = FakeFitTransport()
+        let (a, b, link, cut, rest) = try await fittedAndCurrent(transport)
+        var notices: [TerminalStream.Notice] = []
+        a.stream.onFenceNotice = { notices.append($0) }
+        a.term.core.sync()
+        let shown = a.term.core.rowText(0)
+        XCTAssertTrue(shown.hasPrefix("line "), shown)
+        a.stream.restart()
+        await eventually { a.snapshot.count > 0 }
+        XCTAssertGreaterThan(a.snapshot.count, 0)
+        a.stream.send(text: "lost")
+        a.removeFromSuperview()
+        show(b)
+        b.stream.onOpening?()
+        XCTAssertTrue(a.isParked)
+        XCTAssertEqual(a.snapshot.count, 0, "what came of it is no use")
+        XCTAssertTrue(a.hasScreen)
+        a.term.core.sync()
+        XCTAssertEqual(a.term.core.rowText(0), shown)
+        XCTAssertEqual(notices, [.stillReconnecting])
+
+        b.removeFromSuperview()
+        show(a)
+        a.stream.send(text: "k")
+        await eventually { a.snapshot.count > 0 }
+        link.deliver(rest)
+        await eventually { a.stream.isCurrent }
+        XCTAssertTrue(a.stream.isCurrent)
+        a.term.core.sync()
+        XCTAssertEqual(a.term.core.encodeSnapshot().map { $0.count > cut.count }, true, "the history is there")
+        XCTAssertFalse(transport.calls.contains("disown"), "its size stayed for the grace")
+        XCTAssertFalse(link.written.contains("lost"))
+        XCTAssertLessThanOrEqual(link.written.filter { $0 == "k" }.count, 1)
+        XCTAssertEqual(link.written.contains("k"), notices.count == 1, "sent, or said to be dropped")
+        for host in [a, b] { host.evict() }
+    }
+
+    /// The computer had the pane, and its claim's resize is answered only once the tab was left in the middle of its load.
+    /// Back at once the size fits, so nothing is claimed, and the snapshot says that size: only the answer told of a redraw.
+    func testAResizeAnsweredWhileThePaneIsParkedHoldsItsKeysForTheRedraw() async throws {
+        let transport = FakeFitTransport()
+        let (a, b, link, _, rest) = try await fittedAndCurrent(transport)
+        a.leaveTiming.claimGrace = 0.02
+        a.removeFromSuperview()
+        await eventually { transport.log.last == "disown done" }
+        a.stream.restart()
+        await eventually { a.snapshot.count > 0 }
+        transport.held = ["resize"]
+        show(a)
+        await eventually { transport.waitingKinds == ["resize"] }
+        let calls = transport.calls
+        a.leaveTiming.claimGrace = 30
+        a.removeFromSuperview()
+        show(b)
+        b.stream.onOpening?()
+        XCTAssertTrue(a.isParked)
+        // Long, so that a crowded machine doesn't end it.
+        (a.stream.fence.timing.redrawStart, a.stream.fence.timing.redrawCap) = (.seconds(60), .seconds(60))
+        transport.finish("resize")
+        await settleMainActor()
+
+        b.removeFromSuperview()
+        show(a)
+        a.stream.send(text: "k")
+        await eventually { a.snapshot.count > 0 }
+        link.deliver(rest)
+        await eventually { !a.stream.loadsHistory }
+        let early = await within(0.6) { a.stream.isCurrent }
+        XCTAssertFalse(early, "the redraw has not begun")
+        XCTAssertFalse(link.written.contains("k"))
+        XCTAssertEqual(transport.calls, calls, "nothing is claimed for a size that fits")
+        link.deliver(Array("redrawn".utf8))
+        await eventually { a.stream.isCurrent }
+        XCTAssertTrue(a.stream.isCurrent)
+        for host in [a, b] { host.evict() }
+    }
+
+    // MARK: A pane that is opened again while its old claim is out
+
+    func testAPaneOpenedAgainTakesItOnceTheOldHostGaveItBack() {
+        let pool = warmPool(), transport = FakeFitTransport(), control = offlineControl()
+        let old = claimedHost(pool, transport, control: control)
+        transport.held = ["disown"]
+        old.removeFromSuperview()
+        old.evict()
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
+        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
+        show(new)
+        pause(0.1)
+        XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "the server tells no claim of this phone from another")
+        XCTAssertTrue(new.stream.isClaimPending)
+        transport.finish("disown")
+        XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending })
+        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"])
+        XCTAssertEqual(transport.mostInFlight, 1)
+        new.evict()
+    }
+
+    /// A host in between that is gone before its first call, or while it waits for the first one's release.
+    func testTheThirdHostOfAPaneWaitsForTheReleaseOfTheFirst() {
+        for waits in [false, true] {
+            let pool = warmPool(), transport = FakeFitTransport(), control = offlineControl()
+            let first = claimedHost(pool, transport, control: control)
+            transport.held = ["disown"]
+            first.removeFromSuperview()
+            first.evict()
+            XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
+            let second = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
+            show(second)
+            if waits { pause(0.1) }
+            second.removeFromSuperview()
+            second.evict()
+            pause(0.05)
+            let third = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
+            show(third)
+            pause(0.1)
+            XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "second waits: \(waits)")
+            transport.finish("disown")
+            XCTAssertTrue(eventuallyOnRunLoop { !third.stream.isClaimPending })
+            XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"], "second waits: \(waits)")
+            transport.held = []
+            third.evict()
+        }
+    }
+
+    /// A pane that fits its tab, with a resize the connection lost, let go before that is back.
+    private func lostAndLetGo(_ pool: TerminalHostPool, _ transport: FakeFitTransport, _ control: RexControl) -> FitClaim {
+        transport.answers = ["resize": [.offline]]
+        let host = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
+        show(host)
+        XCTAssertTrue(eventuallyOnRunLoop { transport.waitsForConnection })
+        host.removeFromSuperview()
+        host.evict()
+        XCTAssertNil(pool.host(for: key(1)))
+        return host.claim
+    }
+
+    /// The computer may have the pane at the phone's size, and gives a client that returns its panes back.
+    func testAPaneLetGoWithoutAConnectionIsGivenBackBeforeItsNextHostTakesIt() {
+        for (opensAgain, sameClient) in [(true, true), (true, false), (false, true), (false, false)] {
+            let pool = warmPool(), transport = FakeFitTransport(), control = offlineControl()
+            weak var old: FitClaim?
+            autoreleasepool { old = lostAndLetGo(pool, transport, control) }
+            let new = opensAgain ? pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control) : nil
+            if let new { show(new) }
+            pause(0.1)
+            func calls() -> [String] { transport.calls.map { String($0.prefix(6)) } }
+            XCTAssertEqual(calls(), ["own", "resize"], "nothing can leave yet")
+            if !sameClient { transport.client += 1 }
+            transport.held = ["disown"]
+            transport.connect()
+            pause(0.1)
+            if sameClient {
+                XCTAssertEqual(calls(), ["own", "resize", "disown"], "the next take waits for the release")
+                transport.finish("disown")
+            }
+            if let new { XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending }) }
+            XCTAssertTrue(eventuallyOnRunLoop { old == nil }, "nothing keeps it")
+            XCTAssertEqual(calls(), ["own", "resize"] + (sameClient ? ["disown"] : []) + (opensAgain ? ["own", "resize"] : []))
+            XCTAssertEqual(transport.mostInFlight, 1)
+            transport.held = []
+            new?.evict()
+        }
+    }
+
+    /// The computer's connection was replaced or removed: the release it waited for never comes.
+    func testAReleaseWhoseConnectionIsGoneHoldsNobodyAndIsNotKept() {
+        let pool = warmPool(), transport = FakeFitTransport(), other = FakeFitTransport()
+        weak var old: FitClaim?
+        autoreleasepool { old = lostAndLetGo(pool, transport, offlineControl()) }
+        XCTAssertNotNil(old, "it waits")
+        let new = pooledHost(pool, key(1), transport: other, sizing: .fit, control: offlineControl())
+        show(new)
+        XCTAssertTrue(eventuallyOnRunLoop { other.calls.count == 2 }, "another client's pane waits for no release")
+        pool.keep(selected: [key(1).server], servers: [key(1).server], sessions: [:])
+        XCTAssertTrue(eventuallyOnRunLoop { old == nil })
+        XCTAssertEqual(transport.calls.count, 2)
+        new.evict()
+    }
+
+    /// The tab's active pane ends its load in the turn another one is in front. Back at once, it is the same pane.
+    func testATabThatIsLeftForOneThatOpensStopsLoadingAtOnce() {
+        let pool = warmPool()
+        let left = pooledHost(pool, key(1), trip: 0.3), opened = pooledHost(pool, key(2), trip: 0.3)
+        left.leaveTiming.settle = 30
+        for host in [left, opened] {
+            show(host)
+            host.appActiveChanged(true)
+        }
+        left.isActive = true
+        opened.isActive = true
+        left.removeFromSuperview()
+        XCTAssertTrue(left.isParked)
+        XCTAssertTrue(pool.host(for: key(1)) === left)
+        show(left)
+        XCTAssertFalse(left.isParked)
+        XCTAssertTrue(left.stream.loadsHistory)
+        XCTAssertEqual(pool.parked, [])
+        for host in [left, opened] { host.evict() }
+    }
+
+    /// A fold builds the pane's next container in the same window. Left later, and not the active pane, it was left.
+    func testAPaneThatWasFoldedStopsLoadingAsItIsLeft() {
+        let pool = warmPool(), panes = WindowPanes()
+        let left = pooledHost(pool, key(1), trip: 0.3), opened = pooledHost(pool, key(2), trip: 0.3)
+        func container(_ host: TerminalHost, _ n: Int) -> PaneHostView.Container {
+            let c = PaneHostView.Container(host, key: key(n), pool: pool, windowPanes: panes)
+            c.frame = window.bounds
+            window.addSubview(c)
+            pool.attach(c)
+            XCTAssertTrue(host.superview === c && host.window === window)
+            c.layoutIfNeeded()
+            host.layoutIfNeeded()
+            return c
+        }
+        func remove(_ c: PaneHostView.Container) {
+            c.removeFromSuperview()
+            pool.detach(c)
+        }
+        for host in [left, opened] { host.leaveTiming.settle = 30 }
+        let first = container(left, 1), next = container(left, 1)
+        remove(first)
+        remove(next)
+        XCTAssertTrue(left.window == nil && left.stream.loadsHistory)
+        let shown = container(opened, 2)
+        opened.stream.onOpening?()
+        XCTAssertTrue(left.isParked)
+        remove(shown)
+        for host in [left, opened] { host.evict() }
+    }
+
+    /// A fold takes each pane of a split through no window for a moment.
+    func testAFoldEndsNoLoad() {
+        let pool = warmPool()
+        pool.isSelected = { _ in true }
+        let active = pooledHost(pool, key(1), trip: 0.3), other = pooledHost(pool, key(2), trip: 0.3)
+        for host in [active, other] {
+            host.leaveTiming.settle = 30
+            show(host)
+            host.appActiveChanged(true)
+        }
+        active.isActive = true
+        for host in [active, other] {
+            host.removeFromSuperview()
+            active.stream.onOpening?()
+            XCTAssertFalse(host.isParked)
+            show(host)
+        }
+        XCTAssertFalse(other.isParked)
+        for host in [active, other] { host.evict() }
     }
 
     func testAMemoryWarningLetsTheWarmPanesGoToo() {
