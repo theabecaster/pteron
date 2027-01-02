@@ -193,7 +193,7 @@ final class BesideResumeTests: XCTestCase {
     }
 }
 
-/// How soon a RESUME goes out.
+/// How soon a RESUME goes out and is believed.
 @MainActor
 final class ResumeTimeTests: XCTestCase {
     typealias Sink = StreamSnapshotHandoffTests.Sink
@@ -247,6 +247,34 @@ final class ResumeTimeTests: XCTestCase {
             log.release(stream.resumeDelay)
             await settle()
             XCTAssertEqual(link.sockets.count, leaves ? 1 : 2)
+            stream.stop()
+        }
+    }
+
+    /// A pong behind output that took as long as the link takes is no old one, as long as the phone kept its path.
+    func testTheFirstPongIsHeldToTheControlConnectionsTripOfThisPath() async {
+        for (known, moves, pings) in [(true, false, 1), (false, false, 2), (true, true, 2)] {
+            let link = FakeLink()
+            let (stream, _, _) = await current(link)
+            stream.control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+            if known { stream.control.measureForTesting(0.46) }
+            var time = ContinuousClock.now
+            stream.now = { time }
+            link.onOpen = { $0.pingPlan = .held }
+            link.sockets[0].drop()
+            let asked = await eventually { link.sockets.count == 2 && link.sockets[1].waitingPings == 1 }
+            XCTAssertTrue(asked)
+            link.sockets[1].push(Array("missed".utf8))
+            await settle()
+            time += .milliseconds(550)
+            if moves {
+                stream.control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+                stream.control.measureForTesting(0.46, at: SystemControlClock().uptime)
+                XCTAssertNotNil(stream.control.shortestTrip)
+            }
+            link.sockets[1].pong()
+            await settle()
+            XCTAssertEqual(link.sockets[1].pings, pings, "known: \(known), moves: \(moves)")
             stream.stop()
         }
     }

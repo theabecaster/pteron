@@ -170,11 +170,12 @@ struct SocketWatch {
     }
 
     /// The pong of this ping is here. Returns what it answers: the fence may go down. `isWhole`: the stream runs,
-    /// with no snapshot and no screen read under way.
-    mutating func ponged(_ number: Int, _ now: Instant, isWhole: Bool) -> Reason? {
+    /// with no snapshot and no screen read under way. `trip`: the control connection's shortest round trip, if it is of
+    /// the route that the ping and the pong took. It stands in while this socket has none of its own.
+    mutating func ponged(_ number: Int, _ now: Instant, isWhole: Bool, trip: Duration?) -> Reason? {
         guard gone == nil, let i = pings.firstIndex(where: { $0.number == number }) else { return nil }
         let ping = pings[i], took = now - ping.left, isBehindOutput = ping.messages != messages
-        let isLate = took > (shortest.map { $0 + Self.late } ?? Self.lateFirst)
+        let isLate = took > (shortest.map { $0 + Self.late } ?? max(Self.lateFirst, (trip ?? .zero) + Self.late))
         pings.removeFirst(i + 1)
         (lastSign, quiet, deadline) = (now, now, nil)
         if number >= measures, !isPaused, !isBehindOutput || took < shortest ?? .zero { shortest = min(shortest ?? took, took) }

@@ -265,9 +265,10 @@ public final class RexControl {
     #if DEBUG
     /// Testing: how long every round trip is taken to be, however busy the machine is.
     public var tripForTesting: Double?
-    /// The link's next trip, without a connection: it decides, as a new socket's first one does.
-    public func measureForTesting(_ trip: Double) {
-        measure { $0.connects(at: 0); $0.answered(sentAt: 0, at: trip) }
+    /// The link's next trip, without a connection: it decides, as a new socket's first one does. `now`: when it left;
+    /// one from before the phone's path was reported again is no shortest trip.
+    public func measureForTesting(_ trip: Double, at now: Double = 0) {
+        measure { $0.connects(at: now); $0.answered(sentAt: now, at: now + trip) }
     }
     #endif
     /// One fresh snapshot at a time for this host while the link is slow (`SnapshotTurns`).

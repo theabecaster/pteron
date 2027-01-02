@@ -1482,16 +1482,16 @@ public final class TerminalStream {
     }
 
     private func ping(_ socket: any StreamSocket, _ now: ContinuousClock.Instant) {
-        let number = watch.pinged(now), resize = answered
+        let number = watch.pinged(now), resize = answered, path = control.pathReports
         Task { [weak self] in
             guard self?.runs(on: socket) == true, self?.watch.leaves(number) == true else { return }
             let answered = (try? await socket.pingBehindMessages()) != nil
-            self?.pingEnded(number, on: socket, answered: answered, since: resize)
+            self?.pingEnded(number, on: socket, answered: answered, since: resize, path: path)
         }
     }
 
-    /// `resize`: the last one that was answered as the ping left.
-    private func pingEnded(_ number: Int, on socket: any StreamSocket, answered: Bool, since resize: (claim: Int, cols: Int, rows: Int)?) {
+    /// `resize`: the last one that was answered as the ping left. `path`: the phone's path by then.
+    private func pingEnded(_ number: Int, on socket: any StreamSocket, answered: Bool, since resize: (claim: Int, cols: Int, rows: Int)?, path: Int) {
         guard runs(on: socket) else { return }
         if !answered {
             // `receive` hands out what came before that, then fails too and handles the drop. An `abort` now would
@@ -1502,7 +1502,8 @@ public final class TerminalStream {
             return look()
         }
         if let check, number > check.after { self.check = nil }
-        if let reason = watch.ponged(number, now(), isWhole: owesNothing), owesNothing, !keptFrame {
+        let trip = path == control.pathReports ? control.shortestTrip : nil
+        if let reason = watch.ponged(number, now(), isWhole: owesNothing, trip: trip), owesNothing, !keptFrame {
             // Under a kept frame it is an earlier return's pong, and may be as old as that: the next `wake()` asks
             // anew.
             if reason == .stream, showsNoRedraw(since: resize) { fence.expectsNoRedraw() }

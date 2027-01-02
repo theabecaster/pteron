@@ -430,7 +430,9 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   - A pong with output in front of it that took over 150 ms more than the shortest one of its socket is
     old, as the program wrote on meanwhile: another ping leaves, twice at most, and then the pong counts.
     The shortest is forgotten with the socket and as the phone's route changes, and a ping from before that
-    change measures nothing. Before the first, 300 ms in all count.
+    change measures nothing. Before the first, the control connection's shortest (`LinkSpeed.shortestTrip`) stands
+    in, if it is of the path that the ping left and its pong came on: 300 ms in all count, or 150 ms more than that
+    round trip where this is longer. Else a RESUME on a slow link would be asked about twice.
   - It costs one round trip after the WELCOME or the snapshot's end (5 ms on a 5 ms link, 200 ms on
     a 200 ms one), and one more behind an old pong. A warm pane's return asks
     nothing, as its stream ran on, unless nothing came on its socket for 10 s or more (Parking).

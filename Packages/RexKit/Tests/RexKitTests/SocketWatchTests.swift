@@ -21,6 +21,8 @@ final class SocketWatchTests: XCTestCase {
         var now = ContinuousClock.now
         var limits = Limits(patience: .seconds(20), typed: .seconds(20), history: nil)
         var beside: UInt64 = 0
+        /// The control connection's, where it has one of this route.
+        var trip: Duration?
         private(set) var isFenced = false
         private(set) var isDropped = false
         /// The pings that left and have no pong, with the time and the answers there were.
@@ -96,7 +98,7 @@ final class SocketWatchTests: XCTestCase {
             guard let ping = oldest ? pings.first : pings.last, !away else { return }
             pings.removeAll { $0.number <= ping.number }
             if let check, ping.number > check.after { self.check = nil }
-            let reason = watch.ponged(ping.number, now, isWhole: limits.history == nil)
+            let reason = watch.ponged(ping.number, now, isWhole: limits.history == nil, trip: trip)
             // One from before the watch began anew says nothing.
             if watch.lastSign == now { typedSince = pings.isEmpty ? nil : now }
             guard reason != nil else { return }
@@ -422,6 +424,42 @@ final class SocketWatchTests: XCTestCase {
     }
 
     // MARK: A history, and the background
+
+    /// A new socket has no round trip of its own: the control connection's says what a first pong behind output may take.
+    func testAFirstPongIsHeldToTheControlConnectionsTrip() {
+        // The trip, when the pong comes, and whether it counts. A short trip makes the 300 ms no shorter.
+        let cases: [(trip: Double?, after: Double, counts: Bool)] = [(0.46, 0.6, true), (0.46, 0.62, false), (0.02, 0.29, true), (0.02, 0.31, false),
+                                                                     (nil, 0.29, true), (nil, 0.31, false)]
+        for (trip, after, counts) in cases {
+            var b = Bench()
+            b.trip = trip.map { .seconds($0) }
+            b.ask(.stream)
+            b.look()
+            b.happens(.bytes)
+            b.pass(after)
+            b.pong(oldest: false)
+            XCTAssertEqual(!b.isFenced, counts, "\(trip ?? 0) \(after)")
+        }
+    }
+
+    /// Its own trip is the better measure, longer or shorter.
+    func testASocketsOwnTripComesFirst() {
+        for (own, after, counts) in [(0.1, 0.5, false), (0.8, 0.9, true)] {
+            var b = Bench()
+            b.trip = .seconds(0.46)
+            b.ask(.stream)
+            b.look()
+            b.pass(own)
+            b.pong(oldest: false)
+            XCTAssertFalse(b.isFenced)
+            b.ask(.wake)
+            b.look()
+            b.happens(.bytes)
+            b.pass(after)
+            b.pong(oldest: false)
+            XCTAssertEqual(!b.isFenced, counts, "\(own)")
+        }
+    }
 
     func testAHistoryIsDroppedForItsOwnSilenceOnly() {
         var b = Bench()
