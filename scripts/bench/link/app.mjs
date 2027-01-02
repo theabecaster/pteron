@@ -61,6 +61,8 @@ const pane = (kind, n = 0) => PANES.filter((p) => p.kind === kind)[n];
 const link = (p) => `rexduo://pane?${new URLSearchParams({ server: ID, session: p.session, window: p.window, block: p.block })}`;
 
 let folder = null, out = null;
+/// The pane the scenario is about: the last one asked for.
+let block = null;
 const file = () => `${folder}/Documents/perf/link.jsonl`;
 const marks = () => { try { return fs.readFileSync(file(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 /// Waits for a mark at or after `from`; throws after `limit` seconds.
@@ -76,12 +78,12 @@ function fresh(withSaved) {
 }
 function launch(...args) { const t = clock(); sim('launch', o.sim, BUNDLE, '-linkMarks', 'YES', ...args); folder = sim('get_app_container', o.sim, BUNDLE, 'data'); return t; }
 const away = () => sim('launch', o.sim, 'com.apple.Preferences');
-async function open(p) { const t = clock(); sim('openurl', o.sim, link(p)); await mark('mount', t, p.block); await mark('current', t, p.block); return t; }
+async function open(p) { block = p.block; const t = clock(); sim('openurl', o.sim, link(p)); await mark('mount', t, p.block); await mark('current', t, p.block); return t; }
 /// A launch on the first tab, with everything read.
-async function settled() { const t = launch(); await mark('current', t, pane('shell').block); await mark('metadata', t); await sleep(1000); }
+async function settled() { block = pane('shell').block; const t = launch(); await mark('current', t, block); await mark('metadata', t); await sleep(1000); }
 
 const SCENARIOS = {
-  async first() { fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t, pane('shell').block); await mark('metadata', t); await opened(t); return t; },
+  async first() { fresh(false); block = pane('shell').block; const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a'); await mark('current', t, block); await mark('metadata', t); await opened(t); return t; },
   async saved(kind) {
     fresh(true); await settled(); if (kind !== 'shell') await open(pane(kind)); await sleep(2000);
     away(); await sleep(4000); quietly('terminate', o.sim, BUNDLE); await sleep(1500);
@@ -109,7 +111,7 @@ const SCENARIOS = {
     await sleep(1000); const t = launch(); await mark('metadata', t); await ended; return t;
   },
   async keys() {
-    fresh(false); const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a', '-echoTest', 'link', '-echoStart', '0', '-echoKeys', '12', '-echoEvery', '0.8');
+    fresh(false); block = pane('shell').block; const t = launch('-servers', `<${saved}>`, '-autoOpen', 'zz-link-a', '-echoTest', 'link', '-echoStart', '0', '-echoKeys', '12', '-echoEvery', '0.8');
     const f = `${folder}/Documents/perf/link.json`; for (const end = clock() + 60000; !fs.existsSync(f) && clock() < end;) await sleep(250);
     await sleep(200); return { t, echo: JSON.parse(fs.readFileSync(f, 'utf8')) };
   },
@@ -126,7 +128,7 @@ for (const [path, dir] of run % 2 ? APPS : [...APPS].reverse()) {
   first(o.rex);
   const proxy = await startProxy({ to: socket, listen: PORT, profile, tls: 'charge', deflate: o.deflate !== 'no' });
   const r = { profile, scenario: `app-${scenario}`, pane: arg, run };
-  try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; if (v.echo) r.echo = v.echo; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
+  try { const v = await SCENARIOS[scenario](arg); r.asked = v.t ?? v; r.block = block; if (v.echo) r.echo = v.echo; } catch (e) { r.error = String(e.message ?? e).slice(0, 400); }
   quietly('terminate', o.sim, BUNDLE);
   fs.writeFileSync(out, JSON.stringify({ ...r, app: marks(), wire: proxy.wire(), events: proxy.events }));
   console.log(...(o.against ? [dir === `${o.out}/new` ? 'new ' : 'base'] : []), profile, one, run, r.error ?? marks().filter((m) => m.t >= r.asked - 5000 && (m.t >= r.asked || m.m === 'process')).map((m) => `${m.m}${m.m === 'mount' || m.m === 'saved' ? ':' + m.d.split(' ')[0] : ''}=${Math.round(m.t - r.asked)}`).join(' '));

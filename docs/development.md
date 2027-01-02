@@ -119,6 +119,7 @@ a folder you name and deletes it afterwards.
 
 - `node scripts/bench/link/proxy-check.mjs`: the links themselves against their profiles, and every event, about
   4 minutes.
+- `node scripts/bench/link/stats-check.mjs`: what the tables read from an app run's marks.
 - `run.mjs` with the `Harness` package: RexKit alone, on the Mac, with the app's calls in the app's
   order. Each run has a Rex server and a link of its own. `report.mjs <results> [table|faults|bytes|waterfall]` prints it.
 - `against.sh <dev checkout> <new checkout> <results>`: two checkouts' RexKit, run by run in turns, and the
