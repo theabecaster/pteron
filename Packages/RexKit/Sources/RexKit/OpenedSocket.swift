@@ -7,7 +7,7 @@ final class OpenedSocket {
     let dialledAt: ContinuousClock.Instant
     /// It opened beside the hello of its control connection, before there was a stream for it (`SpareSocket`).
     let isSpare: Bool
-    private(set) var clock: HandshakeClock
+    let clock: HandshakeClock
     /// An early socket listens from the start, so that it knows when the server ends it:
     /// its first message, or its failure. After the HELLO that message is the answer.
     private(set) var first: Task<Result<Data?, Error>, Never>?
@@ -17,10 +17,11 @@ final class OpenedSocket {
     /// No HELLO can go on it any more.
     var ended: Bool { answered || closed || clock.expired }
 
-    init(_ socket: any StreamSocket, at: ContinuousClock.Instant, isSpare: Bool = false, clock: HandshakeClock) {
+    /// For a HELLO (`fresh`) or a RESUME. Its deadline starts when a stream has it.
+    init(_ socket: any StreamSocket, at: ContinuousClock.Instant, fresh: Bool, isSpare: Bool = false) {
         self.socket = socket
         self.isSpare = isSpare
-        self.clock = clock
+        clock = HandshakeClock(socket, fresh: fresh)
         dialledAt = at
     }
 
@@ -38,12 +39,6 @@ final class OpenedSocket {
             self?.answered = true
             return r
         }
-    }
-
-    /// A stream takes a spare socket: the dial's deadline ends and the one of the stream's handshake begins.
-    func handOver(to clock: HandshakeClock) {
-        self.clock.leave()
-        self.clock = clock
     }
 
     func close() {

@@ -186,8 +186,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     /// `scene`: the one the system brought to the front for the tap.
-    private func open(_ route: PushRoute, scene: String?) {
-        guard let model else { pendingRoute = (route, scene); return }
+    func open(_ route: PushRoute, scene: String?) {
+        guard let model else {
+            pendingRoute = (route, scene)
+            Self.launchModel?.launchFollows(route)
+            return
+        }
         Task { await model.open(route, scene: scene) }
     }
 

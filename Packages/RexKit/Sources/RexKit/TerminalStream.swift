@@ -1304,7 +1304,7 @@ public final class TerminalStream {
         let opened: OpenedSocket
         if let spare = link.takeSpareSocket() {
             opened = spare
-            spare.handOver(to: dials(spare.socket, at: spare.dialledAt, fresh: true))
+            begin(spare)
         } else {
             guard let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return nil }
             opened = opens(socket, fresh: true)
@@ -1317,16 +1317,17 @@ public final class TerminalStream {
     /// A socket as it opens. The one deadline of its handshake starts here, so an early one's covers the wait for
     /// the ticket too: the connect deadline of the path the phone is on (`RexControl.dataHandshakeWait`).
     private func opens(_ socket: any StreamSocket, fresh: Bool) -> OpenedSocket {
-        let at = now()
-        return OpenedSocket(socket, at: at, clock: dials(socket, at: at, fresh: fresh))
+        let opened = OpenedSocket(socket, at: now(), fresh: fresh)
+        begin(opened)
+        return opened
     }
 
-    /// The stream's next socket, dialled at `at`: its times, and its deadline from now.
-    private func dials(_ socket: any StreamSocket, at: ContinuousClock.Instant, fresh: Bool) -> HandshakeClock {
+    /// The stream's next socket: its times, and its deadline from now.
+    private func begin(_ opened: OpenedSocket) {
         let sockets = times.sockets + 1
-        (times, timed) = (SocketTimes(), socket)
-        (times.sockets, times.dialled) = (sockets, at)
-        return HandshakeClock(socket, fresh: fresh, within: control.dataHandshakeWait, sleep: handshakeSleep)
+        (times, timed) = (SocketTimes(), opened.socket)
+        (times.sockets, times.dialled) = (sockets, opened.dialledAt)
+        opened.clock.start(within: control.dataHandshakeWait, sleep: handshakeSleep)
     }
 
     /// Keeps the early socket through the wait for the session's attach, for `limit` at most.
@@ -2177,9 +2178,10 @@ public final class TerminalStream {
                         times.early = true
                         do {
                             try await handshake(opened, hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: true)
-                        } catch where opened.isSpare && opened.socket.firstLeft == nil && !(error is Refused || error is HandshakeTimeout)
-                                    && myGen == gen && !stopped {
-                            // It never opened, so the ticket is unused: one socket of the stream's own takes it.
+                        } catch where opened.isSpare && opened.socket.provedUnsent && myGen == gen && !stopped
+                                    && epoch == connectEpoch && mayOpen {
+                            // The HELLO never left, so the ticket is unused: one socket of the stream's own takes it.
+                            if error is HandshakeTimeout { control.checkLiveness() }
                             try await openData(hello: hello, gen: myGen, fresh: true, collectSnapshot: fromSnapshot, isFirst: true)
                         }
                     } else {
@@ -2416,7 +2418,8 @@ public final class TerminalStream {
             // after that must change nothing.
             let first = opened.first
             let answer = try await clock.run { [weak self] in
-                try await socket.send(Data(hello))
+                // One that ended meanwhile is given nothing, and its end is the answer.
+                if !opened.ended { try await socket.send(Data(hello)) }
                 guard let self, myGen == self.gen, !self.stopped else { throw CancellationError() }
                 if let first { return try await first.value.get() }
                 return try await socket.receive()

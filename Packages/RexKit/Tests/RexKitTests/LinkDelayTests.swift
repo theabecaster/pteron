@@ -52,6 +52,21 @@ final class LinkDelayTests: XCTestCase {
         XCTAssertEqual(inner.sent, [[1], [2]])
     }
 
+    /// What may send a HELLO again asks the socket whether it left.
+    func testItSaysWhatItsSocketSays() {
+        let (s, inner, waits) = socket(.silent)
+        let it: any StreamSocket = s
+        XCTAssertNil(it.opened)
+        XCTAssertNil(it.firstLeft)
+        inner.opened = waits.time
+        inner.firstLeft = waits.time + .seconds(1)
+        XCTAssertEqual(it.opened, inner.opened)
+        XCTAssertEqual(it.firstLeft, inner.firstLeft)
+        XCTAssertFalse(it.provedUnsent)
+        it.close()
+        XCTAssertTrue(it.provedUnsent)
+    }
+
     func testMessagesArriveInOrderEachOnce() async throws {
         let (s, inner, _) = socket(.silent)
         for i in 0..<200 { inner.push([UInt8(i)]) }

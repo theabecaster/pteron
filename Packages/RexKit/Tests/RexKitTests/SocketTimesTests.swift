@@ -85,6 +85,28 @@ final class StreamSocketOpeningTests: XCTestCase {
         try await socket.send(Data([2]))
         XCTAssertEqual(socket.firstLeft, left, "the first message's")
         socket.close()
+        XCTAssertFalse(socket.provedUnsent)
+    }
+
+    /// It opens, and the server ends it before it has anything to send.
+    @MainActor
+    func testASocketThatEndedTakesNoHello() async throws {
+        let server = try FakeRexServer()
+        defer { server.stop() }
+        let address = try await server.start()
+        let transport = try XCTUnwrap(URLSessionTransport(address: address))
+        defer { transport.finish(closing: nil) }
+        let socket = transport.dataSocket("rex.data.terminal.v1")
+        let opened = await eventually { socket.opened != nil }
+        XCTAssertTrue(opened)
+        XCTAssertFalse(socket.provedUnsent, "one could still leave")
+        server.dropAll()
+        do { _ = try await socket.receive(); XCTFail("it has no message") } catch {}
+        // URLSession tells of the end on a queue of its own.
+        _ = await eventually { socket.provedUnsent }
+        do { try await socket.send(Data([1])); XCTFail("it was sent") } catch {}
+        XCTAssertNil(socket.firstLeft)
+        XCTAssertTrue(socket.provedUnsent)
     }
 
     @MainActor
@@ -98,7 +120,9 @@ final class StreamSocketOpeningTests: XCTestCase {
         let socket = transport.dataSocket("rex.data.terminal.v1")
         let sent = Task { try await socket.send(Data([1])) }
         try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(socket.provedUnsent, "it waits for the opening")
         socket.close()
+        XCTAssertTrue(socket.provedUnsent)
         do { try await sent.value; XCTFail("it was sent") } catch {}
         XCTAssertNil(socket.firstLeft)
     }
