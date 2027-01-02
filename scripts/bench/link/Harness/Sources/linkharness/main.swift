@@ -72,6 +72,12 @@ func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
 
 struct Pane: Sendable { var session: String, block: String, kind: String, window: String }
 
+/// A stream that knows whether its pane is the active one. A RexKit without that is measured with the same harness: there the
+/// word goes nowhere.
+@MainActor protocol TypedIn: AnyObject { var isActivePane: Bool { get set } }
+extension TypedIn { var isActivePane: Bool { get { false } set {} } }
+extension TerminalStream: TypedIn {}
+
 @MainActor final class Run {
     let control: RexControl
     var marks: [String: Double] = [:]
@@ -147,6 +153,8 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
         let s = TerminalStream(control: control, sessionID: p.session, blockID: p.block)
         let sink = Sink()
         s.sink = sink
+        // The first one is the pane the person types in.
+        (s as any TypedIn).isActivePane = streams.isEmpty
         streams.append(s)
         keep.append(sink)
         return (s, sink)

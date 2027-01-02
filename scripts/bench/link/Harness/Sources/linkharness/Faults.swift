@@ -13,9 +13,9 @@
 // before the event; without it the next letter comes when the last one shows, is known to be lost, or after
 // 5 s of nothing. `each300` types a letter every 300 ms from the event on, for 40 s, whatever becomes of them (any
 // number of milliseconds): without it a build that holds a letter gets another typing than one that loses it, so only
-// with it are two builds' lost letters to be compared. `return` presses Return once, half a second after the event (0.2 s after a return to the
-// front), then goes on with letters. `cellular`: the path is an expensive one. `route`: iOS reports another
-// path with the event.
+// with it are two builds' lost letters to be compared. `return` presses Return once, half a second after the event
+// (0.2 s after a return to the front), then goes on with letters. `cellular`: the path is an expensive one. `route`:
+// iOS reports another path with the event.
 //
 // Every letter is another character, so that the program's log (recorder.mjs) tells which one arrived, and
 // how often. The sync after each connection and the calls at a return are the app's.
