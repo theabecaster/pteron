@@ -1119,12 +1119,12 @@ final class ServerConnection: Identifiable {
         control.pathChanged(satisfied: snap.reachable, expensive: snap.expensive, interfaceChanged: interfaceChanged)
     }
 
-    /// The user moved to this server from another one: a tap. A server that is down gets one
-    /// attempt now (none while one is under way); a connected one needs nothing. Moving between
-    /// the tabs and panes of one server is not a tap and asks for nothing.
-    func opened() {
-        guard started, control.state != .connected else { return }
-        control.kick(.user)
+    /// The user moved to this server from another one, a tap (`.user`), or opened a tab or a pane
+    /// of it while it was on screen (`.opened`). A server that is down gets one attempt now, for
+    /// `.opened` only as `ReconnectPolicy.openedAttempts` says; none while one is under way. A connected one needs nothing.
+    func opened(_ trigger: AttemptTrigger) {
+        guard started, control.state != .connected, trigger != .opened || ActOrigin.byPerson else { return }
+        control.kick(trigger)
     }
 
     /// Try Again: retry now, with `retrying` set until the attempt ends. `asked` false for a pull to

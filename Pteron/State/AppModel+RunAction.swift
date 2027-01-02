@@ -67,7 +67,7 @@ extension WindowModel {
             reach: { [weak self] in
                 guard let server = find() else { return }
                 self?.app.startNow(server.id)
-                server.opened()
+                server.opened(.user)
             },
             look: {
                 guard let server = find() else { return .lost }

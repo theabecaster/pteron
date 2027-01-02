@@ -455,6 +455,7 @@ struct WindowScreen: View {
         guard let cur = activeBlock(w), id != cur else { return }
         forward = fw ?? ((ids.firstIndex(of: id) ?? 0) > (ids.firstIndex(of: cur) ?? 0))
         Haptic.selection()
+        server.opened(.opened)
         withAnimation(.snappy(duration: 0.24)) { model.focusedPane[w.id] = id }
         // A floating window on screen comes to the front as a tap brings it.
         if case .floating? = presentation(w), w.floatingLayer(of: id) != nil {
@@ -816,6 +817,7 @@ struct WindowScreen: View {
     /// and holds until the server's view agrees, at most `FloatRaise.hold`.
     private func tapFloat(_ block: String) {
         guard let w = window else { return }
+        if activeBlock(w) != block { server.opened(.opened) }
         if model.focusedPane[w.id] != block { model.focusedPane[w.id] = block }
         let canRaise = server.capabilities.paneSupport.has(.raise)
         let front = frontOverride ?? w.visibleFloating.last?.id
@@ -1338,6 +1340,7 @@ struct WindowScreen: View {
     /// A tap on a tiled pane: it becomes active, here and on the Mac. Under the float sheet that
     /// is the way back to the tab, so the sheet goes down with it.
     private func focusTiled(_ w: WindowInfo, _ b: String, _ p: TabPresentation?) {
+        if activeBlock(w) != b { server.opened(.opened) }
         if sheetLayer(p) != nil {
             withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .snappy(duration: 0.25)) { model.focusedPane[w.id] = b }
         } else {

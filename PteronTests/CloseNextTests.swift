@@ -237,13 +237,14 @@ struct CloseNextTests {
         #expect(m.front.selection == sel(s.id, "work", "w3"))
     }
 
-    /// Reconnecting counts a tap only when the user moved to another computer. The app moving
-    /// on by itself, as when the tab on screen closes, asks no connection for an attempt.
-    @Test func theAppsOwnMoveToTheNextTabIsNoTap() {
-        #expect(AppModel.isTap(from: desk, to: lab, byUser: true))
-        #expect(AppModel.isTap(from: nil, to: lab, byUser: true))
-        #expect(!AppModel.isTap(from: desk, to: desk, byUser: true), "a tab of the same computer")
-        #expect(!AppModel.isTap(from: desk, to: lab, byUser: false), "the tab on screen closed")
-        #expect(!AppModel.isTap(from: nil, to: lab, byUser: false))
+    /// Moving to another computer is a tap, and a tab of the same one asks within the budget. The
+    /// app moving on by itself, as when the tab on screen closes, asks no connection for an attempt.
+    @Test func theAppsOwnMoveToTheNextTabAsksForNothing() {
+        #expect(AppModel.asks(from: desk, to: lab, byUser: true) == .user)
+        #expect(AppModel.asks(from: nil, to: lab, byUser: true) == .user)
+        #expect(AppModel.asks(from: desk, to: desk, byUser: true) == .opened, "a tab of the same computer")
+        #expect(AppModel.asks(from: desk, to: lab, byUser: false) == nil, "the tab on screen closed")
+        #expect(AppModel.asks(from: desk, to: desk, byUser: false) == nil)
+        #expect(AppModel.asks(from: nil, to: lab, byUser: false) == nil)
     }
 }

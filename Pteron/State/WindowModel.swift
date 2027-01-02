@@ -277,7 +277,7 @@ final class WindowModel {
     func select(_ server: ServerConnection, session: String, window: String, block: String? = nil,
                 byUser: Bool = true) {
         guard !closed else { return }
-        let tap = AppModel.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
+        let asks = AppModel.asks(from: selection?.serverID, to: server.id, byUser: byUser)
         if byUser {
             app.awake.chose()
             requestDone = openRequest?.id
@@ -291,7 +291,7 @@ final class WindowModel {
         if app.front === self { app.reconnect.select(server.isSample ? nil : server.control) }
         // A computer the user opens does not wait its turn.
         app.startNow(server.id)
-        if tap { server.opened() }
+        if let asks { server.opened(asks) }
         app.lock.whenOpen(.tab) { Task { await server.focusWindow(session, window) } }
     }
 

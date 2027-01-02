@@ -26,12 +26,16 @@ public struct ReconnectPolicy: Sendable, Equatable {
     /// From the third attempt of an episode on, no attempt starts sooner than this after the one
     /// before it STARTED: no wait is shorter, jitter or not, and nothing that asks for an attempt
     /// (the network, the return, the breaker letting a host go) brings one nearer. Only the user
-    /// does (`userSpacing`).
+    /// does: by a tap (`userSpacing`), or by opening a tab of that computer (`openedAttempts`).
     public var floor: Double = 120
     /// Attempts of an episode that the floor doesn't hold back: the first and the second.
     public var attemptsBeforeFloor = 2
     /// The user's taps give a host at most one attempt per this many seconds.
     public var userSpacing: Double = 10
+    /// While the floor holds a host back, a tab or a pane of it that the person opens brings an attempt beside the
+    /// schedule, this often in an episode and as `untilRoom` allows. It moves no regular attempt on, and its
+    /// silence doesn't count toward dormant: whoever taps about must not wait longer afterwards.
+    public var openedAttempts = 3
     /// A connection that drops right after the app came back is made again at once, once.
     public var retriesAtOnceAfterWake = true
     /// A change of route while an attempt is under way gives that attempt a new socket, once:
@@ -161,6 +165,16 @@ public struct ReconnectPolicy: Sendable, Equatable {
         return left > 0.001 ? left : 0
     }
 
+    /// How long until one host may be asked again with an attempt for an opened tab among its last ones: 0 when it
+    /// may be now. The budget leaves out a host's first attempt of an episode and its taps. This counts them, so
+    /// such a host never gets more than the budget's share. `sinceAttempts`: how many seconds ago its last
+    /// attempts of this episode started, the newest last.
+    public func untilRoom(sinceAttempts: [Double]) -> Double {
+        guard budgetAttempts > 0, sinceAttempts.count >= budgetAttempts else { return 0 }
+        let left = budgetWindow - sinceAttempts[sinceAttempts.count - budgetAttempts]
+        return left > 0.001 ? left : 0
+    }
+
     /// Whether a failure with no answer says something about the tunnel: the host was connected
     /// or was being tried for the first times in this episode. A host that was already backing
     /// off or dormant timing out once more says nothing new, so it never opens the breaker.
@@ -232,11 +246,12 @@ public struct ReconnectPolicy: Sendable, Equatable {
     /// `attempts`: attempts made in this episode. `sinceLastAttempt`: seconds since the last one
     /// began, nil for none; `sinceLastUser` and `sinceLastNetwork`: the same for the last one the
     /// user and the network asked for. `dormantLeft`: what was left of a dormant host's wait when
-    /// the app went to the background. `moved`: the attempt under way already took a new socket.
+    /// the app went to the background. `moved`: the attempt under way already took a new socket. `opened`: the
+    /// attempts of this episode that an opened tab brought; `attempts` leaves them out.
     public func kick(_ trigger: AttemptTrigger, connecting: Bool, dormant: Bool, stopped: Bool, held: Bool,
                      selected: Bool, suspended: Bool, pathSatisfied: Bool, attempts: Int,
                      sinceLastAttempt: Double?, sinceLastUser: Double? = nil,
-                     sinceLastNetwork: Double? = nil, dormantLeft: Double? = nil, moved: Bool = false) -> Kick {
+                     sinceLastNetwork: Double? = nil, dormantLeft: Double? = nil, moved: Bool = false, opened: Int = 0) -> Kick {
         if suspended, !worksInBackground { return .ignore }
         // One attempt per host at a time, whoever asks. A tap, the return and a host the breaker
         // let go leave it alone. A change of route moves it to a new socket, once, so a route
@@ -251,6 +266,10 @@ public struct ReconnectPolicy: Sendable, Equatable {
             return .now
         }
         if stopped || held || !pathSatisfied { return .ignore }
+        // Before the floor the schedule's own attempt is seconds away. A dormant host keeps its turns.
+        if trigger == .opened {
+            return dormant || attempts < attemptsBeforeFloor || opened >= openedAttempts ? .ignore : .budgeted
+        }
         // The floor: from the third attempt on, never nearer than `floor` to the start of the
         // one before. A network change keeps it from the first.
         let left = trigger == .network ? max(0, floor - (sinceLastAttempt ?? floor))

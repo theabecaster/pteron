@@ -615,7 +615,8 @@ writer.
     attempt follows by the 10 s. Only a welcome starts it over.
   - *The floor:* from the third attempt on, none starts sooner than 2 min after the one before
     STARTED. `RexControl.scheduled` holds every attempt to it, whatever asked for it (the wait,
-    the network, the return, the breaker letting a host go). Only a tap goes past it.
+    the network, the return, the breaker letting a host go). Only the person goes past it: by
+    a tap, or by opening a tab or a pane (Triggers).
   - *Kinds of failure:* silent (a timeout, no route, a lost connection), answered (a refused
     port, a 5xx, an ordinary close: the normal schedule), final (not allowed, a 4xx, no common
     API revision, and of SSH's own a refused sign-in, three in a row that got no
@@ -642,10 +643,18 @@ writer.
     closes it, and the held hosts go 500 ms apart, each when its floor and the budget allow.
     A host that isn't reached through the tailnet (`RexTransport.sharesTailnet`: SSH on the same
     Wi-Fi) has no part in any of this: leaving home silences two of those together.
-  - *Triggers:* a tap is Try Again, a pull to refresh, or moving to another server (a tab or a
-    pane of the same server is not one). It is one attempt now, past the floor, the budget and
-    the breaker, at most once per 10 s per host and with fewer than 2 attempts under way; a pull
-    to refresh tries one host that is down (`refreshTarget`), not all of them. A change of route
+  - *Triggers:* a tap is Try Again, a pull to refresh, or moving to another server. It is one
+    attempt now, past the floor, the budget and the breaker, at most once per 10 s per host and with fewer than 2 attempts under way; a pull
+    to refresh tries one host that is down (`refreshTarget`), not all of them. A tab or a pane
+    that the person opens on the computer already on screen (`AttemptTrigger.opened`) brings one
+    attempt past the floor, and past nothing else: the budget, the breaker, the count under way,
+    dormancy, no path and retries that stopped hold, and a move the app makes itself asks for
+    nothing. Before the floor it asks for nothing either, as the schedule's own attempt is seconds
+    away. It stands beside the schedule: at most 3 in an episode, and its failure moves no regular
+    attempt on and doesn't count toward dormant, or whoever taps about would wait longer
+    afterwards. For the breaker it counts as any attempt. That host gets at most 2 attempts per
+    100 s with every kind counted (`untilRoom`), so one that has no room waits for it, and a regular one
+    is put off by that and no more (`OpenedTabTests`). A change of route
     (`RouteWatch`: another kind of interface, other tunnel addresses, or a path after none, once
     the path has been quiet for 2 s) pings a socket that is up and never tears it down; a host
     that is down gets one attempt if its last began 2 min ago, and a dormant host is brought

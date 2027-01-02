@@ -32,6 +32,8 @@ public enum AttemptTrigger: UInt8, Sendable, CaseIterable {
     case foreground
     /// Another server connected, so the network works.
     case peer
+    /// The user opened a tab or a pane of the computer that was on screen already.
+    case opened
 }
 
 /// One control connection (`GET /api/control`, subprotocol `rex.control.v1`) to a Rex server.
@@ -194,6 +196,14 @@ public final class RexControl {
     private var lastAttempt: Date?
     private var lastUserAttempt: Date?
     private var lastNetworkAttempt: Date?
+    /// When the last attempts of this episode began, whatever asked, the newest last: as many as `untilRoom` needs.
+    private var began: [Date] = []
+    /// Attempts of this episode that an opened tab brought (`.opened`). `attempts` and `lastAttempt` leave them out.
+    private var openedAttempts = 0
+    /// The attempt under way is one of those: it fails as if it had not been made, but for the breaker.
+    private var isOpenedAttempt = false
+    /// An opened tab waits for room. The schedule's own wait goes on beside it.
+    private var openedWait: Task<Void, Never>?
     /// When the next attempt is due and what asks for it, kept while its wait is cancelled (the
     /// background, no network).
     private var nextAttemptAt: Date?
@@ -456,14 +466,23 @@ public final class RexControl {
         dormantLeft = nil
         beganWithoutPath = pathSatisfied ? nil : BeforeAttempt(lastAttempt: lastAttempt)
         waitsForSettledPath = false
-        lastAttempt = clock.now
+        endOpenedWait()
+        isOpenedAttempt = trigger == .opened
+        began = Array((began + [clock.now]).suffix(policy.budgetAttempts))
+        if !isOpenedAttempt { lastAttempt = clock.now }
         if trigger == .user { lastUserAttempt = clock.now }
         if trigger == .network {
             lastNetworkAttempt = clock.now
             if dormant, let due = nextAttemptAt, due > clock.now { forwardedTurn = due }
         }
-        attempts += 1
-        nextAttemptAt = nil
+        if isOpenedAttempt {
+            openedAttempts += 1
+            // The schedule's wait goes on after it (`nextAttemptAt`).
+            cancelRetry()
+        } else {
+            attempts += 1
+            nextAttemptAt = nil
+        }
         queuedTrigger = nil
         onAttempt?(trigger)
         // An attempt still waiting for its welcome is superseded by this one.
@@ -541,7 +560,8 @@ public final class RexControl {
     private func moveAttempt(_ trigger: AttemptTrigger) {
         guard let transport, wantConnected, state == .connecting, let old = task else { return }
         moved = true
-        lastAttempt = clock.now
+        if !isOpenedAttempt { lastAttempt = clock.now }
+        if !began.isEmpty { began[began.count - 1] = clock.now }
         onAttempt?(trigger)
         old.cancel()
         generation += 1
@@ -833,7 +853,8 @@ public final class RexControl {
         generation += 1
         pingTimer?.cancel()
         pingOut = nil
-        let wasConnected = state == .connected
+        let wasConnected = state == .connected, wasOpened = isOpenedAttempt
+        isOpenedAttempt = false
         welcomeDeadline?.cancel()
         welcomeDeadline = nil
         if keeps, wantConnected, reconnectToken != nil, !triesOnce, refusal == nil, let task { keep(task) } else { task?.cancel() }
@@ -848,8 +869,8 @@ public final class RexControl {
         publishesLater = false
         // While the phone has no network a failure says nothing about the host: it counts
         // toward nothing, and nothing is tried until a path is back.
-        let kind = policy.kind(of: failure, tlsInARow: tlsRun, tunnelWorks: governor.tunnelWorks(besides: governorID))
-        tlsRun = policy.isTLS(failure) ? tlsRun + 1 : 0
+        let kind = policy.kind(of: failure, tlsInARow: wasOpened ? 0 : tlsRun, tunnelWorks: governor.tunnelWorks(besides: governorID))
+        if !wasOpened { tlsRun = policy.isTLS(failure) ? tlsRun + 1 : 0 }
         // The first attempt of an episode, refused by the phone itself with no network from its
         // start to its end (a launch in Airplane Mode), sent nothing to anyone: the episode begins
         // with the next one, as at a launch with a network. An attempt that may have left the phone
@@ -858,6 +879,7 @@ public final class RexControl {
         if let before = beganWithoutPath, attempts == 1, !pathSatisfied,
            ConnectionEvent.Cause.of(failure).cause == .noInternet {
             attempts = 0
+            began = []
             lastAttempt = before.lastAttempt
             waitsForSettledPath = true
         }
@@ -866,7 +888,7 @@ public final class RexControl {
         if kind == .silent { hostDied() }
         let silent = pathSatisfied && kind == .silent
         if pathSatisfied {
-            silentRun = silent ? silentRun + 1 : 0
+            silentRun = silent ? silentRun + (wasOpened ? 0 : 1) : 0
             answeredLast = kind == .answered
         }
         var wentDormant = false
@@ -878,7 +900,7 @@ public final class RexControl {
         // whether that is news), the server's side answered, or nothing can be told.
         // A TLS failure is an answer too: bytes came back from the host.
         let outcome: ReconnectGovernor.Outcome = silent
-            ? .silent(evidence: policy.isTunnelEvidence(attempts: attempts, dormant: dormant))
+            ? .silent(evidence: policy.isTunnelEvidence(attempts: attempts + openedAttempts, dormant: dormant))
             : dialled && pathSatisfied && (failure.peerAnswered || policy.isTLS(failure)) ? .answered : .unknown
         // Trying again would be turned away the same way. Only that stops; an ordinary close,
         // 1008 `event backlog exceeded` included, is tried again.
@@ -907,7 +929,7 @@ public final class RexControl {
             plan(after: 0, .foreground)
             return
         }
-        planNext()
+        if wasOpened { rearm() } else { planNext() }
     }
 
     /// Whether anything may be tried on a timer now.
@@ -959,7 +981,7 @@ public final class RexControl {
         retryTask = nil
     }
 
-    /// Starts the wait again after it was cancelled (the background, no network, the breaker):
+    /// Starts the wait again after it was cancelled (the background, no network, the breaker, an opened tab's attempt):
     /// for the time that was left of it, or for the next step if none was set.
     private func rearm() {
         guard retryTask == nil, task == nil, !starting, mayRetry else { return }
@@ -981,9 +1003,10 @@ public final class RexControl {
         }
         guard mayRetry else { return }
         // The floor, whatever asked: from the third attempt on, none starts within `floor` of
-        // the start of the one before. A host the breaker let go keeps it too.
+        // the start of the one before. A host the breaker let go keeps it too. What an opened tab
+        // brought puts an attempt off only as far as this host's share of the budget asks.
         let since = lastAttempt.map { clock.now.timeIntervalSince($0) }
-        let left = policy.untilFloor(attempts: attempts, sinceLastAttempt: since)
+        let left = max(policy.untilFloor(attempts: attempts, sinceLastAttempt: since), openedAttempts > 0 ? untilRoom : 0)
         if left > 0 {
             plan(after: left, trigger)
             return
@@ -1003,11 +1026,47 @@ public final class RexControl {
         }
     }
 
+    private var untilRoom: Double { policy.untilRoom(sinceAttempts: began.map { clock.now.timeIntervalSince($0) }) }
+
+    /// An opened tab asks: now, or once there is room. The schedule's own wait is left as it is.
+    private func askForOpened(after delay: Double = 0) {
+        endOpenedWait()
+        openedWait = Task { @MainActor [weak self, clock] in
+            if delay > 0 { await clock.sleep(seconds: delay) }
+            guard let self, !Task.isCancelled else { return }
+            self.openedWait = nil
+            self.goForOpened()
+        }
+    }
+
+    private func goForOpened() {
+        guard task == nil, !starting, mayRetry, !dormant, openedAttempts < policy.openedAttempts else { return }
+        let left = untilRoom
+        if left > 0 { return askForOpened(after: left) }
+        switch governor.request(governorID, exempt: false, now: clock.now.timeIntervalSinceReferenceDate) {
+        case .go:
+            starting = true
+            attempt(.opened)
+        case .wait(let seconds):
+            askForOpened(after: seconds)
+        case .held:
+            heldByBreaker()
+        case .queued:
+            queuedTrigger = queuedTrigger ?? .opened
+        }
+    }
+
+    private func endOpenedWait() {
+        openedWait?.cancel()
+        openedWait = nil
+    }
+
     /// An attempt on another host ended: this one, which waited for room, asks again. No timer
     /// ran meanwhile and nothing was logged.
     func slotFreed() {
         guard let trigger = queuedTrigger else { return }
         queuedTrigger = nil
+        if trigger == .opened { return askForOpened() }
         Task { @MainActor in self.scheduled(trigger) }
     }
 
@@ -1050,6 +1109,10 @@ public final class RexControl {
         tlsRun = 0
         dormantLeft = nil
         attempts = 0
+        began = []
+        openedAttempts = 0
+        isOpenedAttempt = false
+        endOpenedWait()
         dormant = false
         isHeld = false
         starting = false
@@ -1067,8 +1130,8 @@ public final class RexControl {
     /// `ReconnectPolicy.kick` decides what the request gets. A user's request is always let
     /// through, at most once per `userSpacing` and with fewer than `maxInFlight` attempts under
     /// way, and does nothing while this host's attempt is under way; the others keep the floor
-    /// and the budget. No request cancels an attempt under way or opens a second socket beside
-    /// it; a change of route alone moves it to a new socket, once (`moveAttempt`). The backoff
+    /// and the budget, but for a tab the user opened, which passes the floor (`askForOpened`). No
+    /// request cancels an attempt under way or opens a second socket beside it; a change of route alone moves it to a new socket, once (`moveAttempt`). The backoff
     /// never starts over here: only a welcome does that.
     public func kick(_ trigger: AttemptTrigger = .user) {
         guard wantConnected, state != .connected, !triesOnce else { return }
@@ -1079,7 +1142,7 @@ public final class RexControl {
                            sinceLastAttempt: since,
                            sinceLastUser: lastUserAttempt.map { clock.now.timeIntervalSince($0) },
                            sinceLastNetwork: lastNetworkAttempt.map { clock.now.timeIntervalSince($0) },
-                           dormantLeft: dormantLeft, moved: moved) {
+                           dormantLeft: dormantLeft, moved: moved, opened: openedAttempts) {
         case .ignore:
             rearm()
         case .move:
@@ -1089,6 +1152,9 @@ public final class RexControl {
             isHeld = false
             starting = true
             Task { @MainActor in self.tapped() }
+        case .budgeted where trigger == .opened:
+            // One that waits already goes as soon as it may.
+            if openedWait == nil { askForOpened() }
         case .budgeted:
             cancelRetry()
             Task { @MainActor in self.scheduled(trigger) }
@@ -1120,6 +1186,7 @@ public final class RexControl {
                 : max(0, (nextAttemptAt ?? clock.now).timeIntervalSince(clock.now))
         }
         cancelRetry()
+        endOpenedWait()
         pingTimer?.cancel()
         pingOut = nil
         endPongWaits(RexError.unsent("in the background"))
@@ -1248,6 +1315,7 @@ public final class RexControl {
         guard wantConnected, state != .connected, !retryStopped, !dormant else { return }
         isHeld = true
         queuedTrigger = nil
+        endOpenedWait()
         cancelRetry()
     }
 

@@ -1330,11 +1330,11 @@ final class AppModel {
         }
     }
 
-    /// Whether a selection is a tap for reconnecting (`ServerConnection.opened`): the user
-    /// moved to another server. A tab or a pane of the server already selected is not, and
-    /// neither is a move the app made itself.
-    nonisolated static func isTap(from old: UUID?, to new: UUID, byUser: Bool) -> Bool {
-        byUser && old != new
+    /// What a selection asks of a computer that is down (`ServerConnection.opened`): moving to
+    /// another one is a tap, a tab of the one already selected asks for less, and a move the app
+    /// made itself asks for nothing.
+    nonisolated static func asks(from old: UUID?, to new: UUID, byUser: Bool) -> AttemptTrigger? {
+        byUser ? (old == new ? .opened : .user) : nil
     }
 
     /// What a computer says about where its panes are, for their drafts; nil until its sessions
