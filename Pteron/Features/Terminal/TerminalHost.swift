@@ -434,6 +434,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var frameNow: FrameFor { FrameFor(fence: stream.fenceCount, moves: moves) }
     /// Counts the frames asked for: only the newest is waited for.
     private var framesAsked = 0
+    /// How many frames in a row the display didn't say that it showed.
+    private var framesUnseen = 0
     /// How often the pane came into a window or left one, or became another window's.
     private var moves = 0
     /// Ends the catch-up's hold and calls back once the live screen was on the display (true), or must have been
@@ -3288,8 +3290,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         return { [weak self] shown in
             guard let self, self.framesAsked == asked, self.lastFrame == .due || self.lastFrame == .drawn else { return }
             self.lastFrame = shown ? .shown : .drawn
+            self.framesUnseen = shown ? 0 : self.framesUnseen + 1
             if self.liveFrame == .shown { LinkMarks.mark("shown", self.stream.blockID) }  // PERF
-            self.windowPanes?.screenNews()
+            // The splash asks for another one twice. On a display that never says so the pane would draw until the splash ends.
+            self.windowPanes?.screenNews(forSplash: self.framesUnseen <= 2)
         }
     }
 

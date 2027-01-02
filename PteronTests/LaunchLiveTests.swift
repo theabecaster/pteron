@@ -269,6 +269,31 @@ final class LaunchLiveTests: XCTestCase {
         XCTAssertEqual(host.liveFrame, .due, "another one is asked for")
     }
 
+    /// It may never say that it showed one. Two more frames are drawn for the splash, and then one for each news of the screen.
+    func testFramesThatAreNotSeenAreAskedForAgainOnlyTwiceInARow() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        for n in 1...3 {
+            display.show(really: false)
+            await pause()
+            XCTAssertEqual(host.liveFrame, n < 3 ? .due : .drawn, "\(n)")
+            // With a connection the splash's own question would be answered like this.
+            if n < 3 { host.askForLiveFrame() }
+        }
+        XCTAssertEqual(display.asked, 3)
+        r.panes.screenNews()
+        await wait("the question") { host.liveFrame == .due }
+        host.askForLiveFrame()
+        display.show(really: false)
+        await pause()
+        XCTAssertEqual(host.liveFrame, .drawn, "one for each news")
+        XCTAssertEqual(word.told, 0)
+        r.panes.screenNews()
+        await wait("the question") { host.liveFrame == .due }
+        host.askForLiveFrame()
+        display.show()
+        await wait("the word") { word.told == 1 }
+    }
+
     func testTheSavedTextDoesNotWaitForTheDisplaysWord() async throws {
         let r = try rig()
         r.w.saved = saved(r)
@@ -303,11 +328,11 @@ final class LaunchLiveTests: XCTestCase {
                     display.show(really: false)
                     try? await Task.sleep(for: .milliseconds(50))
                     // With a connection the splash's own question would be answered like this.
-                    host.askForLiveFrame()
+                    if host.liveFrame == .due { host.askForLiveFrame() }
                 }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            XCTAssertGreaterThan(display.asked, givesUp ? 3 : 0)
+            XCTAssertEqual(display.asked, givesUp ? 3 : 1)
             let start = StickerPeelTimeline.flightStart, end = start + LaunchSplashView.metalIris
             XCTAssertEqual(opened ?? 0, t0 + start, accuracy: 0.25)
             XCTAssertEqual(ended ?? 0, t0 + end, accuracy: 0.25)

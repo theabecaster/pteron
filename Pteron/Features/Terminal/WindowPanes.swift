@@ -112,13 +112,14 @@ final class WindowPanes {
     var awaitsLiveFrame: Bool { underSaved || appWindow?.launchLive.isWaiting == true }
 
     /// A pane has news of its screen: it is current or on the display, shows an early picture or no longer, or closed.
-    func screenNews() {
+    /// `forSplash`: false where that is only one more frame that the display didn't say it showed.
+    func screenNews(forSplash: Bool = true) {
         guard awaitsLiveFrame else { return }
         // Not in the stream's own turn.
         Task { [weak self] in
             guard let self, let appWindow = self.appWindow else { return }
             if self.underSaved { appWindow.savedTabs.look() }
-            appWindow.launchLive.look()
+            if forSplash { appWindow.launchLive.look() }
         }
     }
 

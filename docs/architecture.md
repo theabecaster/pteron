@@ -292,7 +292,8 @@ process at the soonest. On a good link the tab is live while that runs, and the 
   It is asked anew each time there is news, and said once.
 - **On the display** is what the drawable's presented handler says (`GhosttyRenderer.whenOnDisplay`), of the frame that the
   fence's fall draws anyway. Where the display passed the frame over, or says nothing for 0.25 s after the GPU is done, the saved
-  text goes all the same, and the splash waits for another frame (`FrameWord`). The simulator's display says nothing: there
+  text goes all the same, and the splash waits for another frame (`FrameWord`): two in a row at most, and after that only news of the
+  screen asks for one, so a display that never says so costs two frames and the opening takes its time. The simulator's display says nothing: there
   it is when the GPU has drawn the frame. Only panes that somebody waits to see are asked (`WindowPanes.awaitsLiveFrame`). A frame counts
   only for the fence and the place it was asked for in: if the stream fell behind meanwhile, also behind a fence nobody sees, if the
   pane moved, or the app was away, another one is asked for once the pane is current.
