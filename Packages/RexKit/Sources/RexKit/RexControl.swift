@@ -1542,8 +1542,12 @@ public final class RexControl {
         if streams[stream.blockID]?.stream === stream { streams[stream.blockID] = nil }
     }
 
-    /// The data sockets that carry a stream now.
-    var streamsLive: Int { streams.values.count { $0.stream?.isLive == true } }
+    /// The data sockets that carry a stream now and can keep each other waiting: those of the panes on screen, and two of
+    /// the others, which hardly write (`WarmShare` in the app). Every one of them lengthens the time a silent socket has.
+    var streamsLive: Int {
+        let live = streams.values.compactMap(\.stream).filter(\.isLive), shown = live.count(where: \.isOnScreen)
+        return shown + min(live.count - shown, 2)
+    }
 
     /// One more does, and the link is shared from now on: each looks at the time its socket has.
     func streamWentLive() { for s in streams.values { s.stream?.look() } }

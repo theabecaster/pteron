@@ -1577,6 +1577,8 @@ public final class TerminalStream {
             waitingForControl = false
             let myGen = gen
             Task {
+                // Those on screen dial first.
+                if !self.isOnScreen { await Task.yield() }
                 guard myGen == self.gen, !self.stopped else { return }
                 await self.resumeOrStart(gen: myGen)
             }

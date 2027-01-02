@@ -314,6 +314,57 @@ final class SocketWatchOverlapTests: XCTestCase {
         for d in log.held { log.release(d) }
     }
 
+    /// Panes that only run on off screen give a socket the time of two of them, however many there are: a dead one is found
+    /// as soon with six.
+    func testSixPanesOffScreenHideADeadSocketNoLongerThanTwo() async {
+        var found: [Double] = []
+        for unseen in [2, 6] {
+            let rig = WeakRig(.sockets, .threeG)
+            await rig.measured(panes: unseen + 1)
+            for p in rig.panes[1...] { p.stream.isOnScreen = false }
+            socket(rig).flow.down.isStuck = true
+            rig.pane.stream.send(text: "a")
+            let t0 = rig.time
+            await rig.until(120) { rig.server.resumes == 1 }
+            XCTAssertEqual(rig.server.resumes, 1)
+            found.append(rig.time - t0)
+            await rig.stop()
+        }
+        XCTAssertEqual(found[0], found[1], accuracy: 0.5)
+    }
+
+    /// Three panes off screen get a message of 64 KB each while one is on its way to the pane that was typed at: 32 s for
+    /// all four, and nothing shows before.
+    func testLongMessagesOfPanesOffScreenDoNotCutTheOneOnScreen() async {
+        let rig = WeakRig(.sockets, Self.thin)
+        await rig.measured(panes: 4)
+        for p in rig.panes[1...] { p.stream.isOnScreen = false }
+        rig.server.messageBytes = WeakRexServer.mostInAMessage
+        rig.pane.stream.send(text: "x")
+        await rig.clock.advance(by: 2.8)
+        for i in 1...4 { rig.server.write(65_536, in: "block:\(i)") }
+        await rig.clock.advance(by: 50)
+        for (i, p) in rig.panes.enumerated() {
+            XCTAssertEqual(rig.sockets(of: p).count, 1, "pane \(i)")
+            XCTAssertEqual(p.fed, 65_536, "pane \(i)")
+        }
+        await rig.stop()
+    }
+
+    /// The pane on screen dials ahead of those that come back unseen, which were opened before it.
+    func testAfterALossThePaneOnScreenDialsFirst() async {
+        let rig = WeakRig(.sockets, .threeG)
+        await rig.measured(panes: 3)
+        for p in rig.panes[..<2] { p.stream.isOnScreen = false }
+        let before = rig.transport.panes.count
+        rig.link.isOut = true
+        await rig.until(60) { rig.control.state != .connected }
+        rig.link.isOut = false
+        await rig.until(60) { rig.transport.panes.dropFirst(before).compactMap(\.block).count == 3 }
+        XCTAssertEqual(rig.transport.panes.dropFirst(before).map(\.block), ["block:3", "block:1", "block:2"])
+        await rig.stop()
+    }
+
     /// A message is on its way to a pane that was typed at, and three others come back with one each: 32 s for all four.
     func testPanesThatComeLaterDoNotCutTheMessageUnderWay() async {
         let rig = WeakRig(.sockets, Self.thin)

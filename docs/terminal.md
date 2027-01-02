@@ -353,7 +353,7 @@ socket to a host whose control connection has no welcome; it waits on
   nothing doesn't.
 - **A snapshot that falls silent** is watched from the WELCOME to its end, and nothing is asked: a pong
   would come behind the message under way. Nothing for 30 s (45 s on cellular), times the number of this
-  connection's live streams, drops the socket: four panes with a message of 64 KB each, be it history or
+  connection's live streams (`RexControl.streamsLive`: those on screen, and two of the warm ones at most), drops the socket: four panes with a message of 64 KB each, be it history or
   output, take 32 s at 8 KB/s. Then a RESUME
   follows, or the fresh start after its refusal. Any message starts the time over, and over SSH any byte of the link. It doesn't run while reading is paused,
   nor in the background.
@@ -472,7 +472,7 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
     connect deadline (20 s, 30 s on cellular). Only a socket that was typed at, or whose
     RESUME has brought nothing but the WELCOME, has that
-    for every two live streams of the connection: panes that share a slow link can each have a message of
+    for every two live streams of the connection (two warm ones at most count): panes that share a slow link can each have a message of
     65,536 bytes under way, 8 s at 8 KB/s, of which nothing shows before it is whole. Streams that go live later
     count too, from the start of that time (each tells the others: `RexControl.streamWentLive`), and it gets no shorter as they end. Over SSH the pong waits behind
     everything the computer sends, and those bytes count as life.
