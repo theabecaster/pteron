@@ -111,9 +111,10 @@ struct AppShortcutCommands: Commands {
     }
 
     static func run(_ command: RexCommand, _ model: AppModel) {
-        // No key acts on what the lock's cover or the launch's splash hides.
-        guard !model.lock.hides, !model.front.underSplash else { return }
+        // No key acts on what the lock's cover or the launch's splash hides, in the window whose key it is.
+        guard !model.lock.hides else { return }
         model.windowList.followKeyboard()
+        guard !model.front.underSplash else { return }
         // The palette's own keys reach it first, from its field too: the same key closes it,
         // another palette key switches its scope. Every other menu key waits until it closes.
         if model.front.goTo != nil {

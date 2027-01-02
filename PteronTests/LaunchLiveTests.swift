@@ -742,6 +742,28 @@ final class LaunchLiveTests: XCTestCase {
         _ = host.term.resignFirstResponder()
     }
 
+    /// Two windows, one under its splash: the key is the one's that has the keyboard, whichever was in use before.
+    func testAShortcutAsksTheWindowThatHasTheKeyboard() async throws {
+        let scene = try XCTUnwrap(window.windowScene?.session.persistentIdentifier)
+        // Only the key window's responder is asked for.
+        window.makeKeyAndVisible()
+        for coveredHasKeyboard in [true, false] {
+            let r = try rig(), one = r.w, host = try await pane(r)
+            one.sceneID = coveredHasKeyboard ? scene : "scene-1"
+            let two = second(r, scene: coveredHasKeyboard ? "scene-2" : scene)
+            XCTAssertTrue(host.term.becomeFirstResponder())
+            one.underSplash = true
+            (coveredHasKeyboard ? two : one).used()
+            XCTAssertTrue(r.app.front === (coveredHasKeyboard ? two : one))
+            AppShortcutCommands.run(.closeTab, r.app)
+            XCTAssertNil(one.lastCommand)
+            XCTAssertEqual(two.lastCommand?.command, coveredHasKeyboard ? nil : .closeTab)
+            one.underSplash = false
+            _ = host.term.resignFirstResponder()
+            r.app.windowList.sceneGone(two)
+        }
+    }
+
     /// The Mac's shortcuts go by the menus, not by the pane.
     func testUnderTheSplashNoShortcutOfTheAppRuns() throws {
         let r = try rig()
