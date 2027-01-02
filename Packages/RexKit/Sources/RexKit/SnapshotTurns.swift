@@ -20,9 +20,8 @@ final class SnapshotTurns {
     /// A stream's place: waiting, or holding the turn.
     final class Turn {}
 
-    /// The longest the panes on screen are waited for, in seconds, and how often they are looked at.
-    static let longestHold = 10.0, holdStep = 0.05
-    private static let holdSteps = Int((longestHold / holdStep).rounded())
+    /// The longest the panes on screen are waited for, in seconds.
+    static let longestHold = 10.0
 
     /// Whether every pane on screen shows what its program shows.
     var shownAreCurrent: @MainActor () -> Bool = { true }
@@ -32,7 +31,7 @@ final class SnapshotTurns {
     var limit: @MainActor () -> Double = { ReconnectPolicy.standard.connectDeadlineExpensive }
     /// The wait of a turn's limit; a test ends it by hand.
     var sleep: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .milliseconds(Int(($0 * 1000).rounded()))) }
-    /// The steps of the hold; a test passes them by hand.
+    /// The wait for the end of the hold; a test ends it by hand.
     var holdSleep: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .milliseconds(Int(($0 * 1000).rounded()))) }
 
     private var held: Turn?
@@ -46,7 +45,7 @@ final class SnapshotTurns {
     var waitingCount: Int { waiting.count }
     func holds(_ turn: Turn?) -> Bool { turn != nil && held === turn }
     /// Whether who asks now has to wait.
-    var mustWait: Bool { (held != nil && oneByOne()) || hold != nil || !(gaveUp || shownAreCurrent()) }
+    var mustWait: Bool { held != nil && oneByOne() || !(gaveUp || shownAreCurrent()) }
 
     /// Returns when `turn` may start: at once with the panes on screen current and, on a slow link, nobody holding,
     /// otherwise after them and those ahead of it. It also returns when the turn is given back while it waits (`give`: the stream
@@ -75,18 +74,10 @@ final class SnapshotTurns {
         next()
     }
 
-    private func holdBack() {
-        let sleep = holdSleep
-        hold = Task { @MainActor [weak self] in
-            for _ in 0..<Self.holdSteps where self?.shownAreCurrent() == false {
-                await sleep(Self.holdStep)
-                guard !Task.isCancelled else { return }
-            }
-            guard let self else { return }
-            self.hold = nil
-            self.gaveUp = true
-            self.next()
-        }
+    /// A pane on screen became current or fell behind, or is none any more.
+    func shownChanged() {
+        if shownAreCurrent() { gaveUp = false }
+        next()
     }
 
     /// Gives a turn back: the holder's, so the next one starts, or a waiter's, which stops
@@ -100,12 +91,15 @@ final class SnapshotTurns {
             next()
         } else if let i = waiting.firstIndex(where: { $0.turn === turn }) {
             waiting.remove(at: i).go.resume()
+            next()
         }
     }
 
     private func next() {
-        guard hold == nil, !waiting.isEmpty else { return }
-        if shownAreCurrent() { gaveUp = false } else if !gaveUp { return holdBack() }
+        guard waiting.isEmpty || gaveUp || shownAreCurrent() else { return holdBack() }
+        hold?.cancel()
+        hold = nil
+        guard !waiting.isEmpty else { return }
         if !oneByOne() {
             let all = waiting
             waiting = []
@@ -116,6 +110,19 @@ final class SnapshotTurns {
         let w = waiting.removeFirst()
         grant(w.turn)
         w.go.resume()
+    }
+
+    /// One wait, which ends with its reason: the panes on screen are current, nobody waits, or the time is over.
+    private func holdBack() {
+        guard hold == nil else { return }
+        let sleep = holdSleep
+        hold = Task { @MainActor [weak self] in
+            await sleep(Self.longestHold)
+            guard !Task.isCancelled, let self else { return }
+            self.hold = nil
+            self.gaveUp = true
+            self.next()
+        }
     }
 
     private func grant(_ turn: Turn) {

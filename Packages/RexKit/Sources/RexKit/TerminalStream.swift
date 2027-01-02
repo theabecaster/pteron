@@ -544,8 +544,9 @@ public final class TerminalStream {
     /// screen while it waits its turn gives the place up and starts now.
     public var isOnScreen = true {
         didSet {
-            guard isOnScreen, !oldValue, let turn = snapshotTurn, !control.snapshotTurns.holds(turn) else { return }
-            endSnapshotTurn()
+            guard isOnScreen != oldValue else { return }
+            if isOnScreen, let turn = snapshotTurn, !control.snapshotTurns.holds(turn) { endSnapshotTurn() }
+            control.snapshotTurns.shownChanged()
         }
     }
 
@@ -871,6 +872,7 @@ public final class TerminalStream {
             // What waited in the queue goes now, then whoever waited for the screen.
             self.pump()
             self.runWaiters()
+            self.currencyChanged()
         }
         fence.present = { [weak self] done in
             guard let sink = self?.sink else { return done() }
@@ -894,6 +896,14 @@ public final class TerminalStream {
         fence.raise(exact: hasScreen, quietly: quietly && !queueHoldsInput && !(inFlight && textIsOut))
         inputChanged()
         armWait()
+        currencyChanged()
+    }
+
+    /// The fence went up, or is down: what shows is behind the program, or current again.
+    public var onCurrencyChanged: (@MainActor () -> Void)?
+    private func currencyChanged() {
+        control.snapshotTurns.shownChanged()
+        onCurrencyChanged?()
     }
 
     /// The stream is over, closed or parked: the fence is gone, and whatever waited for it.

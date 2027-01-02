@@ -7,12 +7,16 @@ import XCTest
 final class ShownFirstTests: XCTestCase {
     typealias PathLink = DownHostSocketCountTests.PathLink
 
-    /// The steps of the hold, ended by the test.
+    /// The waits of the hold, ended by the test.
     @MainActor
     private final class Steps {
+        private(set) var asked: [Double] = []
         private var sleepers: [CheckedContinuation<Void, Never>] = []
         var waits: Bool { !sleepers.isEmpty }
-        func sleep() async { await withCheckedContinuation { sleepers.append($0) } }
+        func sleep(_ seconds: Double) async {
+            asked.append(seconds)
+            await withCheckedContinuation { sleepers.append($0) }
+        }
         func end() {
             let all = sleepers
             sleepers = []
@@ -45,7 +49,7 @@ final class ShownFirstTests: XCTestCase {
                              clock: clock, transport: sockets, random: { 0.5 })
         let control = control!, steps = Steps()
         self.steps = steps
-        control.snapshotTurns.holdSleep = { _ in await steps.sleep() }
+        control.snapshotTurns.holdSleep = { await steps.sleep($0) }
         Task { @MainActor in try? await control.connect() }
         await pump()
         sockets.last.welcome()
@@ -111,7 +115,6 @@ final class ShownFirstTests: XCTestCase {
         await loseAll()
         answer(shown)
         await wait("the shown pane to be current") { self.shown.stream.isCurrent }
-        steps.end()
         await wait("the first") { self.dialled == [1, 0, 0, 0, 0] }
         unseen[4].stream.isOnScreen = true
         await wait("the opened one") { self.dialled == [1, 0, 0, 0, 1] }
@@ -120,7 +123,6 @@ final class ShownFirstTests: XCTestCase {
         XCTAssertEqual(dialled, [1, 0, 0, 0, 1])
         answer(unseen[4])
         await wait("it to be current") { self.unseen[4].stream.isCurrent }
-        steps.end()
         await wait("the next") { self.dialled == [1, 1, 0, 0, 1] }
     }
 
@@ -129,15 +131,11 @@ final class ShownFirstTests: XCTestCase {
     func testOnlyTheShownPaneDialsUntilItIsCurrentAndThenTheOthersOneAfterAnother() async {
         await loseAll()
         XCTAssertTrue(control.linkIsSlow)
-        for _ in 0..<5 {
-            await wait("a step of the hold") { self.steps.waits }
-            steps.end()
-            await settle()
-        }
+        await wait("the hold") { self.steps.waits }
+        await settle()
         XCTAssertEqual(dialled, [0, 0, 0, 0, 0], "beside the one the person waits for")
         answer(shown)
         await wait("the shown pane to be current") { self.shown.stream.isCurrent }
-        steps.end()
         for n in 1...5 {
             await wait("number \(n)") { self.dialled.reduce(0, +) == n }
             await settle()
@@ -156,20 +154,16 @@ final class ShownFirstTests: XCTestCase {
         XCTAssertEqual(dialled, [0, 0, 0, 0, 0])
         answer(shown)
         await wait("the shown pane to be current") { self.shown.stream.isCurrent }
-        steps.end()
         await wait("all five, none of them answered") { self.dialled == [1, 1, 1, 1, 1] }
         XCTAssertFalse(control.snapshotTurns.isHeld)
     }
 
     func testAShownPaneThatNeverComesBackHoldsThemForTenSeconds() async {
         await loseAll()
-        let all = Int((SnapshotTurns.longestHold / SnapshotTurns.holdStep).rounded())
-        for step in 1...all {
-            await wait("step \(step)") { self.steps.waits }
-            if step == all { XCTAssertEqual(dialled, [0, 0, 0, 0, 0]) }
-            steps.end()
-            await Task.yield()
-        }
+        await wait("the hold") { self.steps.waits }
+        XCTAssertEqual(steps.asked, [10], "one wait, and nothing looks meanwhile")
+        XCTAssertEqual(dialled, [0, 0, 0, 0, 0])
+        steps.end()
         XCTAssertFalse(shown.stream.isCurrent)
         for n in 1...5 {
             await wait("number \(n)") { self.dialled.reduce(0, +) == n }
@@ -183,5 +177,21 @@ final class ShownFirstTests: XCTestCase {
         XCTAssertEqual(dialled, [0, 0, 0, 0, 0])
         unseen[3].stream.isOnScreen = true
         await wait("its RESUME") { self.dialled == [0, 0, 0, 1, 0] }
+    }
+
+    /// Whoever waited is gone before the panes on screen are current: the next loss has its whole hold again.
+    func testAHoldThatNobodyWaitsForIsNoneThatRanOut() async {
+        await loseAll()
+        await wait("the hold") { self.steps.waits }
+        for p in unseen { p.stream.park() }
+        await settle()
+        answer(shown)
+        await wait("the shown pane to be current") { self.shown.stream.isCurrent }
+        steps.end()
+        await settle()
+        shown.link.plan = .silent
+        shown.link.sockets[1].drop()
+        await wait("the shown pane's RESUME") { self.shown.dialled == 2 }
+        XCTAssertTrue(control.snapshotTurns.mustWait, "a pane off screen waits beside it")
     }
 }
