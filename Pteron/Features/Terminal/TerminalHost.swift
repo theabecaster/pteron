@@ -2517,7 +2517,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         stoppingStream = false
         // Gives the pane back once any call in flight has returned; no resize follows.
         claimedSize = nil
-        releaseClaim()
+        claim.end()
+        stream.setClaimPending(false)
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         started = false

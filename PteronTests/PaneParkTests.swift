@@ -1094,6 +1094,47 @@ final class PaneParkTests: XCTestCase {
         }
     }
 
+    /// SwiftUI doesn't always tear down a container it made, and that one keeps a host that was let go, with a claim whose
+    /// call the connection lost. Connected again, the old claim must not give back what the next host's has taken.
+    func testAClaimThatWaitsToAskAgainIsSettledAsItsHostIsLetGo() {
+        let pool = warmPool(), transport = FakeFitTransport()
+        transport.answers = ["resize": [.offline]]
+        func container(_ host: TerminalHost) -> PaneHostView.Container {
+            PaneHostView.Container(host, key: key(1), pool: pool)
+        }
+        var old: TerminalHost? = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+        let shown = container(old!), unused = container(old!)
+        weak let kept = old
+        old = nil
+        shown.frame = window.bounds
+        window.addSubview(shown)
+        for c in [shown, unused] { pool.attach(c) }
+        shown.layoutIfNeeded()
+        kept?.layoutIfNeeded()
+        XCTAssertTrue(eventuallyOnRunLoop { transport.waitsForConnection })
+        transport.held = ["disown"]
+        shown.removeFromSuperview()
+        pool.detach(shown)
+        XCTAssertTrue(eventuallyOnRunLoop { kept?.isSettling == false })
+        pool.evictParked()
+        XCTAssertNil(pool.host(for: key(1)))
+        XCTAssertTrue(kept != nil && unused.owns, "the container keeps it")
+
+        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+        show(new)
+        pause(0.1)
+        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown"], "the next take waits for the release")
+        transport.finish("disown")
+        XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending })
+        transport.connect()
+        pause(0.1)
+        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"])
+        XCTAssertEqual(transport.mostInFlight, 1)
+        transport.held = []
+        transport.finishAll()
+        new.evict()
+    }
+
     /// The tab's active pane ends its load in the turn another one is in front. Back at once, it is the same pane.
     func testATabThatIsLeftForOneThatOpensStopsLoadingAtOnce() {
         let pool = warmPool()

@@ -223,6 +223,14 @@ final class FitClaim {
         work()
     }
 
+    /// The pane's host goes for good, and the next one's claim can't know what this one still has to ask. So nothing
+    /// waits to be asked again: what may be owned is given back now, and the next claim waits for that (`follows`).
+    /// Only the claim before this one is still waited for.
+    func end() {
+        if before?.working != true { waiting = false }
+        release()
+    }
+
     /// The pane left the screen but may be back in a moment (a fold moves it): nothing new is
     /// started. A size already in place stays; a claim not yet resized is given up.
     func pause() {

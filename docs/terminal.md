@@ -750,7 +750,8 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
   - A release the connection lost is not sent again.
   - The server tells clients apart, not the claims of one. A pane that is let go and opened again at once has a new
     host, whose claim sends nothing until the old one's last call has ended, whatever its answer (`FitClaim.follows`):
-    the release would take the pane from it.
+    the release would take the pane from it. For the same reason a claim that waits to ask again stops waiting as its
+    host goes, and gives back at once what it may have (`FitClaim.end`).
   - No take, resize or disown leaves before the pane's session is attached on the connection
     (`AttachGatedFitTransport`, `RexControl.mayCall`, `AttachWaits`). After a reconnect that
     started a new client, the server answers an early take with `conflict` before the app's
