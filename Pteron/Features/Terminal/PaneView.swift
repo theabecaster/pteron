@@ -754,13 +754,18 @@ struct ParkWatcher: View {
 extension TerminalStream {
     /// Where a pane's stream says what it could not do: a failure in the error style, and input
     /// the catch-up fence dropped in the neutral one, since nothing failed. An action is named as
-    /// the palette names it, never by its id.
-    func showsNotices(computer: String, keymap: KeymapStore?) {
+    /// the palette names it, never by its id. Keys that go on being dropped say it again as soon as no
+    /// notice is up, so nobody types into nothing for long, and none is cut short or held up by the next key.
+    func showsNotices(computer: String, keymap: KeymapStore?, on slot: Pteron.Notice = .shared) {
         let title: (String) -> String = { [weak keymap] id in
             let t = keymap?.title(forAction: id) ?? id
             return t == id ? "the action" : t
         }
-        onActionFailed = { Pteron.Notice.shared.show(Messages.stream($0, computer: computer, title: title)) }
-        onFenceNotice = { Pteron.Notice.shared.show(Messages.stream($0, computer: computer, title: title), style: .neutral) }
+        onActionFailed = { slot.show(Messages.stream($0, computer: computer, title: title)) }
+        onFenceNotice = { slot.show(Messages.stream($0, computer: computer, title: title), style: .neutral) }
+        onStillDropping = {
+            guard !slot.plainShown else { return }
+            slot.show(Messages.stream($0, computer: computer, title: title), style: .neutral)
+        }
     }
 }

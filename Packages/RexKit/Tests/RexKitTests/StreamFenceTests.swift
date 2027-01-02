@@ -1496,6 +1496,37 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, [])
     }
 
+    /// Each key dropped after the loss was told says so to the app, which knows when its notice went. A key
+    /// that waits, or that is lost first, doesn't.
+    func testEveryKeyDroppedAfterTheLossWasToldSaysSo() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        log.held = [typedLife]
+        defer { log.release(typedLife) }
+        var told: [TerminalStream.Notice] = [], again: [TerminalStream.Notice] = []
+        s.onFenceNotice = { told.append($0) }
+        s.onStillDropping = { again.append($0) }
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "a")
+        XCTAssertEqual(again, [], "it waits")
+        await settle()
+        log.release(typedLife)
+        let dropped = await eventually { told == [.stillReconnecting] }
+        XCTAssertTrue(dropped, "\(told)")
+        XCTAssertEqual(again, [])
+        s.send(text: "b")
+        s.send(text: "c")
+        XCTAssertEqual(again, [.stillReconnecting, .stillReconnecting])
+        XCTAssertEqual(told, [.stillReconnecting])
+        socket.push(FakeLink.welcome())
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        s.send(text: "d")
+        let written = await eventually { link.written == ["d"] }
+        XCTAssertTrue(written, "nothing dropped goes later")
+        XCTAssertEqual(again.count, 2)
+    }
+
     /// A message held by the fence hears what became of it: dropped, or written.
     func testAHeldMessageSaysWhatBecameOfIt() async {
         let link = FakeLink()

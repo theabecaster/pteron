@@ -609,6 +609,9 @@ public final class TerminalStream {
     /// the stream was not back in time or the pane had no screen yet): nothing failed, so the app
     /// shows it in its neutral style. Without one, `onActionFailed` gets it.
     public var onFenceNotice: (@MainActor (Notice) -> Void)?
+    /// A key was dropped behind a fence that had told of an earlier loss already: for the app to say it again
+    /// once that notice is gone from the screen. Called for each such key, and for nothing else.
+    public var onStillDropping: (@MainActor (Notice) -> Void)?
     /// Typed text was thrown away or may not have arrived, for whatever reason: the fence, a
     /// dropped queue, a write that failed, a stream that is stopped or parked. Whoever mirrors the
     /// program's line (the keyboard's shadow document) can't count on what it sent so far.
@@ -2635,7 +2638,9 @@ public final class TerminalStream {
                                 : edit ? EchoInputClassifier.classify(edit: bytes) : EchoInputClassifier.classify(bytes))
         let passes = follows && mayInterrupt || key == .press && letPast()
         if key == .press { lastInterrupt = passes ? .passed : fence.isUp ? .waits : nil }
+        let told = fence.hasRefused
         guard passes || takesInput() else {
+            if told { onStillDropping?(fence.hasLeftScreen || fence.hasChanged ? .paneChanged : .stillReconnecting) }
             if key == .press { lastInterrupt = .dropped }
             return true
         }

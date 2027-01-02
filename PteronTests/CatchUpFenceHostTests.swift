@@ -402,4 +402,33 @@ final class CatchUpFenceHostTests: XCTestCase {
         Notice.shared.dismiss()
         stream.stop()
     }
+
+    /// Typing on while the pane reconnects: the loss is said, and again by the first key that is dropped
+    /// once that notice has left the screen by itself. Nothing says it without a key.
+    func testAKeyDroppedAfterTheNoticeLeftTheScreenSaysItAgain() async {
+        let (host, stream) = makeHost()
+        let slot = Notice()
+        slot.plainSeconds = 0.3
+        stream.showsNotices(computer: "Desk", keymap: nil, on: slot)
+        stream.start()
+        stream.send([0x61])
+        XCTAssertEqual(slot.message, Messages.stillReconnecting)
+        let first = slot.lastPlain
+        stream.send([0x62])
+        stream.send([0x63])
+        XCTAssertEqual(slot.lastPlain, first, "one notice while it is up, and its time doesn't start over")
+        let gone = await eventually { slot.message == nil }
+        XCTAssertTrue(gone, "the notice goes by itself")
+        XCTAssertEqual(slot.lastPlain, first)
+        stream.send([0x64])
+        XCTAssertEqual(slot.message, Messages.stillReconnecting)
+        XCTAssertNotEqual(slot.lastPlain, first)
+        // Another notice that is up is left alone.
+        slot.show("Tab closed.")
+        stream.send([0x65])
+        XCTAssertEqual(slot.message, "Tab closed.")
+        slot.dismiss()
+        stream.stop()
+        withExtendedLifetime(host) {}
+    }
 }

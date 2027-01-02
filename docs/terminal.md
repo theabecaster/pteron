@@ -506,8 +506,10 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     reconnecting."
   - A refused action (below) ends it too, and so do a park and a lost client.
   - Both notices are neutral (`TerminalStream.onFenceNotice`): nothing failed.
-  - After that every later key of the same fence is dropped silently: the rest of a line must
-    not arrive alone. At most one notice per fence, none when nothing was typed.
+  - After that every later key of the same fence is dropped: the rest of a line must not arrive
+    alone. One notice tells of all of it while it is up. Once it has left the screen, the next key that is
+    dropped says it again (`TerminalStream.onStillDropping`, `showsNotices`): only a key does, no timer,
+    and never in place of another notice. None when nothing was typed.
   - A pane that shows nothing yet has no screen to type at: keys before its first screen are
     dropped ("Not sent: the pane was still reconnecting."). Keys typed during a fresh start go
     only if its snapshot restores the screen they were typed at.
