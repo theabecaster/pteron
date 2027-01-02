@@ -239,6 +239,9 @@ final class EarlySocketStreamTests: XCTestCase {
         XCTAssertEqual(link.sockets.count, 1)
         XCTAssertTrue(link.sockets[0].closed, "closed at once")
         XCTAssertEqual(link.sockets[0].sent.count, 0)
+        // The pause begins a moment after the failure is said.
+        let pauses = await eventually { !log.backoffs.isEmpty }
+        XCTAssertTrue(pauses)
         XCTAssertEqual(log.backoffs, [.seconds(3)], "a failed start, as before")
         log.release(.seconds(3))
         let live = await eventually { sink.statuses.last == .live }
