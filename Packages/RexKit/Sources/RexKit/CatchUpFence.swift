@@ -238,17 +238,18 @@ final class CatchUpFence {
             if !redrawing { waitForRedraw() }
             return
         }
-        awaitRedraw()
+        // Over nothing yet only the stream can say that a size changed.
+        if overScreen { awaitRedraw() }
     }
 
     /// It did not change the size after all, so the program has nothing to redraw: what is left to wait for is
     /// what any return waits for. Told before the arrival.
     func expectsNoRedraw() { resized = false }
 
-    /// Only over a screen the user saw: a pane that opens has nothing to keep still, and its
-    /// keys are not held.
+    /// Only over a screen the user saw, or is about to see for the first time: a pane that opens has nothing to keep still,
+    /// and its keys are not held.
     private func awaitRedraw() {
-        guard isShown, overScreen else { return }
+        guard isShown, overScreen || isFirstShowing else { return }
         resized = true
         redrawing = false
         waitForRedraw()

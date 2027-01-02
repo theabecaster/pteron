@@ -189,6 +189,26 @@ final class StreamFirstShowingTests: XCTestCase {
         await wait("the pane to be current") { self.s.isCurrent }
     }
 
+    /// The same where the pane is opened before its snapshot is here.
+    func testAClaimDuringTheLoadWaitsForItsRedrawToo() async {
+        log.held = [Self.redrawStart, .milliseconds(2500)]
+        s.startUnseen()
+        await wait("the HELLO") { self.link.sockets.last?.isHello == true }
+        s.firstShown()
+        s.setClaimPending(true)
+        socket.push(Wire.opening)
+        await settle()
+        socket.push(Wire.resize(cols: 50, rows: 40, owner: link.clientID ?? ""))
+        s.resizedBehindFence(cols: 50, rows: 40)
+        s.setClaimPending(false)
+        await settle()
+        XCTAssertEqual(display.asked, 0, "the redraw has not begun")
+        socket.push(Array("\u{1b}[2Jnew".utf8))
+        await wait("the redrawn screen") { self.display.isAsked }
+        display.presented()
+        await wait("the pane to be current") { self.s.isCurrent }
+    }
+
     /// The size was right already. A shell redraws nothing then, and is not waited for.
     func testAShellsClaimThatChangedNoSizeWaitsForNoRedraw() async {
         log.held = [Self.redrawStart, .milliseconds(2500)]
@@ -250,6 +270,38 @@ final class StreamFirstShowingTests: XCTestCase {
         await refused("b", "it is not on the display yet")
         display.presented()
         await wait("the pane to be current") { self.s.isCurrent }
+    }
+
+    /// A HELLO asks for the screen of its moment. On a link whose trips are known its snapshot is the answer only for one
+    /// that left once the person was there.
+    func testASnapshotThatWasAskedForBeforeIsNoAnswer() async {
+        for before in [true, false] {
+            s.stop()
+            link = FakeLink()
+            make()
+            s.control.serverRevision = RexAPI.snapshotAtHello
+            s.control.pathChanged(satisfied: true, expensive: false, interfaceChanged: false)
+            s.control.measureForTesting(0.2)
+            link.onOpen = { $0.pingPlan = .held }
+            link.plans = [.silent]
+            s.startUnseen()
+            if !before { s.firstShown() }
+            await wait("the HELLO") { self.link.sockets.last?.isHello == true }
+            if before { s.firstShown() }
+            await settle()
+            socket.push(FakeLink.welcome())
+            socket.push(Wire.opening)
+            if before {
+                await wait("the ping") { self.socket.waitingPings > 0 }
+                await settle()
+                XCTAssertEqual(display.asked, 0)
+                socket.pong()
+            }
+            await wait("its screen, before: \(before)") { self.display.isAsked }
+            XCTAssertEqual(socket.pings, before ? 1 : 0)
+            display.presented()
+            await wait("the pane to be current") { self.s.isCurrent }
+        }
     }
 
     /// Left before the person could see it, it still has its first showing to come.

@@ -571,6 +571,8 @@ public final class TerminalStream {
         wasShown = true
         isOnScreen = true
         fence.showsFirst()
+        // A HELLO from before this moment has asked for nothing that came since.
+        askedForScreen = nil
         // Starting or unparking raises it.
         guard !stopped else { return }
         raiseFence()
@@ -2394,7 +2396,8 @@ public final class TerminalStream {
             let owner = m["owner"] as? String
             if resizes, owner.map({ $0 == self.link.clientID }) ?? moves {
                 // A size the pane didn't have makes the program redraw. One that nobody is named for may be ours.
-                fence.resizeEchoed(changedSize: moves)
+                // The first size after a snapshot over nothing changes none.
+                fence.resizeEchoed(changedSize: moves && (self.hasScreen || self.sizesSaid > 0))
             } else {
                 fence.changed()
             }
