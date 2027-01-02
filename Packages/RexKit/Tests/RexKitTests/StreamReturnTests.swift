@@ -1108,6 +1108,39 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(link.written.joined(), String(repeating: Self.press + Self.release, count: 2), "the check is that old, and here is the connection")
     }
 
+    /// No pong can come any more, though the socket's reader hasn't said so yet: a Ctrl-C waits like any key then, also
+    /// one that was let past before and waits behind a write, and also once another socket carries the stream.
+    func testCtrlCDoesNotPassASocketWhosePingFailed() async {
+        for waitsBehindAWrite in [false, true] {
+            let what = "behind a write: \(waitsBehindAWrite)"
+            let link = FakeLink()
+            let (s, _) = await flooded(link)
+            if waitsBehindAWrite {
+                link.held = [Self.write]
+                s.send(text: "\u{3}")
+                await settle()
+                s.send(text: Self.press)
+            }
+            link.sockets[0].failPing()
+            await settle()
+            if waitsBehindAWrite {
+                link.held = []
+                link.release()
+            } else {
+                s.send(text: Self.press)
+            }
+            await settle()
+            let before = waitsBehindAWrite ? ["\u{3}"] : []
+            XCTAssertEqual(link.written, before, what)
+            XCTAssertFalse(link.sockets[0].aborted, "its reader has its time, \(what)")
+            logs.last?.release(s.wakeGrace)
+            let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].isResume }
+            XCTAssertTrue(resumed, what)
+            await settle()
+            XCTAssertEqual(link.written, before, what)
+        }
+    }
+
     // MARK: The frame kept on show
 
     private enum Typed: CaseIterable { case held, queued }

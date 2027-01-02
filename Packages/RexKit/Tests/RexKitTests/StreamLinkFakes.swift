@@ -302,6 +302,12 @@ final class FakeSocket: StreamSocket {
         heldPings.removeFirst().resume()
     }
 
+    /// Fails the oldest held ping. The socket says nothing else of it.
+    func failPing() {
+        guard !heldPings.isEmpty else { return XCTFail("no ping is waiting") }
+        heldPings.removeFirst().resume(throwing: URLError(.networkConnectionLost))
+    }
+
     /// False: a pong is over in the turn in which it came, as URLSession's is, which keeps its place by itself.
     var holdsPongs = true
 

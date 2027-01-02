@@ -413,13 +413,13 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
       is held until then (`SocketOpening`). Over SSH the time counts from before the channel opens, and the pong
       decides more often.
   - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
-    the pong, so once the question is a second old, output came and the control connection is up, Ctrl-C goes
+    the pong, so once the question is a second old, output came, no ping of the socket failed and the control connection is up, Ctrl-C goes
     (`TerminalStream.letPast`), pressed once or many times, with those that wait already. What else was typed before it is dropped, with
     the notice. A long replay looks the same, so nothing else goes: it may end in a question.
     - It is known in each form the app writes it in (`InterruptKey`): `03`, `CSI 99;5u` with its event
       types, Caps Lock, Num Lock and other layouts, and `CSI 27;5;99~`. Not with Shift, Alt or Command, nor in a
       paste or a message from Compose, whatever that holds.
-    - The permission is for that fence, and ends with the next boundary, without the connection and under a picture:
+    - The permission is for that fence, and ends with the next boundary, with a ping that failed, without the connection and under a picture:
       a Ctrl-C that still waits behind a write then waits like any key, and one that had its turn and has not left
       is dropped. A new client, a restart, a picture and a closed pane drop it.
     - Its release (`CSI 99;5:3u`) shares its press's fate: it goes right behind one that passed, waits with one

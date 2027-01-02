@@ -2783,8 +2783,8 @@ public final class TerminalStream {
     private var lastInterrupt: Interrupt?
 
     /// Whether a Ctrl-C that the fence let past may go now: over a screen, with a connection, and with nothing
-    /// owed but the pong.
-    private var mayInterrupt: Bool { fence.letsInterrupt && link.isConnected && owesNothing && !keptFrame }
+    /// owed but the pong, which can still come.
+    private var mayInterrupt: Bool { fence.letsInterrupt && link.isConnected && owesNothing && !keptFrame && watch.gone == nil }
 
     /// The permission of `letPast` is for one fence and one client, and until the next boundary. What had it
     /// waits like any key from here on, and its release with it. A press that was dropped still takes its

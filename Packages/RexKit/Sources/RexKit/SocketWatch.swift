@@ -66,7 +66,7 @@ struct SocketWatch {
     /// share; and since when it has that time.
     private var deadline: (from: Instant, at: Instant, messages: UInt64, beside: UInt64)?
     /// A ping failed, and so did the socket: its reader has until then to say so. Nothing else counts any more.
-    private var gone: Instant?
+    private(set) var gone: Instant?
     /// Nobody reads, or the app is in the background: nothing is asked and nothing judged meanwhile.
     private(set) var isPaused = false
     private(set) var isAway = false
