@@ -11,8 +11,15 @@ import GhosttyVt
 
 extension GhosttyTerminalView {
     /// Bytes for the program from something the user did. Typing shows live output again.
+    ///
+    /// All that is typed goes through here, by whichever of the text system's calls it came, and under the launch's
+    /// splash it ends here.
     private func sendInput(_ bytes: [UInt8], edit: Bool = false) {
         guard !bytes.isEmpty else { return }
+        if underSplash {
+            unseenKeyHook?(nil)
+            return
+        }
         if edit { engineDelegate?.engineSendEdit(bytes) } else { engineDelegate?.engineSend(bytes) }
         // The scroller owns the viewport: it jumps to the bottom if the view is scrolled up.
         scrollToBottomForInput()
@@ -563,6 +570,10 @@ extension GhosttyTerminalView {
     private var mayRepeatKeys: Bool {
         isFirstResponder && window != nil && UIApplication.shared.applicationState == .active
     }
+
+    /// Something typed at the screen before would go on at the next one: a line or a composition in the keyboard's
+    /// text, a drag of the space bar, a key that is down.
+    var hasBegunTyping: Bool { hasText || isComposing || inputState.floatingCursor != nil || inputState.keyDown() != nil }
 
     /// Another screen comes than the one that was typed at: nothing begun there goes on. A key that is down
     /// says nothing as it comes up and repeats no more, a drag of the space bar moves nothing more, and a

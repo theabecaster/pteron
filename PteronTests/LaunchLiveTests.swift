@@ -606,6 +606,80 @@ final class LaunchLiveTests: XCTestCase {
         XCTAssertEqual(Notice.shared.message, "before")
     }
 
+    /// The text system's other ways in: a replacement, an input method, the space bar's drag. What was begun there
+    /// doesn't go on once the person sees the pane either.
+    func testNoOtherWayOfTypingGetsPastTheSplash() async throws {
+        let none = GhosttyTextRange(NSRange(location: 0, length: 0))
+        let ways: [(name: String, under: (GhosttyTerminalView) -> Void, after: (GhosttyTerminalView) -> Void)] = [
+            ("a replacement", { $0.replace(none, withText: "ls") }, { _ in }),
+            ("an input method", { $0.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0)) }, { $0.unmarkText() }),
+            ("the space bar", {
+                $0.beginFloatingCursor(at: .zero)
+                $0.updateFloatingCursor(at: CGPoint(x: 20, y: 0))
+            }, { $0.updateFloatingCursor(at: CGPoint(x: 60, y: 0)) }),
+        ]
+        for way in ways {
+            let r = try rig()
+            r.w.underSplash = true
+            let host = try await pane(r), sink = Sink()
+            host.term.engineDelegate = sink
+            Notice.shared.show("before")
+            way.under(host.term)
+            XCTAssertEqual(sink.sent, 0, way.name)
+            XCTAssertEqual(Notice.shared.message, "before", way.name)
+            r.w.underSplash = false
+            XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting, way.name)
+            way.after(host.term)
+            XCTAssertEqual(sink.sent, 0, way.name)
+            XCTAssertFalse(host.term.hasText, way.name)
+            host.term.insertText("a")
+            XCTAssertEqual(sink.sent, 1, way.name)
+        }
+    }
+
+    /// The system repeats it, as text, for as long as it is down.
+    func testAKeyHeldWhileTheSplashOpensTypesNothing() async throws {
+        let r = try rig()
+        r.w.underSplash = true
+        let host = try await pane(r), sink = Sink()
+        host.term.engineDelegate = sink
+        host.term.inputState.keyDown = { 4 }
+        host.term.inputState.heldOver = KeyRepeater(clock: ManualKeyRepeatClock(), keyIsDown: { _ in true })
+        XCTAssertTrue(host.term.becomeFirstResponder())
+        r.w.underSplash = false
+        host.term.insertText("a")
+        XCTAssertEqual(sink.sent, 0)
+        host.term.hardwareKeyUp(usage: 4)
+        host.term.insertText("a")
+        XCTAssertEqual(sink.sent, 1)
+        _ = host.term.resignFirstResponder()
+    }
+
+    /// The pane that was typed in belongs to another window by the time this one's splash opens: the word is this one's.
+    func testTheLostKeysAreTheWindowsNotThePanes() async throws {
+        let r = try rig()
+        r.w.underSplash = true
+        let host = try await pane(r), other = WindowPanes()
+        Notice.shared.show("before")
+        host.term.insertText("a")
+        other.take(host, key: .init(server: r.server.id, session: "work", block: "bw1"))
+        XCTAssertEqual(Notice.shared.message, "before", "the splash is still there")
+        r.w.underSplash = false
+        XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+    }
+
+    func testKeysLostInTwoPanesAreSaidOnce() async throws {
+        let r = try rig(blocks: ["bw1", "b2"])
+        r.w.underSplash = true
+        let one = try await pane(r), two = try await pane(r, "b2")
+        one.term.insertText("a")
+        two.term.insertText("b")
+        func shown() throws -> Int { try XCTUnwrap(Mirror(reflecting: Notice.shared.lastPlain).children.first?.value as? Int) }
+        let before = try shown()
+        r.w.underSplash = false
+        XCTAssertEqual(try shown(), before + 1)
+    }
+
     /// The bar takes rows: were the keyboard taken only as the splash opens, the pane would be resized on the
     /// computer then.
     func testTheKeyboardIsNotWhatTheOpeningChanges() async throws {

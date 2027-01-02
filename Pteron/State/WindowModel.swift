@@ -211,8 +211,17 @@ final class WindowModel {
     /// The launch's splash hides the window, until it begins to open: nothing typed or tapped is meant for what
     /// is under it (`LaunchTransition`).
     @ObservationIgnored var underSplash = false {
-        didSet { if underSplash != oldValue { panes?.setUnderSplash(underSplash) } }
+        didSet {
+            guard underSplash != oldValue else { return }
+            panes?.setUnderSplash(underSplash)
+            guard !underSplash, losesKeys else { return }
+            losesKeys = false
+            if !closed { Notice.shared.show(Messages.stillReconnecting, style: .neutral, in: self) }
+        }
     }
+    /// Something was typed under the splash, in whichever pane: said once, as it opens.
+    @ObservationIgnored private var losesKeys = false
+    func lostKeys() { losesKeys = true }
     /// The area the panes of the tab on screen have. Written by `WindowScreen`, read as they are saved.
     @ObservationIgnored var paneArea: PaneArea?
 

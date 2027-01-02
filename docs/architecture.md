@@ -304,7 +304,9 @@ process at the soonest. On a good link the tab is live while that runs, and the 
   (`LaunchSplashView.Held`): it opens once and then ends once, also where the window goes before anything has moved. A change of pace puts new keyframes in the place of the old, whose transaction then ends
   at once; `Run.serial` tells that end from the last one. `opens` runs as the hole begins to open, and always before the end.
 - **Until the hole begins to open nothing reaches a terminal** (`WindowModel.underSplash`). The splash takes every touch. The
-  panes take no key, text or paste, none of it is kept (one notice says so as the hole opens, if a key would have typed something), and their programs hear nothing of the focus; the app's own
+  panes take no key, text or paste, by whichever of the text system's calls it comes (`GhosttyTerminalView.sendInput` is the one gate),
+  and none of it is kept: if something would have been typed, the window says so once as its hole opens (`WindowModel.lostKeys`). Their
+  programs hear nothing of the focus. The app's own
   shortcuts don't run. With a hardware keyboard the pane holds the keyboard all the same, with its key bar unseen: the
   bar takes rows, and one that came as the hole opens would resize the pane on the computer just then.
 
