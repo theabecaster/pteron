@@ -432,7 +432,7 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     again.
   - **A socket that stays silent** is dropped, and a RESUME follows. At a return that is after the short
     waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
-    connect deadline (20 s, 30 s on cellular). Only a socket that was typed at, or that a pane came back to, has that
+    connect deadline (20 s, 30 s on cellular). Only a socket that was typed at has that
     for every two live streams of the connection: panes that share a slow link can each have a message of
     65,536 bytes under way, 8 s at 8 KB/s, of which nothing shows before it is whole. Over SSH the pong waits behind
     everything the computer sends, and those bytes count as life.
@@ -667,8 +667,8 @@ is not a cold start.
     (`TerminalStream.returnedWarm`), which a key typed at once waits out for one round trip. Typed
     text that is already being asked after gets that fence and a ping of this return. A pong counts as
     a byte, so the next return soon after asks nothing. What the control connection hears is no sign of this
-    socket, and while reading is paused the ping waits behind the fence until it goes on. A dead socket is dropped as for typed text
-    (Reconnect). A
+    socket, and while reading is paused the ping waits behind the fence until it goes on. Coming back is nothing typed: a dead socket is dropped
+    after twice the connect deadline (The catch-up fence), however many panes there are. A
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.

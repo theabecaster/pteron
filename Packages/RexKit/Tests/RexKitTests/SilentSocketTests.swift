@@ -422,8 +422,8 @@ final class SilentSocketTests: XCTestCase {
     }
 
     func testAWarmPaneWhoseSocketDiedTakesNothingBlind() async {
-        for claims in [false, true] {
-            let rig = await dead()
+        for (claims, panes) in [(false, 1), (true, 1), (false, 4)] {
+            let rig = await dead(panes: panes)
             await rig.clock.advance(by: 10)
             let t0 = rig.time
             comeBack(rig, claims: claims)
@@ -431,9 +431,9 @@ final class SilentSocketTests: XCTestCase {
             await rig.clock.advance(by: 5)
             XCTAssertEqual(typed(rig), [], "held: nobody knows what the program shows")
             await rig.until(60) { rig.sockets(of: rig.pane)[0].isOver }
-            XCTAssertEqual(rig.time - t0, 20, accuracy: 0.5)
+            XCTAssertEqual(rig.time - t0, 20, accuracy: 0.5, "\(panes) panes: nobody typed at this socket")
             await rig.until(20) { rig.pane.stream.isCurrent }
-            XCTAssertEqual(rig.server.snapshots, 1)
+            XCTAssertEqual(rig.server.snapshots, panes)
             await rig.stop()
         }
     }

@@ -126,7 +126,7 @@ struct SocketWatch {
 
     /// The fence went up for `reason`. Only a ping from now on answers that.
     mutating func ask(_ reason: Reason, _ now: Instant, wordIsDue: Bool = false) {
-        let typed = isTyped || reason == .silence, old = reason == .wake ? nil : question, isBack = reason == .wake && isAway
+        let typed = isTyped, old = reason == .wake ? nil : question, isBack = reason == .wake && isAway
         // A socket that nobody typed at has the whole time of the new question.
         if !typed { deadline = nil }
         // One that waited for its word had its time until now.
