@@ -134,6 +134,36 @@ final class SlowSyncTests: XCTestCase {
         }
     }
 
+    /// The tabs of the open session load before the computer is asked about the others, and for eight seconds at most.
+    func testTheReadsForOtherSessionsWaitForTheTabsThatLoad() async throws {
+        for stalls in [true, false] {
+            let l = try await Launch(), rig = l.rig
+            defer { l.stop() }
+            rig.server.loadsAhead = { true }
+            await l.held()
+            // Past the time a pane has to come on screen.
+            await l.steps.pass(20)
+            await l.steps.reached()
+            l.pane.stop()
+            await l.steps.pass()
+            let own = await eventually { rig.fake.count("\(Self.terminal).title") == 2 && l.steps.waits }
+            XCTAssertTrue(own, "what the open session's tabs are is read first")
+            let before = l.steps.taken
+            await l.steps.pass(20)
+            await l.steps.reached()
+            XCTAssertEqual(rig.fake.count("\(Self.terminal).title"), 2)
+            XCTAssertEqual(rig.fake.count("block_creator.list"), 0)
+            if stalls {
+                await l.steps.pass(140)
+            } else {
+                rig.server.loadsAhead = { false }
+                await l.steps.pass()
+            }
+            await assertWhole(rig, stalls ? "eight seconds" : "nothing loads any more")
+            if stalls { XCTAssertEqual(ServerConnection.holdStep * (l.steps.taken - before), ServerConnection.aheadHold) }
+        }
+    }
+
     /// A pane that waited for the connection sends right behind the sync's first call, on every connection.
     func testNothingLeavesBeforeTheFirstCallOfASync() async throws {
         let l = try await Launch(), rig = l.rig

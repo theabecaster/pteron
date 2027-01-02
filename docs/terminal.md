@@ -308,7 +308,7 @@ socket to a host whose control connection has no welcome; it waits on
      prompt that the program wrote since. The control connection is asked too, once.
   3. 10 s after the first ping the socket is dropped, and its patience cut short, only where nothing
      else explains the silence (`RexControl.carriesOnly`): the link was measured to be fast, this is
-     the connection's only live stream, no call is out, nothing shares the connection (so not over
+     the connection's only live stream but for panes nobody has seen and quiet ones off screen, no call is out, nothing shares the connection (so not over
      SSH), and the control connection answered within a round trip and 150 ms. A message shows
      nothing before it is whole, and after an outage each connection recovers in its own time.
 
@@ -379,7 +379,19 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
   3. no byte and no Rex message for 40 ms, or 60 ms once our own `resize` came back in the
      stream. After our resize changed the size over a screen the user saw, the wait for the
      redraw's first byte is 700 ms, beside the quiet and never in its place (Our resize's redraw, below);
-  4. the engine has parsed everything fed (`streamWhenParsed`), and nothing came meanwhile.
+  4. the engine has parsed everything fed (`streamWhenParsed`), and nothing came meanwhile;
+  5. at a pane's first showing, that screen was on the display (below).
+- **A pane's first showing** (`TerminalStream.firstShown`): its stream ran before anybody looked at it (Parking, Panes
+  ahead), so its screen is whole and nobody has seen it. The keyboard may be up already, from the tab before or on the
+  desk. So until the fence is down nothing typed is taken, Ctrl-C included, also where the pane never goes quiet and in
+  mirror mode; what is typed is lost, with the notice.
+  - A ping leaves as the pane comes on screen, whatever came last: the socket may have died unseen. A claim's answer asks
+    once more.
+  - Then the host shows the screen (`TerminalSink.streamPresents`) and says when it was on the display: as the frame after
+    the first whole one begins. A claim, a wake or a new arrival meanwhile makes that screen an old one, and the next one
+    is shown and waited for in the same way.
+  - A pane that is left before that has its first showing still to come. Later returns are ordinary ones.
+  - It costs one round trip, or the claim's two and one more, and two frames. The redraw after a change of size is waited for as at any return.
 - **A pane that never goes quiet** (`yes`, a build log) would never pass 3, not even for Ctrl-C.
   So 300 ms after 1 and 2 hold, the fence comes down once the engine has parsed what it has.
 - **The arrival's pong.** What the server had still to say can take far longer than 40 ms to come:
@@ -620,7 +632,7 @@ session (`TerminalHostPool.moved`). Only the session the stream and the pane's c
   named the old session and is dropped with the fence's notice. A request that had left is
   never sent again.
 - **Fit.** The claim stays; the size is the same, so the fresh size report needs no resize.
-  Files, sharing and ports go through the new session.
+  Files, sharing, ports and the actions of a pane that is no shell go through the new session.
 - **A failed move** (`moveFailed()`) leaves the stream where it was; an end that came meanwhile
   is treated as a drop (RESUME or fresh start).
 - **Another client's move** ends the streams first, with a close's status (4000). Where the
@@ -660,13 +672,14 @@ is not a cold start.
   be exact. Then the Mac gets its size back, and a later return claims again beside its RESUME.
   Going to the background releases a parked pane's claim at once; a pane on screen keeps its own
   10 s (Back from the background).
-- **How many** (`TerminalHostPool`, `ParkPolicy`): the 4 panes parked last, within 96 MB of
+- **How many** (`TerminalHostPool`, `ParkPolicy`): 12 panes off screen, within 96 MB of
   terminal memory by the engine's own figure (`GhosttyCore.memoryBytes`, read when a pane leaves
-  the screen and again if a warm pane parks: `TerminalHost.keptBytes`). Oldest goes first. Panes
+  the screen, when its history is whole, after every 128 KB that a pane off screen got and as it parks: `TerminalHost.keptBytes`).
+  Panes nobody has opened go first, the least likely of them before the others, then the oldest. Panes
   on screen don't count.
 - **Warm panes** (`WarmPolicy`, `TerminalHost.warm`): the 2 panes left last don't park. Their
   streams go on off screen, parsed and never drawn (no drawables, find or timers), so the screen
-  is current the moment one is back: no RESUME, no round trip. They count toward the 4 and the
+  is current the moment one is back: no RESUME, no round trip. They count toward the 12 and the
   96 MB.
   - Foreground only. The background, Low Power Mode and a thermal state of serious or worse park
     every warm pane at once; on an expensive network (`NetworkSnapshot.expensive`) one stays warm, not
@@ -684,6 +697,52 @@ is not a cold start.
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
+- **Panes ahead** (`TerminalHost.isAhead`): a pane can be loaded before anybody has looked at it
+  (`TerminalHostPool.openAhead`). It is warm or parked, and nothing but its stream runs until it is on screen for the
+  first time (`cameBackOnScreen`).
+  - Nothing changes on the computer: no claim, no size, no focus report. Its stream sends nothing, and refuses what is
+    typed as it comes (`TerminalStream.wasShown`), so nothing counts as typed there or leaves later.
+  - It is made that way (`HostFactory.make(ahead:)`). The questions about how its computer takes files, the upload of its
+    draft's files, the typing aids and the benchmark's probe leave it alone. The first showing starts them
+    (`TerminalHost.shownFirst`).
+  - Nobody takes it for an open pane. `TerminalHostPool.host(for:)` and `RexControl.stream(block:)` don't give it out,
+    so the palette, Compose, notification and watch answers, ports and seen marks act as if it had no terminal here.
+    Only the view that is about to show it finds it (`hostToShow`).
+  - What its program copies is dropped where it is parsed (`GhosttyClipboard.setDeaf`), until the pane is current for the
+    first time. A copy made before that never reaches the pasteboard later.
+  - Its stream repairs nothing by itself. A lost socket, a refused RESUME, a terminal that is busy, a snapshot that can't
+    be restored, a move, or the end of the control connection before the next attempt at one
+    (`TerminalStream.controlLost`) ends it, and `TerminalStream.onUnseenEnded` says so. The pane then parks if it has a
+    screen and the server can go on with the stream, and else it is let go. It never falls back to reading the screen. A
+    pane that is shown in the very turn of that end starts its stream again.
+  - It lengthens the patience of the others only while it loads, or brought something in the last 10 s
+    (`TerminalStream.isWaitedFor`), and takes no turn for its snapshot (`SnapshotTurns`).
+  - An answer from the watch or a notification goes past the stream while there is none to use, or over a short connection
+    of its own. If the pane is shown before that write is answered, what is typed waits for it
+    (`InputActivity.writePast`), also when the job no longer does. Over the short connection that wait ends after 30 s
+    at the latest (`OneShotActionChannel.close`).
+- **Which panes are loaded ahead** (`AheadPolicy` has the rules and their numbers, `TabsAhead` asks and acts): the active pane
+  of each tab of the open session, on the computer on screen. Where Next Agent goes comes first, then the tabs viewed
+  last, then the neighbours in the strip. They stay live, so that a first visit is a round trip and no load.
+  - **When.** Once every pane on screen is current, nothing typed is on its way, and nobody has touched or typed for 1 s.
+    Never in the background or behind the lock, in Low Power Mode, in Low Data Mode or on a hot phone, for a server that takes no
+    snapshot as the HELLO arrives (`RexAPI.snapshotAtHello`), or without a connection. Nothing is dialled for a computer that hasn't answered.
+  - **On a fast link** six load at once, and typing or another tab ends none of them.
+  - **On a slow one** one after the other, those known to be short first. What is under way stands in front of the next key, and a load that
+    is cut is lost whole: a RESUME inside it is refused. So a key, a paste, a message that is sent and another tab end it in their own
+    turn. A tab that was loading as it is opened goes on. Nothing begins within 3 s of a key; after typing cut a load,
+    not until 10 s without one, then 30, then 60. Going to another tab makes that no shorter. The keyboard alone holds
+    nothing back, nor does Compose before Send: people read an agent with the keyboard up, and go to the next tab from there.
+    A pane on screen that falls behind while something loads ends the load and holds the next back as a key does.
+  - **One that writes too much** (`WarmPolicy.rateLimit`) parks as a warm pane does, and isn't gone on with until it is opened. Without a screen it is let go.
+  - **A load that fails by itself twice in an hour** isn't tried again; one that was cut is, and counts as data.
+    All loads together bringing less than 15 KB/s over 10 s end them on this connection.
+  - **On a paid network** (`NetworkSnapshot.expensive`) everything that comes for panes off screen counts, lost loads too:
+    10 MB in an hour, as it is once unpacked, since nobody tells the app how well a connection compresses. Then every pane off screen
+    parks, until the hour has gone by. One busy pane (over 1 KB/s on average over 30 s) stays live there, and the others park.
+  - **Memory.** A load needs a place and room for its terminal within the 96 MB, 8 MB while nobody knows its size. Two snapshots over
+    4 MB come at once at most. After a memory warning nothing is loaded for 10 minutes.
+  - **The computer's own reads** wait for the loads on a slow link (docs/architecture.md, Offline).
 - **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
   doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
   show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same
@@ -698,10 +757,20 @@ is not a cold start.
   - A stream parked inside a snapshot on such a link starts fresh when it comes back: what the cut left on its way
     makes its byte count no basis for a RESUME, and the phone frees what it had of the snapshot. A socket that had
     dropped by itself inside one still tries it, for the 60 s from that drop on.
+- **A terminal that a view has is never let go** (`TerminalHostPool.isTaken`), and its load is never cut. A view has it
+  from the moment it asks the pool until the view is gone, so also before it is in a window: a tab is opened in one turn,
+  its view is made in another and comes into the window in a third, and what runs in between no longer counts the pane
+  among those nobody has opened. The same under a full-screen cover, which takes the view out of its window.
+  The loads ahead, a memory warning, the limits, a stream that ended and the end of a left load all ask there. It may
+  park meanwhile. When the last view goes, what was put off is done if it still holds (`isFree`): a pane whose view never
+  came into a window is ahead again, or goes if there is nothing in it.
+  - Undo Close gives up the ended stream of a pane also where a view under a cover has it. Such a terminal is the pane's again
+    as its view comes into the window (`enters`): back in the pool, drawn, and started as a pane that is opened. If
+    the pane got another terminal meanwhile, the view shows that one.
 - **All of them go** on a memory warning, on return after 10 minutes in the background, when
   their server is left or removed, and when their session closes (`ParkWatcher`). A pane on screen
   as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
-  being kept. A pane let go
+  being kept. One that a view has stays. A pane let go
   stops: status 1000, claim released.
 
 ## Saved text

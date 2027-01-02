@@ -260,8 +260,13 @@ public final class RexControl {
         measure { $0.connects(at: 0); $0.answered(sentAt: 0, at: trip) }
     }
     #endif
-    /// One fresh snapshot at a time for this host while the link is slow (`SnapshotTurns`).
-    let snapshotTurns = SnapshotTurns()
+    /// The starts of this host's panes off screen, behind those on screen and on a slow link one at a time (`SnapshotTurns`).
+    private(set) lazy var snapshotTurns: SnapshotTurns = {
+        let turns = SnapshotTurns()
+        turns.shownAreCurrent = { [weak self] in self?.streams.values.allSatisfy { $0.stream?.isBehindOnScreen != true } ?? true }
+        turns.oneByOne = { [weak self] in self?.linkIsSlow ?? false }
+        return turns
+    }()
     /// When anything last came in on the socket.
     private var lastInbound = Date.distantPast
     /// The ping that waits for its pong.
@@ -323,6 +328,7 @@ public final class RexControl {
         self.transport = transport
         spare = SpareSocket(clock: clock)
         governorID = governor.register(self)
+        inputActivity.pastEnded = { [weak self] in self?.streams[$0]?.stream?.pump() }
     }
 
     /// The WebSocket origin (`wss://host[:port]`) for a server address, or nil if the address has
@@ -863,6 +869,7 @@ public final class RexControl {
             waitsForSettledPath = true
         }
         beganWithoutPath = nil
+        for s in streams.values { s.stream?.controlLost() }
         // No answer at all: whatever else is open to this host is as dead as this socket.
         if kind == .silent { hostDied() }
         let silent = pathSatisfied && kind == .silent
@@ -1448,6 +1455,7 @@ public final class RexControl {
         connectedObservers = []
         let kept = current.filter { $0() }
         connectedObservers = kept + connectedObservers
+        snapshotTurns.connected()
     }
 
     private func failAll(_ err: Error) {
@@ -1543,21 +1551,22 @@ public final class RexControl {
         if streams[stream.blockID]?.stream === stream { streams[stream.blockID] = nil }
     }
 
-    /// The data sockets that carry a stream now, and those of them whose snapshot is on its way.
-    var streamsLive: Int { streams.values.count { $0.stream?.isLive == true } }
+    /// The data sockets that lengthen another one's patience now (`TerminalStream.isWaitedFor`), and those of them whose
+    /// snapshot is on its way.
+    var streamsLive: Int { streams.values.count { $0.stream?.isWaitedFor == true } }
     var streamsLoading: Int { streams.values.count { $0.stream?.isLoading == true } }
 
     /// On a link that was measured to be fast, nothing but `stream` can have a large message under way: one shows
     /// nothing before it is whole, and the others wait behind it.
     func carriesOnly(_ stream: TerminalStream) -> Bool {
         link.isSlow == false && sentAt.isEmpty && (transport?.heard ?? 0) == 0
-            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isLive } ?? false }
+            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isWaitedFor } ?? false }
     }
 
-    /// The running stream of a block, whose queue every input to that pane goes through. Nil
-    /// when no pane of this connection shows the block.
+    /// The running stream of a pane that is or was on screen here, whose queue every input to that pane goes through.
+    /// Nil when no pane of this connection shows the block, and for one that was only loaded: nobody has looked at it.
     public func stream(block: String) -> TerminalStream? {
-        streams[block]?.stream
+        streams[block]?.stream.flatMap { $0.wasShown ? $0 : nil }
     }
 
     /// Whether a pane on screen has yet to be given its first screen (`TerminalStream.owesFirstScreen`).

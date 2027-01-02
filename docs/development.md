@@ -128,7 +128,7 @@ a folder you name and deletes it afterwards.
 - `app-job.sh <content folder> <results folder>`: the app itself (a `BENCH` build with `-linkMarks`), in a
   simulator and against a server made for the batch and deleted after it. `app.mjs` runs the scenarios;
   with `--against <Pteron.app>` two builds take turns run by run, which a claim under 0.3 s needs,
-  with 7 runs each: some moments have two usual values 0.3 s apart.
+  with 7 runs each: some moments have two usual values 0.3 s apart. `LINK_LAYOUT=long` gives it six long tabs, for `memory`.
 - `compare.mjs <baseline> <new>`: the difference, for either kind of results.
 
 Other links are profiles of the proxy: `3greal` has the rate a phone really had on 3G, 48 KB of content a second, and belongs

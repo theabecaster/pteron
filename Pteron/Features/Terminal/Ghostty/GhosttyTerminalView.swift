@@ -335,6 +335,13 @@ final class GhosttyTerminalView: UIView {
         t.withUTF8 { core.feed(UnsafeRawBufferPointer($0)) }
     }
 
+    /// The pane came into a window: its first frame there is marked (`LinkMarks`).
+    func marksNextFrame(of pane: String) {
+        #if DEBUG || BENCH
+        renderer.marksNext.withLock { $0 = pane }
+        #endif
+    }
+
     /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; else `done` runs once on the
     /// main thread: true when the restored terminal is in place, false when decoding failed. `pane` names it in the
     /// benchmark's mark.

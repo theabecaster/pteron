@@ -10,6 +10,8 @@ struct NetworkSnapshot: Equatable, Sendable {
     var route = ""
     /// The path is cellular or a hotspot (`NWPath.isExpensive`).
     var expensive = false
+    /// Low Data Mode (`NWPath.isConstrained`): nothing is loaded that nobody asked for.
+    var constrained = false
     /// The kind of interface the path uses, and the phone's tunnel addresses: what tells a real
     /// change of route from a path update that changes nothing (`RouteWatch`).
     var interface = PathFacts.Interface.other

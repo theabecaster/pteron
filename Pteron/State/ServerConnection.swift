@@ -472,6 +472,11 @@ final class ServerConnection: Identifiable {
     static let holdStep: Duration = .milliseconds(50)
     /// The wait's clock. Tests put their own here.
     @ObservationIgnored var holdNow: @MainActor () -> ContinuousClock.Instant = { .now }
+    /// On a slow link the tabs of the open session, which the person may go to next, load before the computer is asked
+    /// for anything that isn't about them (`TabsAhead.wantsLink`). The longest a sync waits for them.
+    @ObservationIgnored var loadsAhead: (@MainActor () -> Bool)?
+    static let aheadHold: Duration = .seconds(8)
+    @ObservationIgnored private var aheadLeft = ServerConnection.aheadHold
     /// One step of the wait. Tests end it.
     @ObservationIgnored var holdSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// A sync on a slow link keeps the ports' reads for its end, whoever asks for them meanwhile.
@@ -481,7 +486,7 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var panesForSync: Set<String>?
 
     /// The person went for something a sync reads: it waits for no pane, on this connection or the one being made.
-    func readNow() { holdIsOver = true }
+    func readNow() { (holdIsOver, aheadLeft) = (true, .zero) }
 
     /// A full read may be asked for: the connection is up and the app is in front. Without either the next
     /// connection's sync reads, or the return's.
@@ -503,6 +508,15 @@ final class ServerConnection: Identifiable {
               : control.linkIsMeasuredSlow && control.firstScreenArrives {
             holdBegan = holdBegan ?? holdNow()
             await holdSleep(Self.holdStep)
+        }
+        return goesOn(sync)
+    }
+
+    /// Waits for the loads of the open session, behind the first screens. False when the sync is to ask for nothing more.
+    private func tabsAhead(_ sync: Sync) async -> Bool {
+        while goesOn(sync), aheadLeft > .zero, control.linkIsSlow, loadsAhead?() == true {
+            await holdSleep(Self.holdStep)
+            if goesOn(sync) { aheadLeft -= Self.holdStep }
         }
         return goesOn(sync)
     }
@@ -854,7 +868,7 @@ final class ServerConnection: Identifiable {
     private func connectionEnded() {
         guard listed else { return }
         listed = false
-        (holdBegan, holdIsOver) = (nil, false)
+        (holdBegan, holdIsOver, aheadLeft) = (nil, false, Self.aheadHold)
     }
 
     /// The problem as shown: the server's own, or the tunnel's while that shows and this server
@@ -1521,7 +1535,14 @@ final class ServerConnection: Identifiable {
             }
             let came = panesForSync ?? []
             panesForSync = nil
-            let failed = await loadMeta(Self.shownFirst(blocks, shown: shownSession?()) { $0.session }, while: { self.goesOn(sync) })
+            var rest = Self.shownFirst(blocks, shown: shownSession?()) { $0.session }, failed: Set<String> = []
+            if slow, loadsAhead?() == true, let open = shownSession?() {
+                // These tell which tab of the open session is likely to be opened next.
+                failed = await loadMeta(rest.filter { $0.session == open }, while: { self.goesOn(sync) })
+                guard await tabsAhead(sync) else { return }
+                rest.removeAll { $0.session == open || views[$0.session]?.windowContaining(block: $0.block) == nil }
+            }
+            failed.formUnion(await loadMeta(rest, while: { self.goesOn(sync) }))
             guard goesOn(sync) else { return }
             askNewAgain(blocks.filter { came.contains($0.block) }, failed: failed)
             if stale == agentsStale { agentsWereRead() }

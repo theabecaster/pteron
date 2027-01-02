@@ -1,5 +1,7 @@
 import Foundation
+import Metal
 import os
+import QuartzCore
 
 /// The moments of a launch, a pane's opening and a return, for the slow link benchmark
 /// (scripts/bench/link). On with `-linkMarks YES` in Debug and the benchmark's `BENCH` build: each
@@ -36,6 +38,21 @@ enum LinkMarks {
     static func turnEnds() {
         guard writer != nil else { return }
         DispatchQueue.main.async { mark("turn") }
+    }
+
+    /// When the display shows `drawable`, a pane's first frame after it came into a window: `frame`. The simulator has
+    /// no such word, and the GPU's is taken there.
+    static func shows(_ drawable: any CAMetalDrawable, _ commands: any MTLCommandBuffer, _ pane: String) {
+        guard writer != nil else { return }
+        #if targetEnvironment(simulator)
+        commands.addCompletedHandler { _ in mark("frame", pane) }
+        #else
+        drawable.addPresentedHandler { d in
+            // 0: a newer one took its place.
+            let ago = d.presentedTime > 0 ? CACurrentMediaTime() - d.presentedTime : 0
+            writer?.write("frame", pane, (Date().timeIntervalSince1970 - ago) * 1000)
+        }
+        #endif
     }
 
     /// Marks come from the main thread and the feed queue; the lines are written on one queue.

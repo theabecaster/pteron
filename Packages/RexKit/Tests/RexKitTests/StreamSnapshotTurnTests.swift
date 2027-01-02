@@ -2,7 +2,7 @@ import XCTest
 @testable import RexKit
 
 /// One fresh snapshot at a time for a host's unseen panes on cellular (`SnapshotTurns`): a pane on
-/// screen never waits, nothing changed on Wi-Fi, and a turn that is always given back, whatever becomes of
+/// screen never waits, and a turn that is always given back, whatever becomes of
 /// the stream that holds it.
 @MainActor
 final class StreamSnapshotTurnTests: XCTestCase {
@@ -37,7 +37,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
 
     /// A pane's stream on the one host, started.
     @discardableResult
-    private func start(_ block: String, onScreen: Bool = true, log: SleepLog = SleepLog()) -> TerminalStream {
+    private func start(_ block: String, onScreen: Bool = true, seen: Bool = true, log: SleepLog = SleepLog()) -> TerminalStream {
         let s = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: block)
         let sink = Sink()
         s.sink = sink
@@ -45,7 +45,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         s.isOnScreen = onScreen
         streams[block] = s
         sinks[block] = sink
-        s.start()
+        if seen { s.start() } else { s.startUnseen() }
         return s
     }
 
@@ -76,6 +76,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         cellular()
         start("h1", onScreen: false)
         start("h2", onScreen: false)
+        await wait(["h1"])
         // An unseen pane holds the turn and another waits: the pane on screen does not.
         start("seen")
         let both = await eventually { Set(self.started) == ["h1", "seen"] }
@@ -88,14 +89,29 @@ final class StreamSnapshotTurnTests: XCTestCase {
         let three = await eventually { self.started.contains("seen2") }
         XCTAssertTrue(three)
         XCTAssertFalse(started.contains("h2"))
-        // The holder's snapshot ends: the unseen pane that waited starts.
+        // The holder's snapshot ends: the unseen pane that waited starts behind those on screen.
         await finishSnapshot(started.firstIndex(of: "h1")!)
+        await settle()
+        XCTAssertFalse(started.contains("h2"))
+        await finishSnapshot(started.firstIndex(of: "seen")!)
+        await finishSnapshot(started.firstIndex(of: "seen2")!)
         let next = await eventually { self.started.contains("h2") }
         XCTAssertTrue(next)
         await finishSnapshot(started.firstIndex(of: "h2")!)
         let free = await eventually { !self.turns.isHeld }
         XCTAssertTrue(free, "the last one gave its turn back")
         XCTAssertEqual(turns.waitingCount, 0)
+    }
+
+    /// One that nobody has seen has no part in the turns: a pane that was left never waits for it.
+    func testAPaneLoadedAheadTakesNoTurn() async {
+        cellular()
+        start("ahead", seen: false)
+        await wait(["ahead"])
+        XCTAssertFalse(turns.isHeld)
+        start("left", onScreen: false)
+        await wait(["ahead", "left"])
+        XCTAssertTrue(turns.isHeld)
     }
 
     /// A socket kept through the wait for the attach doesn't wait for a turn too: nobody would close it in time.
@@ -132,6 +148,7 @@ final class StreamSnapshotTurnTests: XCTestCase {
         await wait(["h1", "h2"], "it gave its place up and started")
         XCTAssertTrue(turns.isHeld, "the holder still holds")
         XCTAssertEqual(turns.waitingCount, 1, "and the other unseen pane still waits")
+        await finishSnapshot(1)
         await finishSnapshot(0)
         await wait(["h1", "h2", "h3"])
     }
@@ -158,15 +175,22 @@ final class StreamSnapshotTurnTests: XCTestCase {
         XCTAssertTrue(limit.asked.isEmpty)
     }
 
-    // MARK: Wi-Fi: nothing changes
+    // MARK: Wi-Fi
 
-    func testOnWiFiPanesStartTogetherAndNobodyTakesATurn() async {
+    func testOnWiFiPanesOnScreenStartTogetherAndTheUnseenOnesTogetherBehindThem() async {
         start("a")
         start("b")
         start("c", onScreen: false)
-        let all = await eventually { self.link.sockets.count == 3 }
-        XCTAssertTrue(all, "three sockets with no snapshot in yet")
-        XCTAssertEqual(Set(started), ["a", "b", "c"])
+        start("d", onScreen: false)
+        let both = await eventually { self.link.sockets.count == 2 }
+        XCTAssertTrue(both, "two sockets with no snapshot in yet")
+        await settle()
+        XCTAssertEqual(Set(started), ["a", "b"])
+        XCTAssertEqual(turns.waitingCount, 2)
+        await finishSnapshot(0)
+        await finishSnapshot(1)
+        let all = await eventually { Set(self.started) == ["a", "b", "c", "d"] }
+        XCTAssertTrue(all, "both, with no snapshot in yet")
         XCTAssertFalse(turns.isHeld)
         XCTAssertEqual(turns.waitingCount, 0)
         XCTAssertTrue(limit.asked.isEmpty, "no turn, so no limit either")

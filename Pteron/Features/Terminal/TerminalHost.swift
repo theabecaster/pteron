@@ -388,6 +388,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // On cellular a pane that streams unseen takes its turn for a fresh snapshot behind those on screen.
         didSet { stream.isOnScreen = !isWarm }
     }
+    /// Made, and then loaded (`loadAhead`), before anybody has looked at it. Until the pane is on screen for the first time nothing
+    /// but its stream runs: nothing changes on the computer for it, its program hears nothing, and it counts nowhere
+    /// as a pane of the person's. It is warm or parked meanwhile.
+    private(set) var isAhead = false
+    /// Its program's clipboard writes go nowhere (`takesCopies`).
+    private var dropsCopies = false
+    /// It is on screen for the first time.
+    var onFirstShown: (() -> Void)?
     private var warmRate = WarmRate()
     /// Back from warm, until the first layout has decided whether a claim follows.
     private var returnedWarm = false
@@ -395,6 +403,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// (and again if a warm pane parks): the pool's bound adds these up without asking the
     /// engine again.
     private(set) var keptBytes = 0
+    /// What came since it was read, while the pane streams unseen.
+    private var grown = 0
+    /// It parked because its program writes more than a pane nobody sees may (`WarmPolicy.rateLimit`).
+    private(set) var writesTooMuch = false
+    /// Its memory was read again, off screen.
+    var onMeasured: (() -> Void)?
+    /// Bytes came for a pane nobody sees: output, or a part of its history.
+    var onUnseenBytes: ((Int, _ output: Bool) -> Void)?
+    /// It became current, or its loading ended.
+    var onNews: (() -> Void)?
+    /// It was loaded ahead, and there is nothing in it to come back to. The pool lets it go, unless a view has it.
+    var onKeepsNothing: (() -> Void)?
     /// Off screen for `leaveTiming.settle`. The pool answers with `warm()` or `park()`; without
     /// a pool the pane parks.
     var onLeft: (() -> Void)?
@@ -629,8 +649,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     #endif
 
     init(stream: TerminalStream, sizing: SizingMode, face: TerminalFace? = nil, waitsForFont: Bool = false, fontSize: CGFloat,
-         theme: TermTheme, claim: FitClaim? = nil) {
-        PerfProbe.active?.paneOpening()  // PERF: pane open, before the engine view is made
+         theme: TermTheme, claim: FitClaim? = nil, ahead: Bool = false) {
+        if !ahead { PerfProbe.active?.paneOpening() }  // PERF: pane open, before the engine view is made
         self.stream = stream
         self.sizing = sizing
         self.face = face
@@ -640,6 +660,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), face: face, fontSize: fontSize)
         keyBar = KeyBar()
         self.claim = claim ?? FitClaim(transport: AttachGatedFitTransport(stream: stream))
+        isAhead = ahead
         super.init(frame: .zero)
         appActive = UIApplication.shared.applicationState == .active
         self.claim.onClaimed = { [weak self] cols, rows in self?.claimed(cols: cols, rows: rows) }
@@ -2120,7 +2141,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         } else {
             quietUntil = 0
             // Out of its window meanwhile: its stream still waits for the return (`leftFront`).
-            if backgroundedAt != nil, started { stream.wake() }
+            if backgroundedAt != nil, started, !isAhead { stream.wake() }
         }
         // The kept frame stays while the stream catches up behind its fence, and goes now if
         // there is nothing to catch up.
@@ -2334,6 +2355,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             cancelGraceWork()
             if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)") }  // PERF
             if !started, visit == nil { visitBegins(.cold) }
+            term.marksNextFrame(of: stream.blockID)  // PERF
             cameBackOnScreen()
             // Claim again what was paused, if the size still isn't the one that fits, and take
             // the pane first: another client may have it now.
@@ -2357,6 +2379,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A pane the pool keeps (`canPark`) parks instead of stopping, and keeps its fit claim for
     /// `claimGrace` from now.
     func scheduleStop() {
+        // A view was made for it that never came on screen.
+        guard !isAhead else { return }
         cancelStopWork()
         // The item holds the pane until it has run: the pool may be the only owner, and the
         // stream must be stopped either way. Through `LeaveHold`, so that an item cancelled
@@ -2504,13 +2528,96 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.restoreDrawables()
         PerfProbe.active?.mounted(self, kind: .warm); LinkMarks.mark("mount", "warm \(stream.blockID)")  // PERF
         visitBegins(.warm)
+        returnedWarm = true
+        // Nobody has seen it yet, or it was left before it could be seen.
+        guard stream.wasShown, !stream.isFirstShowing else {
+            stream.firstShown()
+            // It ended unseen in this very moment, and nobody has said so yet (`endedAhead`).
+            return stream.unpark()
+        }
         stream.returnedWarm()
         // Only a claim about to be made changes the screen of a pane that streamed all along
         // (`WarmReturn`). A claim that lapsed is known now, and the fence goes up at once.
         // Whether the pane fits another grid is known at the layout that comes in this turn,
         // when the pane has its place (`layoutTerminal`): then the fence goes up there.
         if sizing == .fit, claimedSize == nil, !lostOwnership { stream.returned() }
-        returnedWarm = true
+    }
+
+    private func measure() {
+        grown = 0
+        keptBytes = term.core.memoryBytes
+        onMeasured?()
+    }
+
+    /// The network's and the memory's share of a pane nobody sees.
+    private func cameUnseen(_ count: Int, output: Bool) {
+        onUnseenBytes?(count, output)
+        guard output else { return }
+        grown += count
+        // Plain text takes eight times its size as rows.
+        guard grown >= 128 << 10 else { return }
+        grown = 0
+        term.whenParsed { [weak self] in
+            guard let self, self.isWarm else { return }
+            self.measure()
+        }
+    }
+
+    /// Goes on with the stream of one that was set aside, for as long as the server has it (`TerminalStream.canGoOn`).
+    func resumeAhead() {
+        guard isAhead, isParked else { return }
+        isParked = false
+        onUnparked?()
+        isWarm = true
+        stream.unpark()
+    }
+
+    /// Starts the stream of a pane that no window has shown: its screen and its history are here when one does.
+    func loadAhead() {
+        guard !started, window == nil else { return }
+        isAhead = true
+        started = true
+        dropsCopies = true
+        term.core.clipboard.setDeaf(true)
+        term.releaseDrawables()
+        isWarm = true
+        warmRate.reset(at: CACurrentMediaTime())
+        stream.onUnseenEnded = { [weak self] in self?.endedAhead() }
+        stream.startUnseen()
+    }
+
+    /// Nothing may run for it now. Without its first screen there is nothing to keep.
+    func parkAhead() {
+        guard isAhead, !isParked else { return }
+        park()
+        if !hasScreen { onKeepsNothing?() }
+    }
+
+    /// Its stream is over, and nothing goes on by itself. What the server can go on with waits like a parked pane.
+    private func endedAhead() {
+        guard isAhead, !isParked else { return }
+        park()
+        if !hasScreen || paneClosed || !stream.canGoOn { onKeepsNothing?() }
+    }
+
+    /// The pane is on screen for the first time: from here on it is a pane like any other.
+    private func shownFirst() {
+        isAhead = false
+        // A parked one resumes as what is shown first (`unpark`), a running one is asked (`unwarm`).
+        if isParked { stream.firstShown() }
+        // What was held back until somebody looks: the typing aids, the questions about files, a draft's upload.
+        reobserve?()
+        refreshFiles()
+        applyComposeSlot()
+        onFirstShown?()
+    }
+
+    /// The screen is current for the first time. What the program copied while nobody looked stays dropped, also where
+    /// it is still to be parsed.
+    private func takesCopies() {
+        guard dropsCopies, !isAhead else { return }
+        dropsCopies = false
+        term.whenParsed { [weak self] in self?.term.core.clipboard.setDeaf(false) }
     }
 
     /// Whether this pane, coming back from warm now, would be fenced (`WarmReturn`).
@@ -2520,7 +2627,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// The pane has a window again: a parked one resumes, a warm one shows what it has.
     func cameBackOnScreen() {
+        let first = isAhead
+        if first { shownFirst() }
         if isParked { unpark() } else if isWarm { unwarm() }
+        if first {
+            showLoader()
+            if stream.isLive { streamStatus(.live) }
+            pictureFollowsUse()
+        }
         leftScreen = false
         // After the stream's fence went up for the return: behind it the report waits, and
         // goes once when the fence comes down (`streamFence`).
@@ -2723,6 +2837,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func startStream() {
         started = true
         showLoader()
+        // The pool may have let it go while it was off screen (`TerminalHostPool.enters`).
+        term.restoreDrawables()
         stream.start()
         visitWaits()
     }
@@ -2749,6 +2865,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// a resize on its way, it stays until the hold ends.
     private func screenArrived() {
         hasScreen = true
+        if isWarm { measure() }
         if !holdsForCatchUp { endLoader() }
         noteCurrent()
     }
@@ -2797,6 +2914,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         lastCurrent = nil
         changedSinceCurrent = false
         windowPanes?.screenNews()
+        onNews?()
     }
 
     private func endLoader() {
@@ -3041,7 +3159,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Looks again in `fitCheckDelay`, from now (`checkFit`).
     private func scheduleFitCheck() {
-        guard sizing == .fit, !lostOwnership else { return }
+        guard sizing == .fit, !lostOwnership, !isAhead else { return }
         fitCheckWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.fitCheckWork = nil
@@ -3110,6 +3228,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         case .bytes(let b):
             // Past the phone's limit the snapshot is refused and freed; the stream falls back
             // to `terminal.format`.
+            if isWarm { cameUnseen(b.count, output: false) }
             if snapshot.append(b) { return true }
             dropPicture()
             return false
@@ -3152,13 +3271,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         PerfProbe.active?.fed(bytes.count, host: self)  // PERF
         // The terminal copies the bytes and parses them on its own queue, in stream order.
         term.feed(buffer: bytes)
-        EchoProbe.active?.fed(bytes, core: term.core)  // PERF: after the bytes, so its mark follows them
+        if isWarm { cameUnseen(bytes.count, output: true) }
+        if !isAhead { EchoProbe.active?.fed(bytes, core: term.core) }  // PERF: after the bytes, so its mark follows them
         // A pane nobody sees may not cost much: one that writes a lot parks. After this chunk
         // has been passed on whole, so the resume's byte count is exact.
         if isWarm, warmRate.add(bytes.count, at: CACurrentMediaTime()) {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isWarm, self.window == nil else { return }
-                self.park()
+                self.writesTooMuch = true
+                if self.isAhead { self.parkAhead() } else { self.park() }
             }
         }
     }
@@ -3282,7 +3403,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             if !stoppingStream, sizing == .fit, serverSize != (claimedSize ?? fitGrid()) || (tenure.holds && link != .steady) {
                 scheduleFitCheck()
             }
-            if !stoppingStream {
+            if !stoppingStream, !isAhead {
+                takesCopies()
                 // A focus report dropped behind the fence goes now, ahead of any held keys, and
                 // the pane says again where it is: a report made before may never have arrived.
                 term.sayFocus(.current)
@@ -3347,6 +3469,20 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     func streamWhenParsed(_ done: @escaping @MainActor () -> Void) { term.whenParsed(done) }
 
+    /// The screen this fence held back is the one to see. The frame after the next whole one is begun once that one is
+    /// on the display.
+    func streamPresents(_ done: @escaping @MainActor () -> Void) {
+        dropPicture(live: true)
+        holdsForCatchUp = false
+        term.setCatchingUp(true, hold: false)
+        if hasScreen { endLoader() }
+        term.afterNextFrame { [weak self] in
+            guard let self else { return }
+            LinkMarks.mark("seen", self.stream.blockID)  // PERF
+            self.term.afterNextFrame(done)
+        }
+    }
+
     /// Keys typed behind the fence go only if the screen came back the same (`CatchUpFence`):
     /// a program that redrew for our resize shows what the user typed at.
     func streamShowsScreenItHeld() -> Bool { hasScreen && term.core.showsHeldScreen() }
@@ -3371,6 +3507,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if status == .connecting { serverSizeReported = false }
         switch status {
         case .live:
+            guard !isAhead else { return }
             #if DEBUG || BENCH
             EchoDriver.active?.live(self)  // `-echoTest` (testing, EchoProbe.swift)
             #endif
@@ -3616,6 +3753,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Shows the attach key once the pane's host is known to take files or to list folders.
     func refreshFiles() {
+        guard !isAhead else { return }
         files?.checkSupport()
         keyBar.attachAvailable = files?.showsAttachKey == true
         // The computer may be back, or say for the first time how it takes files.

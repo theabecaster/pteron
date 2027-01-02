@@ -7,6 +7,8 @@
 //   switch  launch on `shell`, wait for quiet, then open the pane, never opened before
 //   parked  launch on the pane, park it, wait, come back to it
 //   key     launch on `shell`; one key as soon as keys go, while the sync runs, then ten at rest
+//   cut     launch on `shell`; so many long panes, `2` or `2-plain`, load unseen, and a key ends that in its own turn
+//   beside  the same, but the loads go on beside the key
 //   fault   something happens to the link and letters are typed: Faults.swift
 //
 // LINK_TRY=creators,panes : what an order costs. `creators` asks for `block_creator.list`, `panes` for
@@ -177,6 +179,24 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
 
     func scenario(_ name: String, _ kind: String) async throws {
         switch name {
+        case "cut", "beside":
+            try await launch(shown: nil)
+            let (s, sink) = open("shell"); s.start()
+            await sink.current(); await rest?.value
+            try await Task.sleep(for: .seconds(1))
+            var idle: [Double] = []
+            for l in ["a", "b", "c", "d", "e"] { idle.append(await key(s, sink, l)); try await Task.sleep(for: .milliseconds(700)) }
+            marks["keyIdle"] = idle.sorted()[2]
+            let what = kind.split(separator: "-"), plain = what.count > 1
+            let loads = (0..<Int(what[0])!).map { _ in open(plain ? "plain" : "colour") }
+            for (l, _) in loads { l.startUnseen() }
+            // A plain one is over in less than that.
+            if plain { while loads.allSatisfy({ $0.1.bytes == 0 }) { try await Task.sleep(for: .milliseconds(1)) } } else { try await Task.sleep(for: .seconds(2)) }
+            marks["loading"] = Double(loads.count { $0.1.end == nil })
+            if name == "cut" { for (l, _) in loads { l.park(); l.stop() } }
+            marks["keyCut"] = await key(s, sink, "q")
+            marks["keyCut2"] = await key(s, sink, "r")
+            marks["keyCut3"] = await key(s, sink, "t")
         case "launch":
             try await launch(shown: nil)
             let (s, sink) = open(kind)
@@ -222,7 +242,7 @@ struct Pane: Sendable { var session: String, block: String, kind: String, window
 }
 
 let args = CommandLine.arguments
-guard args.count >= (args.dropFirst(2).first == "fault" ? 8 : 4) else { print("usage: linkharness <address> launch|switch|parked|key <pane>, or fault <pane> …: Faults.swift"); exit(2) }
+guard args.count >= (args.dropFirst(2).first == "fault" ? 8 : 4) else { print("usage: linkharness <address> launch|switch|parked|key <pane>, cut|beside <loads>[-plain], or fault <pane> …: Faults.swift"); exit(2) }
 Task { @MainActor in
     let run = Run(args[1])
     var out: [String: Any] = [:]

@@ -107,6 +107,10 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
 - What lies over the window's panes is `WindowPanes`, the root's own: `WindowModel.panes` is nil
   while there is no root. The keyboard the palette owes one is the window's (`OwedKeyboard`): a new
   root's pane takes it in time, else it runs out and the palette's hold ends.
+- `HostFactory` makes a pane's terminal with what it needs of the app, for a view or before there is one. Its closures
+  look up the window that shows the pane when they run.
+- `TabsAhead` loads the tabs of the open session into the pool before a view asks for them. `ParkWatcher` in the root tells it
+  which they are, the pool what becomes of them, and `AppWindows` and the streams what the person does.
 - The pool outlives every root, so a terminal kept off screen holds no view: it gives up the view's
   callbacks when it has settled, and the container that shows it next gives its own
   (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's
@@ -1013,6 +1017,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     hosts, version and whoami together, then the keymap. What closed during the wait isn't read, and
     what came is read with the others, and a new pane whose statuses can't be read then is asked once more, as at
     any other time.
+  - **Then the tabs of the open session load** ([terminal.md](terminal.md), Parking, Which panes are loaded ahead). While they
+    do, or are about to, the sync reads the metadata of that session alone; the other sessions' and everything behind it wait,
+    for 8 s on a connection at most (`ServerConnection.loadsAhead`, `aheadHold`). `readNow` ends that wait too.
   - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
     after the other.
 - **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when
@@ -1035,13 +1042,15 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
   What the user does never waits at the gate.
 - **On a fast link nothing goes through the gate**, on Wi-Fi as on 5G: every attach in one turn, then every pane's reads
   in one turn, and the ports' reads at their own width of four (`portReadWidth`).
-- **On a slow link the unseen panes of a host get their fresh snapshots one at a time**
-  (`SnapshotTurns`, `TerminalStream.fullStart`): the fresh start of a pane that streams unseen
-  (`TerminalStream.isOnScreen` false) takes a turn and starts when the one before has its
-  snapshot. A pane on screen never takes a turn and never waits, and a pane that comes on screen
-  while it waits starts then. A RESUME takes no turn. The turn is given back when the snapshot
-  ends or fails, when the start fails, on `stop()`, `park()` and `restart()`, when the socket
-  drops, when the host dies and in the background; a link that is fast now ends every turn; and a turn
+- **The panes off screen come back behind those on screen, and on a slow link one after another**
+  (`SnapshotTurns`, `TerminalStream.takesTurn`): a start of a pane that streams unseen
+  (`TerminalStream.isOnScreen` false), fresh or a RESUME, takes a turn. None begins before every
+  pane on screen is current, or those had ten seconds on this connection (`ShownFirstTests`); then they start together, or on a slow link each when the one before has its
+  snapshot, or the answer to its RESUME, until the link is fast. A pane on screen never takes a turn and never waits, and a pane that comes on
+  screen while it waits starts then. Only the fresh start of a pane nobody has opened takes none: `TabsAhead` counts those,
+  and begins them only once the panes on screen are current. The turn is given back when the snapshot
+  ends or fails, when the RESUME is answered, when the start fails, on `stop()`, `park()` and `restart()`, when the socket
+  drops, when the host dies and in the background; and a turn
   ends by itself after the cellular connect deadline (15 s), with the stream left to go on beside
   the next (`StreamSnapshotTurnTests`).
 - **What a slow link pays for the gate:** a sync of P panes, and S sessions its answer lacks,

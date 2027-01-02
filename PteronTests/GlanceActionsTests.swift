@@ -622,6 +622,23 @@ import Testing
         #expect(!label.contains("#") && !label.contains(w.model.push.deviceID))
     }
 
+    /// A computer that is there and never answers the write keeps the pane's keys back only so long.
+    @Test func aWriteThatIsNeverAnsweredEndsSomeTimeAfterItsJob() async throws {
+        let w = try await World()
+        defer { w.fake.stop() }
+        let activity = InputActivity()
+        let channel = OneShotActionChannel(control: RexControl(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t"))) { activity }
+        channel.writeLimit = .milliseconds(50)
+        w.fake.hold([Self.write])
+        let write = Task { await channel.write("\r", session: "session:1", block: "block:1a", within: 60) { true } }
+        #expect(await eventually { w.fake.count(Self.write) == 1 })
+        #expect(activity.busy(in: "block:1a"))
+        channel.close()
+        #expect(activity.busy(in: "block:1a"), "it is still out")
+        #expect(await write.value == .unknown)
+        #expect(!activity.busy(in: "block:1a"))
+    }
+
     @Test func anAppThatWasRestartedStillTellsTheReportsApart() async throws {
         // Nothing is remembered: the action and one read of the server decide.
         let w = try await World(record: Self.asked("2"))

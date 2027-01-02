@@ -1,7 +1,7 @@
 import Foundation
 
 /// Which terminal streams on one control connection have typed input on its way: a write in
-/// flight or queued (`TerminalStream.hasPendingInput`). A long read on the same connection (a
+/// flight or queued (`TerminalStream.hasPendingInput`), and which panes a write that went past their stream (`writePast`). A long read on the same connection (a
 /// share of a pane's whole output) waits here before each request, so a keystroke's reply never
 /// queues behind more than one of the read's requests.
 ///
@@ -26,15 +26,22 @@ public final class InputActivity {
     public func typed(in block: String) -> Int { typed[block] ?? 0 }
     /// The same in all panes together.
     public var typedCount: Int { typed.values.reduce(0, +) }
-    func noteTyped(in block: String) { typed[block, default: 0] += 1 }
+    func noteTyped(in block: String) {
+        typed[block, default: 0] += 1
+        onTyped?()
+    }
+    /// Something was given to a stream to type or run, in the turn in which it was.
+    public var onTyped: (() -> Void)?
 
     public init() {}
 
-    /// True while some stream has input on its way.
-    public var busy: Bool { pending.values.contains { $0.stream != nil } }
+    /// True while some pane has input on its way.
+    public var busy: Bool { !past.isEmpty || pending.values.contains { $0.stream != nil } }
 
     /// The same for one pane.
-    public func busy(in block: String) -> Bool { pending.values.contains { (($0.stream as? TerminalStream)?.blockID ?? ($0.stream as? Expected)?.block) == block } }
+    public func busy(in block: String) -> Bool {
+        isWrittenPast(block) || pending.values.contains { (($0.stream as? TerminalStream)?.blockID ?? ($0.stream as? Expected)?.block) == block }
+    }
 
     /// Input that a pane's stream is about to be given: a message that is being saved first.
     @MainActor
@@ -62,6 +69,23 @@ public final class InputActivity {
 
     /// Such input for the pane is still to come. What would write there now would go before it.
     public func expects(in block: String) -> Bool { pending.values.contains { ($0.stream as? Expected)?.block == block } }
+
+    /// The writes that are out past a pane's stream, by pane, and who goes on when a pane has none left.
+    private var past: [String: Int] = [:]
+    var pastEnded: ((String) -> Void)?
+    func isWrittenPast(_ block: String) -> Bool { past[block] != nil }
+
+    /// Makes a write to a pane that has no stream, or one nobody has looked at yet. That pane may come on screen before
+    /// the answer is in: what is typed there then waits for it, as behind a write of its own.
+    public func writePast<T>(_ block: String, _ write: () async -> T) async -> T {
+        past[block, default: 0] += 1
+        defer {
+            past[block] = past[block].flatMap { $0 > 1 ? $0 - 1 : nil }
+            if past[block] == nil { pastEnded?(block) }
+            if !busy { wake() }
+        }
+        return await write()
+    }
 
     /// Waits until what was typed in a pane has gone out, `limit` at most; `busy(in:)` tells whether it has.
     public func settle(_ block: String, within limit: Duration) async {

@@ -450,7 +450,7 @@ final class StreamInputTests: XCTestCase {
             XCTAssertEqual(link.inputTrace, expected, "nothing overtakes the request that is out")
             link.release()
             expected.append(next)
-            let sent = await eventually { link.inputTrace.count == expected.count }
+            let sent = await eventually { link.inputTrace.count == expected.count && link.waitingCount == 1 }
             XCTAssertTrue(sent)
         }
         XCTAssertEqual(link.inputTrace, ["w:a", "w:b", "client.action", "w:c", "client.key", "w:de"])

@@ -24,7 +24,8 @@ import Foundation
 ///    user saw, the quiet before the redraw's first byte is `redrawStart` (700 ms): an agent lays
 ///    out its whole transcript before it reprints it, and a key must not land in that reprint. Once the
 ///    stream has shown that no size changed (`expectsNoRedraw`), nothing is waited for;
-/// 4. the sink has parsed everything it was given (`drained`), and nothing came meanwhile.
+/// 4. the sink has parsed everything it was given (`drained`), and nothing came meanwhile;
+/// 5. at a pane's first showing (`showsFirst`), the sink has then put that screen on the display (`present`).
 ///
 /// 3 is left out for a stream that never left its socket and brought nothing (`arrived(still:)`), and a
 /// quiet fence needs 1 and 4 alone.
@@ -36,7 +37,7 @@ import Foundation
 /// from the resize.
 ///
 /// **What it takes** (`takesInput`): nothing over a pane that shows nothing yet, nothing under a picture
-/// (`screenCovered`), nothing once the sink shows another screen than the one it kept (`leftScreen`), and
+/// (`screenCovered`), nothing at a pane's first showing, nothing once the sink shows another screen than the one it kept (`leftScreen`), and
 /// nothing more once something typed behind it was lost (`refuse`): the rest of a line whose start was
 /// dropped must not arrive alone.
 ///
@@ -70,6 +71,9 @@ final class CatchUpFence {
     /// Asks the sink to call back once it has parsed everything it was given so far.
     var drained: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
 
+    /// Asks the sink to put its screen on the display, and to call back once it is there.
+    var present: ((@escaping @MainActor () -> Void) -> Void)?
+
     private(set) var isUp = false
     /// The sink was told, and keeps the screen that input is typed at.
     private(set) var isShown = false
@@ -79,6 +83,12 @@ final class CatchUpFence {
     private(set) var hasArrived = false
     /// The fence stands over a screen the user saw.
     private var overScreen = false
+    /// The pane is on screen for the first time, though its stream ran before that. Its screen is parsed, and nobody has
+    /// seen it. Ends only as the fence comes down over a screen that was on the display: a pane that is left before
+    /// that has its first showing still to come.
+    private(set) var isFirstShowing = false
+    /// Counts what makes an arrival or a claim's end too old to be the one that counts.
+    private var boundaries = 0
     /// Something typed was lost behind this fence, and whoever lost it told the user.
     private(set) var hasRefused = false
     /// Another screen covers the one keys were typed at (`screenCovered`).
@@ -127,6 +137,7 @@ final class CatchUpFence {
     /// be the program's (false for a pane that shows nothing yet). `quietly`: nobody is told yet.
     func raise(exact: Bool, quietly: Bool = false) {
         hasArrived = false
+        boundaries += 1
         if !isUp {
             epoch += 1
             raises += 1
@@ -139,6 +150,9 @@ final class CatchUpFence {
         if !quietly { show(exact: exact) }
         noteActivity()
     }
+
+    /// The pane is on screen for the first time. The fence goes up for it in the same turn.
+    func showsFirst() { isFirstShowing = true }
 
     /// Something is typed behind a quiet fence, or it is no longer to be quiet: from here on the screen
     /// keeps still.
@@ -266,6 +280,7 @@ final class CatchUpFence {
     func setClaimPending(_ pending: Bool) {
         guard pending != claimPending else { return }
         claimPending = pending
+        boundaries += 1
         if isUp { noteActivity() }
     }
 
@@ -278,10 +293,10 @@ final class CatchUpFence {
     // MARK: Input
 
     /// Whether what is typed now may wait for the fence, or is lost.
-    var takesInput: Bool { overScreen && !covered && !hasLeftScreen && !hasRefused }
+    var takesInput: Bool { !isFirstShowing && overScreen && !covered && !hasLeftScreen && !hasRefused }
 
-    /// Whether Ctrl-C may pass: not over no screen, nor under a picture.
-    var letsInterrupt: Bool { isShown && overScreen && !covered }
+    /// Whether Ctrl-C may pass: not over no screen, or one that nobody has seen, nor under a picture.
+    var letsInterrupt: Bool { !isFirstShowing && isShown && overScreen && !covered }
 
     /// Something typed is lost: nothing more is taken until the fence is down.
     func refuse() { hasRefused = isUp }
@@ -380,11 +395,23 @@ final class CatchUpFence {
                 self.armQuiet()
                 return
             }
-            self.onLowering?()
-            guard self.epoch == mine else { return }
-            self.resized = false
-            self.down()
+            guard self.isFirstShowing, let present = self.present else { return self.lower() }
+            let boundary = self.boundaries
+            present { [weak self] in
+                // What began meanwhile ends with a screen of its own.
+                guard let self, self.epoch == mine, self.boundaries == boundary, self.ready else { return }
+                self.isFirstShowing = false
+                self.lower()
+            }
         }
+    }
+
+    private func lower() {
+        let mine = epoch
+        onLowering?()
+        guard epoch == mine else { return }
+        resized = false
+        down()
     }
 
     private func ask(_ done: @escaping @MainActor () -> Void) {

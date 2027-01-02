@@ -57,7 +57,7 @@ struct PaneHostView: UIViewRepresentable {
     func makeUIView(context: Context) -> Container {
         let key = TerminalHostPool.Key(server: server.id, session: sessionID, block: blockID)
         // A fold or unfold rebuilt the layout: take over the pane's live host instead of starting over.
-        if let pool, let host = pool.host(for: key) {
+        if let pool, let host = pool.hostToShow(for: key) {
             let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
             connect(c)
             pool.attach(c)
@@ -65,122 +65,8 @@ struct PaneHostView: UIViewRepresentable {
             if c.mayTake { apply(host) }
             return c
         }
-        let p = prefs
-        let block = server.blockInfo(session: sessionID, block: blockID)
-        let stream = TerminalStream(control: server.control, sessionID: sessionID, blockID: blockID, creator: block?.creator ?? "",
-                                    echoGate: server.echoGate, syncCalls: server.syncCalls)
-        stream.showsNotices(computer: server.config.name, keymap: server.keymap)
-        // Where the server moves tabs, a close may be another client's move (docs/terminal.md,
-        // A tab that moves).
-        stream.closesMayBeMoves = { [weak server] in server?.capabilities.paneSupport.has(.transferTab) == true }
-        let host = TerminalHost(stream: stream, sizing: p.sizing, face: model?.fonts.face, waitsForFont: model?.fonts.waiting ?? false,
-                                fontSize: p.fontSize, theme: prefs.theme(for: scheme))
-        host.keymap = server.keymap
-        // Nobody knows while the connection is down, except that cellular is slow.
-        host.early.linkIsSlow = { [weak server] in
-            guard let control = server?.control else { return nil }
-            if control.linkIsSlow { return true }
-            // Quick answers on cellular say nothing of how much it carries: the pane sees whether its history is late.
-            return control.state == .connected && !control.onExpensivePath ? false : nil
-        }
-        // Read when the pane checks its fit (`TerminalHost.checkFit`), never per frame.
-        // Through the session the stream goes through now: a tab can move to another session.
-        host.blockOwner = { [weak server, weak stream, blockID] in
-            guard let stream else { return nil }
-            return server?.views[stream.sessionID]?.windowContaining(block: blockID)?.block(blockID)?.owner
-        }
-        // The connection log's lines about this pane go the way the connection's own notes do.
-        host.note = { [weak server] in server?.control.onNote?($0) }
-        // For as long as the host lives: a parked pane still hears who has it. Again after its
-        // tab moved (`TerminalHost.moved(to:)`): one observer for the pane, never two.
-        let observe: @MainActor (TerminalHost) -> Void = { [weak server, blockID] host in
-            guard let server else { return }
-            server.ownerChanges.observe(block: blockID) { [weak host] change in
-                guard let host else { return false }
-                host.ownerChanged(change)
-                return true
-            }
-            // The keyboard's aids follow the program in front (`TypingAids`), told only when they change.
-            host.term.wantTypingAids(TypingAids.for(server.currentMeta(blockID)))
-            server.typingAids.observe(block: blockID) { [weak host] aids in
-                guard let host else { return false }
-                host.term.wantTypingAids(aids)
-                return true
-            }
-        }
-        observe(host)
-        host.reobserve = { [weak server, weak host, blockID] in
-            guard let server, let host else { return }
-            server.ownerChanges.forget(block: blockID)
-            server.typingAids.forget(block: blockID)
-            observe(host)
-        }
-        // Read for each key while predicted echo is on (a slow link), never otherwise.
-        host.echoContext = { [weak server, blockID] in server?.echoContext(blockID) ?? (nil, false, nil) }
-        // Read when compose opens: what its empty field says.
-        host.composeContext = { [weak server, blockID] in
-            let meta = server?.meta[blockID]
-            return (agent: meta?.agentKind, program: meta?.foreground, pwd: meta?.pwd)
-        }
-        host.composeAgent = { [weak server, blockID] in server?.agent(in: blockID) }
-        if let pool {
-            host.composeSlot = pool.composeSlots.slot(for: key)
-            // The key the pane has at the tap: its tab may have moved.
-            host.onQuote = { [weak model, weak pool, weak host] text in
-                guard let host, let key = pool?.key(of: host) else { return }
-                model?.compose.add(DraftItem(pieces: [.quote(text)]), to: key, show: .open)
-            }
-        }
-        if let model { host.messages = PaneMessages(model: model, server: server, sessionID: sessionID, blockID: blockID) }
-        // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
-        if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
-        // The window that shows the pane, which may be another than the one it was made in.
-        let place: @MainActor () -> WindowModel? = { [weak host, weak appWindow] in host?.windowPanes?.appWindow ?? appWindow }
-        if block?.isShell == false {
-            host.blockActions = PaneBlockActions(server: server, sessionID: sessionID, blockID: blockID) { [id = server.id, sessionID, blockID] a in
-                place()?.palette.runServer(id, name: a.name, args: nil, title: a.title,
-                                             target: GoToTarget(serverID: id, sessionID: sessionID, windowID: "", blockID: blockID))
-            }
-        }
-        host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
-        host.changes = PaneChanges(server: server, sessionID: sessionID, blockID: blockID, compose: model?.compose)
-        host.ports = PanePorts(server: server, sessionID: sessionID, blockID: blockID)
-        host.ports?.typed = { [weak model] text, browser in model?.ports.go(text, from: browser) }
-        #if DEBUG
-        host.ports?.testModel = model
-        #endif
-        host.ports?.shared = { [weak model, weak server, blockID] link in
-            guard let model, let server else { return nil }
-            return await model.ports.existingShare(server, block: blockID, link)
-        }
-        host.ports?.outside = { [weak model, weak server, blockID] port in
-            guard let model, let server else { return nil }
-            return model.ports.outside(server, block: blockID, port: port)
-        }
-        host.ports?.markup = { [weak model, weak server, blockID] in
-            guard let model, let server else { return nil }
-            return model.ports.markup(server, block: blockID)
-        }
-        host.onUse = { [weak model] in
-            model?.awake.acted()
-            // The key bar and the software keyboard are no touch in the window.
-            place()?.used()
-        }
-        host.onInView = { [weak model, id = server.id, blockID] on in
-            model?.awake.pane(.init(server: id, block: blockID), inView: on)
-        }
-        if appWindow != nil {
-            // App-level commands from this pane (hardware keyboard shortcuts, two-finger tap). A pane off
-            // screen keeps it, for a late answer that asks for one: it holds no view, and the window weakly.
-            host.onCommand = { place()?.perform($0) }
-            host.onServerRun = { [weak server, blockID] name, title in
-                guard let center = place()?.palette, let server else { return nil }
-                return center.keyRun(server, block: blockID, action: name, title: title)
-            }
-            host.beforeServerRun = { [weak server] in
-                if let center = place()?.palette, let server { await center.clearTheWay(server) }
-            }
-        }
+        let host = HostFactory(server: server, sessionID: sessionID, blockID: blockID, model: model, pool: pool, prefs: prefs,
+                               theme: prefs.theme(for: scheme), appWindow: appWindow).make(ahead: false)
         apply(host)
         let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
         connect(c)
@@ -245,7 +131,7 @@ struct PaneHostView: UIViewRepresentable {
     /// view and drop it again while it swaps layouts, and may tear an old container down after a new
     /// one took the host; neither may take the host from the container on screen.
     final class Container: UIView {
-        let host: TerminalHost
+        private(set) var host: TerminalHost
         /// The pane's key in the pool; a new session's when the pane's tab moves (`TerminalHostPool.moved`).
         var key: TerminalHostPool.Key
         weak var pool: TerminalHostPool?
@@ -280,8 +166,17 @@ struct PaneHostView: UIViewRepresentable {
         /// It asked for the pane while its root might not have it.
         func waits() { waited = true }
 
+        /// The pane has another terminal now than the one this view was made for.
+        func follow(_ now: TerminalHost) {
+            guard now !== host else { return }
+            if owns { host.removeFromSuperview() }
+            host = now
+            waited = true
+        }
+
         func adopt() {
-            guard !owns else { return }
+            // It may have left the window's panes with the pool (`TerminalHostPool.enters`).
+            guard !owns else { windowPanes?.take(host, key: key); return }
             // UIKit takes the keyboard from a view it moves; the host takes it back where it lands.
             host.noteKeyboardBeforeMove()
             windowPanes?.take(host, key: key)
@@ -305,7 +200,7 @@ struct PaneHostView: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window != nil else { return }
-            pool?.show(key)
+            pool?.enters(self)
             giveCallbacks()
         }
 
@@ -329,7 +224,7 @@ struct PaneHostView: UIViewRepresentable {
 /// pool keeps the `limits.count` panes parked last, within `limits.bytes` of terminal memory,
 /// and lets the oldest go first (`ParkPolicy`). All of them go on a memory warning, when the app
 /// comes back after `limits.backgroundLife`, and when their server is left or their session
-/// closes (`keep`). Owned by `AppModel`, one for the app, so a pane has one host, stream and fit
+/// closes (`keep`), but for one that a view has (`isTaken`). Owned by `AppModel`, one for the app, so a pane has one host, stream and fit
 /// claim whatever root shows it. What belongs to a window about its panes is `WindowPanes`'s.
 @MainActor
 @Observable
@@ -368,12 +263,18 @@ final class TerminalHostPool {
     }
     /// Whether a window of the app has the pane's tab selected, whether or not it shows now (`AppModel`).
     @ObservationIgnored var isSelected: (Key) -> Bool = { _ in false }
+    /// The app is not in the background.
+    var inFront: Bool { backgroundedAt == nil }
     /// How many panes may be warm right now.
     private var warmLimit: Int {
+        guard !unseenSpent else { return 0 }
         let p = power()
         return WarmPolicy.limit(WarmPolicy.Facts(foreground: backgroundedAt == nil, lowPower: p.lowPower, hot: p.hot,
                                                  expensive: expensiveNetwork()))
     }
+    /// Panes nobody sees have brought as much as they may on a paid network (`AheadPolicy.Limits.paid`): none of them
+    /// streams until some of the hour has passed.
+    @ObservationIgnored var unseenSpent = false
     /// The computers of the app and the sessions of those online, as `keep` last heard them. Nil:
     /// not told yet.
     @ObservationIgnored private var known: (servers: Set<UUID>, sessions: [UUID: Set<String>])?
@@ -392,7 +293,10 @@ final class TerminalHostPool {
                 MainActor.assumeIsolated { if let self { body(self) } }
             })
         }
-        observe(UIApplication.didReceiveMemoryWarningNotification) { $0.evictParked() }
+        observe(UIApplication.didReceiveMemoryWarningNotification) {
+            $0.onPressure?()
+            $0.evictParked()
+        }
         observe(UIApplication.didEnterBackgroundNotification) {
             $0.backgroundedAt = $0.now()
             $0.settleWarm()
@@ -410,17 +314,32 @@ final class TerminalHostPool {
         guard let since = backgroundedAt else { return }
         backgroundedAt = nil
         if ParkPolicy.expired(awayFor: now() - since, limits: limits) { evictParked() }
+        onNews?()
+    }
+
+    /// Whether a view has the pane's terminal, from the moment it asks for it until the view is gone. It may be in no
+    /// window yet, as in the turn a tab is opened, or for now, as under a full-screen cover. Nothing lets such a
+    /// terminal go, and nothing cuts its load: whoever wants to asks here.
+    func isTaken(_ key: Key) -> Bool { live(key).contains { !$0.retired } }
+
+    /// The one way a terminal that is still good goes. False if a view has it.
+    @discardableResult
+    private func letGo(_ key: Key) -> Bool {
+        guard let host = hosts[key], !isTaken(key) else { return false }
+        host.evict()
+        return true
     }
 
     /// Lets the panes off screen go, parked and warm: all of them, or those `stale` says have
     /// nowhere to come back to.
     func evictParked(where stale: (Key) -> Bool = { _ in true }) {
-        for key in parked + warm where stale(key) { hosts[key]?.evict() }
+        for key in Set(parked + warm + ahead) where stale(key) { letGo(key) }
     }
 
     /// Undo Close brought panes back on a server (`client.undo_close`): their blocks have their
     /// old IDs, and a pane kept off screen since the close holds a stream the close ended. Each
-    /// such pane that no window shows is let go, so the pane opens a fresh stream when it shows.
+    /// such pane that no window shows is let go, so the pane opens a fresh stream when it shows
+    /// (`enters`, where a view kept it meanwhile).
     func dropClosedPanes(server: UUID) {
         for (key, host) in hosts where key.server == server && host.paneClosed {
             guard !live(key).contains(where: { $0.window != nil }) else { continue }
@@ -476,10 +395,13 @@ final class TerminalHostPool {
         // Its computer was removed or its session closed before it settled: there is nothing to come
         // back to. Which computer is selected doesn't count here: going back at once finds the pane.
         if let known, ParkPolicy.isStale(server: key.server, session: key.session, selected: [],
-                                         servers: known.servers, sessions: known.sessions) { return host.evict() }
+                                         servers: known.servers, sessions: known.sessions), letGo(key) { return }
         // Its load ended as it left (`endLoad`).
-        if host.isParked { return host.hasScreen ? trim() : host.evict() }
-        if anotherWaits(besides: key), endLoad(host, key) { return }
+        if host.isParked {
+            if host.hasScreen || !letGo(key) { trim() }
+            return
+        }
+        if anotherWaits(besides: key), endLoad(key) { return }
         guard warmLimit > 0 else { return host.park() }
         warm.removeAll { $0 == key }
         warm.append(key)
@@ -493,8 +415,9 @@ final class TerminalHostPool {
     /// A pane that came on screen is about to dial for its history. On a link measured slow no pane that was left
     /// goes on loading beside it: the first screen would come several times later.
     private func opening(_ key: Key) {
+        if hosts[key]?.isAhead == false { onShows?(key) }
         guard let host = hosts[key], host.window != nil, host.stream.control.linkIsMeasuredSlow else { return }
-        for (other, host) in hosts where other.server == key.server { endLoad(host, other) }
+        for other in hosts.keys where other.server == key.server { endLoad(other) }
     }
 
     /// Whether another pane of the computer, on screen and on a link measured slow, has yet to get its first screen.
@@ -510,10 +433,10 @@ final class TerminalHostPool {
     /// pane parks, so its old screen and its claim's grace stay and input it held is said to be dropped; one that
     /// has no screen yet is let go, once it is sure that it stays away.
     @discardableResult
-    private func endLoad(_ host: TerminalHost, _ key: Key) -> Bool {
-        guard host.window == nil, host.stream.loadsHistory, !isSelected(key) else { return false }
+    private func endLoad(_ key: Key) -> Bool {
+        guard let host = hosts[key], !host.isAhead, !isTaken(key), host.window == nil, host.stream.loadsHistory, !isSelected(key) else { return false }
         host.park()
-        if !host.hasScreen, !host.isSettling { host.evict() }
+        if !host.hasScreen, !host.isSettling { letGo(key) }
         return true
     }
 
@@ -522,11 +445,13 @@ final class TerminalHostPool {
     /// change may have lowered it.
     func settleWarm() {
         let limit = warmLimit
+        if limit == 0 { for host in hosts.values where host.isAhead { host.parkAhead() } }
         while warm.count > limit, let oldest = warm.first {
             hosts[oldest]?.park()
             // `park` takes it off the list (`didPark`); a pane that is gone is taken off here.
             if warm.first == oldest { warm.removeFirst() }
         }
+        onNews?()
     }
 
     /// What the app shows changed: parked panes of a server the user left in every window, of a server that is
@@ -548,14 +473,64 @@ final class TerminalHostPool {
         if hosts[key]?.isSettling != true { trim() }
     }
 
-    /// Keeps the panes off screen within `limits`, parked and warm together: the parked ones
-    /// are the older.
+    /// Keeps the panes off screen within `limits`. Those nobody has looked at yet go first, the least likely of them
+    /// before the others, then the parked ones, which are older than the warm. One that a view has counts and stays.
     private func trim() {
-        let sized = (parked + warm).map { (key: $0, bytes: hosts[$0]?.keptBytes ?? 0) }
-        for old in ParkPolicy.evictions(sized, limits: limits) { hosts[old]?.evict() }
+        let waiting = Set(ahead)
+        let first = waiting.subtracting(aheadOrder) + aheadOrder.reversed().filter(waiting.contains)
+        let rest = (parked + warm).filter { !waiting.contains($0) }
+        let sized = (first + rest.filter { !isTaken($0) } + rest.filter(isTaken)).map { (key: $0, bytes: hosts[$0]?.keptBytes ?? 0) }
+        for old in ParkPolicy.evictions(sized, limits: limits) { letGo(old) }
     }
 
-    func host(for key: Key) -> TerminalHost? { hosts[key] }
+    /// The terminal of a pane that is or was on screen. One that is only loaded (`TerminalHost.isAhead`) is no pane the
+    /// person could mean: whoever acts on a pane, or writes into its Compose, finds none.
+    func host(for key: Key) -> TerminalHost? { hosts[key].flatMap { $0.isAhead ? nil : $0 } }
+
+    /// The same for the view that is about to show it.
+    func hostToShow(for key: Key) -> TerminalHost? { hosts[key] }
+
+    // MARK: Panes loaded before they are opened
+
+    /// The panes nobody has looked at or is about to, with their streams running or parked.
+    var ahead: [Key] { hosts.filter { $0.value.isAhead && !isTaken($0.key) }.map(\.key) }
+
+    /// The likeliest to be opened first, as the one who loads them sees it (`TabsAhead`).
+    @ObservationIgnored var aheadOrder: [Key] = []
+    /// A pane comes on screen, whatever there was of it.
+    @ObservationIgnored var onShows: ((Key) -> Void)?
+    /// Something changed that decides what may be loaded: a pane became current, one went, or the phone's state.
+    @ObservationIgnored var onNews: (() -> Void)?
+    /// The system wants memory back.
+    @ObservationIgnored var onPressure: (() -> Void)?
+    /// Bytes came for a pane off screen: output, or a part of its history.
+    @ObservationIgnored var onUnseenBytes: ((Key, Int, _ output: Bool) -> Void)?
+
+    /// The panes in a window, whose screens the person sees.
+    var shown: [TerminalHost] { hosts.values.filter { $0.window != nil && !$0.isAhead } }
+
+    /// How much room is left for panes off screen.
+    var room: (panes: Int, bytes: Int) {
+        let off = hosts.values.filter { $0.window == nil }
+        return (limits.count - off.count, limits.bytes - off.reduce(0) { $0 + $1.keptBytes })
+    }
+
+    /// Ends the load of a pane nobody has looked at: the socket goes at once, not in order.
+    func dropAhead(_ key: Key) {
+        guard let host = hosts[key], host.isAhead, !isTaken(key) else { return }
+        host.park()
+        letGo(key)
+    }
+
+    /// Loads a pane that no window shows. Nothing if it has a terminal already.
+    func openAhead(_ key: Key, _ make: () -> TerminalHost) {
+        guard hosts[key] == nil else { return }
+        let host = make()
+        add(host, for: key)
+        // No view is on its way for it.
+        unshown.remove(key)
+        host.loadAhead()
+    }
 
     /// Whether a container in a window shows the block, in whichever session its tab is.
     func isShown(server: UUID, block: String) -> Bool {
@@ -619,17 +594,29 @@ final class TerminalHostPool {
         }
         host.onOutOfWindow = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host, self.anotherWaits(besides: key) else { return }
-            self.endLoad(host, key)
+            self.endLoad(key)
         }
         host.stream.onOpening = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
             self.opening(key)
         }
+        host.onFirstShown = { [weak self] in self?.hostsChanged &+= 1 }
         host.onUnparked = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
             self.parked.removeAll { $0 == key }
             self.warm.removeAll { $0 == key }
+            if !host.isAhead { self.onShows?(key) }
         }
+        host.onKeepsNothing = { [weak self, weak host] in
+            guard let self, let host, self.hosts[key] === host else { return }
+            self.letGo(key)
+        }
+        host.onNews = { [weak self] in self?.onNews?() }
+        host.onMeasured = { [weak self] in
+            self?.trim()
+            self?.onNews?()
+        }
+        host.onUnseenBytes = { [weak self] in self?.onUnseenBytes?(key, $0, $1) }
         host.onStopped = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
             self.hosts[key] = nil
@@ -640,6 +627,7 @@ final class TerminalHostPool {
                     if let self, self.releasing[pane]?.claim === claim { self.releasing[pane] = nil }
                 }
             }
+            self.onNews?()
             self.containers[key] = nil
             self.unshown.remove(key)
             host.windowPanes?.drop(host, key: key)
@@ -662,6 +650,13 @@ final class TerminalHostPool {
         show(c.key)
     }
 
+    /// A container comes into a window. The pool may have let its terminal go while it was in none: that one is the pane's
+    /// again and starts anew, unless the pane got another meanwhile.
+    func enters(_ c: PaneHostView.Container) {
+        if let now = hosts[c.key] { c.follow(now) } else { add(c.host, for: c.key) }
+        if live(c.key).contains(where: { $0 === c }) { show(c.key) } else { attach(c) }
+    }
+
     /// The window of `panes` is back on screen: what its tab got meanwhile shows.
     func show(panesOf panes: WindowPanes) {
         for (key, boxes) in containers where boxes.contains(where: { $0.c?.windowPanes === panes }) { show(key) }
@@ -671,13 +666,26 @@ final class TerminalHostPool {
     func detach(_ c: PaneHostView.Container) {
         containers[c.key]?.removeAll { $0.c == nil || $0.c === c }
         guard c.owns else {
-            if unshown.contains(c.key), live(c.key).isEmpty { hosts[c.key]?.evict() }
+            if unshown.contains(c.key) { letGo(c.key) }
             return
         }
         if Self.target(live(c.key).filter(\.mayTake)) != nil {
             show(c.key)
         } else {
             c.host.scheduleStop()
+            isFree(c.key)
+        }
+    }
+
+    /// The last view of a pane is gone. What was not done to its terminal meanwhile is done now, as far as it still holds.
+    private func isFree(_ key: Key) {
+        guard let host = hosts[key], !isTaken(key) else { return }
+        if host.isAhead {
+            // Never shown, so nobody comes back to it: it waits with the others, or has nothing to wait with.
+            if host.isParked, !host.hasScreen || host.paneClosed { letGo(key) } else { trim() }
+            onNews?()
+        } else if anotherWaits(besides: key) {
+            endLoad(key)
         }
     }
 
@@ -726,6 +734,15 @@ struct ParkWatcher: View {
         var synced: Set<UUID>
     }
 
+    /// What decides which panes are loaded ahead, as far as no pane says it itself (`TabsAhead`).
+    private struct Ahead: Equatable {
+        var selection: Selection?
+        var tabs: [String: String]
+        var hides: Bool
+        var lowData: Bool
+        var online: Set<UUID>
+    }
+
     var body: some View {
         let facts = Facts(selected: Set(model.windows.compactMap { $0.selection?.serverID }), servers: Set(model.servers.map(\.id)),
                           sessions: Dictionary(model.servers.filter { $0.phase == .online }.map { ($0.id, Set($0.sessions.map(\.id))) },
@@ -748,6 +765,9 @@ struct ParkWatcher: View {
                 model.pool.expensiveNetwork = { expensive }
                 model.pool.settleWarm()
             }
+            .onChange(of: model.ahead.map { Ahead(selection: model.front.selection, tabs: $0.tabs(), hides: model.lock.hides,
+                                                  lowData: model.network?.snapshot.constrained ?? false, online: Set(facts.sessions.keys)) },
+                      initial: true) { model.ahead?.lookSoon() }
     }
 }
 

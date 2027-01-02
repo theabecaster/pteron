@@ -36,7 +36,7 @@ final class PaneParkTests: XCTestCase {
                              limits: ParkLimits(count: count, bytes: bytes))
     }
 
-    func testFourPanesAreKept() {
+    func testAsManyPanesAreKeptAsTheLimitSays() {
         XCTAssertEqual(evicted([1, 1, 1, 1]), [])
         XCTAssertEqual(evicted([]), [])
     }
@@ -182,8 +182,9 @@ final class PaneParkTests: XCTestCase {
         XCTAssertFalse(host.isParked)
     }
 
-    func testThePoolKeepsTheFourParkedLast() {
+    func testThePoolKeepsThoseParkedLast() {
         let pool = parkingPool()
+        pool.limits.count = 4
         let hosts = (1...6).map { pooledHost(pool, key($0)) }
         for host in hosts { showAndLeave(host) }
         XCTAssertEqual(pool.parked, [key(3), key(4), key(5), key(6)])
@@ -195,6 +196,7 @@ final class PaneParkTests: XCTestCase {
 
     func testAPaneOnScreenDoesNotCount() {
         let pool = parkingPool()
+        pool.limits.count = 4
         let visible = pooledHost(pool, key(0))
         visible.frame = window.bounds
         window.addSubview(visible)
@@ -670,8 +672,9 @@ final class PaneParkTests: XCTestCase {
         XCTAssertTrue(hosts[0].stream.isParked)
     }
 
-    func testWarmAndParkedTogetherStayWithinFour() {
+    func testWarmAndParkedTogetherStayWithinTheLimit() {
         let pool = warmPool()
+        pool.limits.count = 4
         let hosts = (1...6).map { pooledHost(pool, key($0)) }
         for host in hosts { showAndLeaveWarm(host) }
         XCTAssertEqual(pool.warm, [key(5), key(6)])

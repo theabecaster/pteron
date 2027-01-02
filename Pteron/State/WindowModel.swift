@@ -86,7 +86,10 @@ final class WindowModel {
     func stays(on shown: Selection?) -> Bool { !closed && selection == shown }
 
     /// The person touched it or typed in it.
-    func used() { app.windowList.used(self) }
+    func used() {
+        app.windowList.used(self)
+        app.ahead?.touched()
+    }
 
     /// A new window can open beside this one (`NewWindow`). Written by the root; false on an iPhone
     /// that shows one window.

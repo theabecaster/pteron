@@ -35,6 +35,8 @@ final class DownHostSocketCountTests: XCTestCase {
             control.whenAttached(session, done)
         }
         func cancelAttachWait(_ id: Int) { control.cancelAttachWait(id) }
+        /// How the next sockets answer. Two hours: the server keeps a stream for a RESUME all through a test.
+        var plan = FakeLink.SocketPlan.welcome(keepMs: 7_200_000)
         /// The next tickets are refused: the pane's session is not attached on this connection.
         var conflicts = 0
         func observeConnected(_ body: @escaping @MainActor () -> Bool) { control.observeConnected(body) }
@@ -58,8 +60,7 @@ final class DownHostSocketCountTests: XCTestCase {
         }
 
         func openDataSocket(subprotocol: String) throws -> any StreamSocket {
-            // Two hours: the server keeps a stream for a RESUME all through the test.
-            let s = FakeSocket(.welcome(keepMs: 7_200_000))
+            let s = FakeSocket(plan)
             sockets.append(s)
             return s
         }
@@ -104,12 +105,16 @@ final class DownHostSocketCountTests: XCTestCase {
         sinks.append(sink)
         s.sink = sink
         let log = SleepLog()
+        // What the third and the fourth live stream give a checked socket: passed at once it would race the pong, and
+        // the socket it drops is replaced.
+        log.real.insert(longSilence * 2)
         log.attach(to: s)
         logs.append(log)
         let before = link.opened
         s.start()
-        let has = await eventually { link.opened == before + 1 }
-        XCTAssertTrue(has, "no data socket")
+        // Before the HELLO is out, the snapshot would be taken for its answer.
+        let has = await eventually { link.opened == before + 1 && link.sockets.last?.isHello == true }
+        XCTAssertTrue(has, "no HELLO")
         link.sockets.last?.push(Wire.opening)
         let current = await eventually { !s.isFenced }
         XCTAssertTrue(current, "the fence stayed up")

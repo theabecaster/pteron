@@ -820,6 +820,7 @@ struct LastAnswerShotsTests {
                 window.overrideUserInterfaceStyle = dark ? .dark : .light
                 try? await Task.sleep(for: .milliseconds(700))
                 if state == "text" {
+                    _ = await eventually { !Hosted.views(AnswerUITextView.self, in: window).isEmpty }
                     let view = try #require(Hosted.views(AnswerUITextView.self, in: window).first)
                     #expect(view.contentSize.width <= view.bounds.width + 1)
                 }
