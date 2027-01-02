@@ -976,6 +976,7 @@ public final class TerminalStream {
         endAttachWait()
         live = false
         waitingForControl = false
+        pausing = false
         if forGood {
             token = nil
             snapshotSerial += 1
@@ -1341,6 +1342,9 @@ public final class TerminalStream {
     /// Counts what may start this stream after a RESUME timed out, so the retry that waits its
     /// pause does nothing once something else has started it.
     private var retrySerial = 0
+    /// The pause before the RESUME that follows a drop runs (`resumeDelay`). A welcome ends it: that connection is
+    /// newer than whatever ended the socket.
+    private var pausing = false
 
     private func resumeTimedOut(gen myGen: Int) {
         sink?.streamStatus(.reconnecting)
@@ -1605,8 +1609,9 @@ public final class TerminalStream {
             if !stopped, owesNothing { ask(after: .reconnect) }
             settle()
         }
-        if waitingForControl, !stopped {
+        if waitingForControl || pausing, !stopped {
             waitingForControl = false
+            pausing = false
             let myGen = gen
             Task {
                 guard myGen == self.gen, !self.stopped else { return }
@@ -1866,6 +1871,7 @@ public final class TerminalStream {
         // a start that never sends its HELLO leaves that stream to a RESUME.
         live = false
         waitingForControl = false
+        pausing = false
         let myGen = gen
         // The stream's own snapshot replaces step 1; the size comes from the `resize` after it.
         let fromSnapshot = usesGhosttySnapshot
@@ -2437,10 +2443,13 @@ public final class TerminalStream {
         // 1013: the server dropped the stream (e.g. too much output piled up); a resume can't work.
         if code == 1013 { token = nil }
         let sleep = self.sleep, delay = resumeDelay
+        let goesOn = resumes
+        pausing = goesOn
         Task {
-            if self.resumes {
+            if goesOn {
                 await sleep(delay)
-                guard myGen == self.gen, !self.stopped else { return }
+                guard myGen == self.gen, !self.stopped, self.pausing else { return }
+                self.pausing = false
                 // Asked again after the pause: a welcome may have said meanwhile that the
                 // client, and its streams with it, left the server.
                 await self.resumeOrStart(gen: myGen)

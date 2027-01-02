@@ -192,3 +192,62 @@ final class BesideResumeTests: XCTestCase {
         log.release(retry)
     }
 }
+
+/// How soon a RESUME goes out.
+@MainActor
+final class ResumeTimeTests: XCTestCase {
+    typealias Sink = StreamSnapshotHandoffTests.Sink
+
+    private func current(_ link: FakeLink) async -> (TerminalStream, Sink, SleepLog) {
+        let sink = Sink()
+        let (stream, log) = makeStream(link: link, sink: sink)
+        stream.start()
+        _ = await eventually { sink.statuses.last == .live }
+        link.sockets[0].push(Wire.opening)
+        let current = await eventually { !stream.isFenced }
+        XCTAssertTrue(current)
+        return (stream, sink, log)
+    }
+
+    /// The pause after a drop is for a connection that may be going too. A new one is there: nothing is waited for.
+    func testAWelcomeEndsThePauseBeforeTheResume() async {
+        let link = FakeLink()
+        let (stream, _, log) = await current(link)
+        log.held.insert(stream.resumeDelay)
+        link.disconnect()
+        link.sockets[0].drop()
+        let pauses = await eventually { log.asked.contains(stream.resumeDelay) }
+        XCTAssertTrue(pauses)
+        await settle()
+        XCTAssertEqual(link.sockets.count, 1)
+        link.connect()
+        let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].isResume && stream.isLive }
+        XCTAssertTrue(resumed)
+        log.release(stream.resumeDelay)
+        await settle()
+        XCTAssertEqual(link.sockets.count, 2, "the pause that ends does nothing more")
+        stream.stop()
+    }
+
+    /// Without a new connection it runs to its end, and a pane that was left meanwhile dials nothing.
+    func testThePauseIsKeptOtherwiseAndEndsWithThePane() async {
+        for leaves in [false, true] {
+            let link = FakeLink()
+            let (stream, _, log) = await current(link)
+            log.held.insert(stream.resumeDelay)
+            link.sockets[0].drop()
+            let pauses = await eventually { log.asked.contains(stream.resumeDelay) }
+            XCTAssertTrue(pauses)
+            await settle()
+            XCTAssertEqual(link.sockets.count, 1)
+            if leaves {
+                stream.stop()
+                link.connect()
+            }
+            log.release(stream.resumeDelay)
+            await settle()
+            XCTAssertEqual(link.sockets.count, leaves ? 1 : 2)
+            stream.stop()
+        }
+    }
+}

@@ -207,7 +207,8 @@ socket to a host whose control connection has no welcome; it waits on
 `RexControl.observeConnected`.
 
 - Close code 4000: the pane closed. The stream ends (`.ended`).
-- Any other drop of the data socket: one RESUME, 400 ms later, with
+- Any other drop of the data socket: one RESUME, 400 ms later, or at once when the control connection's next welcome
+  comes before that (the pause is for a connection that may be going too, and a new one isn't), with
   `0x02 + token + bytes received (UInt64 LE)`. It needs no ticket and goes on from the first byte not yet received: no new
   snapshot. It waits for the control connection like every socket (no welcome, in the
   background, or back before that connection answered), keeping its token. Not tried after close
