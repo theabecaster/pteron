@@ -3112,7 +3112,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             snapshotArrived()
             // One contiguous copy, made while the parts are freed (`SnapshotBuffer.take`).
             let serial = stream.snapshotSerial
-            let taken = term.restoreSnapshot(snapshot.take()) { [weak self] ok in
+            let taken = term.restoreSnapshot(snapshot.take(), of: stream.blockID) { [weak self] ok in
                 // A pane that stopped meanwhile has no screen and no stream.
                 guard let self, self.started else { return }
                 if ok { return self.screenArrived() }
@@ -3288,7 +3288,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         return { [weak self] shown in
             guard let self, self.framesAsked == asked, self.lastFrame == .due || self.lastFrame == .drawn else { return }
             self.lastFrame = shown ? .shown : .drawn
-            if shown { LinkMarks.mark("shown", self.stream.blockID) }  // PERF
+            if self.liveFrame == .shown { LinkMarks.mark("shown", self.stream.blockID) }  // PERF
             self.windowPanes?.screenNews()
         }
     }

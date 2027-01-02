@@ -336,15 +336,16 @@ final class GhosttyTerminalView: UIView {
     }
 
     /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; else `done` runs once on the
-    /// main thread: true when the restored terminal is in place, false when decoding failed.
-    func restoreSnapshot(_ bytes: [UInt8], done: @escaping @MainActor (Bool) -> Void) -> Bool {
-        restoreSnapshot(bytes, trailing: nil, done: done)
+    /// main thread: true when the restored terminal is in place, false when decoding failed. `pane` names it in the
+    /// benchmark's mark.
+    func restoreSnapshot(_ bytes: [UInt8], of pane: String = "", done: @escaping @MainActor (Bool) -> Void) -> Bool {
+        restoreSnapshot(bytes, of: pane, trailing: nil, done: done)
     }
 
     /// Like `restoreSnapshot(_:done:)`, for bytes that go on after the snapshot (a capture of
     /// a stream): once the snapshot is restored, `trailing` gets the bytes behind it and what it
     /// returns is parsed before anything fed later (`GhosttyCore.restore`).
-    func restoreSnapshot(_ bytes: [UInt8], trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])?,
+    func restoreSnapshot(_ bytes: [UInt8], of pane: String = "", trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])?,
                          done: @escaping @MainActor (Bool) -> Void) -> Bool {
         guard GhosttyCore.isSnapshot(bytes) else { return false }
         builtScroller?.stopCoast()
@@ -352,7 +353,7 @@ final class GhosttyTerminalView: UIView {
         core.restore(snapshot: bytes, trailing: trailing) { [weak self, core] used in
             if used != nil {
                 PerfProbe.active?.ghosttyRestored(core)  // PERF: the restored terminal is in place
-                LinkMarks.mark("restored")  // PERF
+                LinkMarks.mark("restored", pane)  // PERF
                 DispatchQueue.main.async { [weak self] in
                     self?.terminalRestored()
                     done(true)

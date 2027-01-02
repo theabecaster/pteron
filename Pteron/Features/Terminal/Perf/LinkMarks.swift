@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The moments of a launch, a pane's opening and a return, for the slow link benchmark
 /// (scripts/bench/link). On with `-linkMarks YES` in Debug and the benchmark's `BENCH` build: each
@@ -12,7 +13,15 @@ enum LinkMarks {
     #if DEBUG || BENCH
     private static let writer: Writer? = UserDefaults.standard.bool(forKey: "linkMarks") ? Writer() : nil
 
+    #if DEBUG
+    /// Tests listen here: a mark's name and detail, on the thread it is made on.
+    static let heard = OSAllocatedUnfairLock<(@Sendable (String, String) -> Void)?>(initialState: nil)
+    #endif
+
     static func mark(_ name: StaticString, _ detail: @autoclosure () -> String = "") {
+        #if DEBUG
+        if let heard = heard.withLock({ $0 }) { heard("\(name)", detail()) }
+        #endif
         guard let writer else { return }
         writer.write(name, detail(), Date().timeIntervalSince1970 * 1000)
     }

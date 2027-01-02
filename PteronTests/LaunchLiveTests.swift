@@ -399,6 +399,50 @@ final class LaunchLiveTests: XCTestCase {
         XCTAssertEqual(host.liveFrame, .none)
     }
 
+    // MARK: The benchmark's marks
+
+    /// The details of the marks of one name.
+    private func marks(_ name: String, _ body: () async throws -> Void) async rethrows -> [String] {
+        let heard = OSAllocatedUnfairLock(initialState: [String]())
+        LinkMarks.heard.withLock { $0 = { mark, detail in if mark == name { heard.withLock { $0.append(detail) } } } }
+        defer { LinkMarks.heard.withLock { $0 = nil } }
+        try await body()
+        return heard.withLock { $0 }
+    }
+
+    /// Not the one from before a quiet fence, which the splash refuses too: the one that it asks for instead.
+    func testOnlyAFrameThatCountsIsMarkedAsShown() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        await quietlyBehindAndBack(host)
+        let old = await marks("shown") {
+            display.show()
+            await pause()
+        }
+        XCTAssertEqual(old, [])
+        let new = await marks("shown") {
+            host.askForLiveFrame()
+            display.show()
+            await wait("the word") { word.told == 1 }
+        }
+        XCTAssertEqual(new, ["bw1"])
+    }
+
+    /// Another pane of the tab may have its screen first.
+    func testARestoredScreensMarkNamesItsPane() async throws {
+        let source = GhosttyCore(cols: 80, rows: 24)
+        source.feed(Array("text".utf8))
+        source.sync()
+        let snapshot = try XCTUnwrap(source.encodeSnapshot()), r = try rig(), host = try await pane(r)
+        let restored = await marks("restored") {
+            XCTAssertTrue(host.streamGhosttySnapshot(.begin))
+            snapshot.withUnsafeBufferPointer { XCTAssertTrue(host.streamGhosttySnapshot(.bytes($0))) }
+            XCTAssertTrue(host.streamGhosttySnapshot(.end(complete: true)))
+            host.term.core.sync()
+            await pause()
+        }
+        XCTAssertEqual(restored, ["bw1"])
+    }
+
     // MARK: Not to hurry
 
     /// Each of them between the frame and its being on the display, and none is forgotten.

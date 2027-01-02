@@ -8,7 +8,7 @@ export const groupsText = (v) => { const g = v.length ? clusters(v) : []; return
 /// Where an app result's times begin: the process's start for a launch, else what the scenario did.
 export const appStart = (r) => (/app-(first|saved|keys)/.test(r.scenario) && r.app.findLast((m) => m.m === 'process')?.t) || r.asked;
 /// The marks that end in the pane they are of.
-const OF_A_PANE = ['mount', 'ready', 'picture', 'current', 'shown'];
+const OF_A_PANE = ['mount', 'ready', 'picture', 'restored', 'current', 'shown'];
 /// The first of each mark in one of app.mjs's results, from its start; of a pane's, those of the one the scenario is about.
 /// The saved text's mark names its state, a pane's mount its kind.
 export function appMoments(r) {
