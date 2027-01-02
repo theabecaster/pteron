@@ -3472,18 +3472,17 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     func streamWhenParsed(_ done: @escaping @MainActor () -> Void) { term.whenParsed(done) }
 
-    /// The screen this fence held back is the one to see. The frame after the next whole one is begun once that one is
-    /// on the display.
+    /// The screen this fence held back is the one to see: `done` as it is on the display, or must have been.
     func streamPresents(_ done: @escaping @MainActor () -> Void) {
         dropPicture(live: true)
         holdsForCatchUp = false
-        term.setCatchingUp(true, hold: false)
-        if hasScreen { endLoader() }
-        term.afterNextFrame { [weak self] in
-            guard let self else { return }
-            LinkMarks.mark("seen", self.stream.blockID)  // PERF
-            self.term.afterNextFrame(done)
+        // The frame kept from before the app left is not the one to see.
+        if away.caughtUp(inBackground: backgroundedAt != nil) { endAway() }
+        term.setCatchingUp(true, hold: false) { [weak self] really in
+            if let self, really { LinkMarks.mark("seen", self.stream.blockID) }  // PERF
+            done()
         }
+        if hasScreen { endLoader() }
     }
 
     /// Keys typed behind the fence go only if the screen came back the same (`CatchUpFence`):

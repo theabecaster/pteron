@@ -303,11 +303,11 @@ final class GhosttyTerminalView: UIView {
         if on { builtScroller?.stopCoast() }
         // The hold of an app that is away keeps its frame until the host ends it. Any other ends before the
         // renderer is told, so the frame it draws for `shown` is never one of the screen held.
-        if !on, !awayHold { core.setCatchUpHold(false) }
+        if !(on && hold), !awayHold { core.setCatchUpHold(false) }
         var onDisplay: (@Sendable (Bool) -> Void)?
         if let shown { onDisplay = { really in DispatchQueue.main.async { shown(really) } } }
         renderer.setFenced(on, shown: onDisplay)
-        if on, !awayHold { core.setCatchUpHold(hold) }
+        if on, hold, !awayHold { core.setCatchUpHold(true) }
     }
 
     /// The app leaves the front with this screen on show: it stays on show, as it was drawn,
@@ -335,10 +335,10 @@ final class GhosttyTerminalView: UIView {
         t.withUTF8 { core.feed(UnsafeRawBufferPointer($0)) }
     }
 
-    /// The pane came into a window: its first frame there is marked (`LinkMarks`).
-    func marksNextFrame(of pane: String) {
+    /// The pane's next frame is marked as it comes to the display (`LinkMarks`): the first in a window, or of a restored screen.
+    func marksNextFrame(of pane: String, as name: StaticString = "frame") {
         #if DEBUG || BENCH
-        renderer.marksNext.withLock { $0 = pane }
+        renderer.marksNext.withLock { $0 = (name, pane) }
         #endif
     }
 
@@ -363,6 +363,7 @@ final class GhosttyTerminalView: UIView {
                 LinkMarks.mark("restored", pane)  // PERF
                 DispatchQueue.main.async { [weak self] in
                     self?.terminalRestored()
+                    if self?.window != nil { self?.marksNextFrame(of: pane, as: "seen") }  // PERF
                     done(true)
                 }
             } else {

@@ -40,17 +40,17 @@ enum LinkMarks {
         DispatchQueue.main.async { mark("turn") }
     }
 
-    /// When the display shows `drawable`, a pane's first frame after it came into a window: `frame`. The simulator has
-    /// no such word, and the GPU's is taken there.
-    static func shows(_ drawable: any CAMetalDrawable, _ commands: any MTLCommandBuffer, _ pane: String) {
+    /// When the display shows `drawable`: a pane's first frame after it came into a window (`frame`), or the first of its
+    /// restored screen (`seen`). The simulator has no such word, and the GPU's is taken there.
+    static func shows(_ drawable: any CAMetalDrawable, _ commands: any MTLCommandBuffer, _ name: StaticString, _ pane: String) {
         guard writer != nil else { return }
         #if targetEnvironment(simulator)
-        commands.addCompletedHandler { _ in mark("frame", pane) }
+        commands.addCompletedHandler { _ in mark(name, pane) }
         #else
         drawable.addPresentedHandler { d in
             // 0: a newer one took its place.
             let ago = d.presentedTime > 0 ? CACurrentMediaTime() - d.presentedTime : 0
-            writer?.write("frame", pane, (Date().timeIntervalSince1970 - ago) * 1000)
+            writer?.write(name, pane, (Date().timeIntervalSince1970 - ago) * 1000)
         }
         #endif
     }

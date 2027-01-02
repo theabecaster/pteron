@@ -16,9 +16,9 @@ export function appMoments(r) {
   if (r.error) return {};
   const begin = appStart(r), o = {};
   for (const m of r.app) if (m.t >= begin && m.m !== 'process' && !(r.block && OF_A_PANE.includes(m.m) && m.d.split(' ').at(-1) !== r.block)) { const n = ['saved', 'mount'].includes(m.m) ? `${m.m} ${m.d.split(' ')[0]}` : m.m; o[n] ??= m.t - begin; }
-  // What the user can read that is not from before: the early picture, or the live screen under none.
-  // The tab's saved text (`saved on`) is older than the scenario, so it doesn't count.
-  const now = [o.picture, o.restored, o.seen].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);
+  // What the user can read that is not from before: a frame of the live screen that was on the display. The early picture
+  // has its own number (`picture`), and the tab's saved text (`saved on`) is older than the scenario.
+  const now = [o.seen, o.shown].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);
   // A launch: the live screen on the display with nothing over it, neither the splash nor the tab's saved text. Not
   // known where nobody was told of it: `current` comes before the display has it, by how much nothing says.
   if (Number.isFinite(o.opened) && Number.isFinite(o.shown)) o['LIVE SCREEN IN FULL VIEW'] = Math.max(o.opened, o.shown, o['saved off'] ?? 0);

@@ -131,8 +131,8 @@ final class GhosttyRenderer: @unchecked Sendable {
     private(set) var lastBuildSeconds: CFTimeInterval = 0
     private(set) var lastEncodeSeconds: CFTimeInterval = 0
     #if DEBUG || BENCH
-    /// The pane that came into a window, until a frame of it is on its way to the display (`LinkMarks.shows`).
-    let marksNext = Mutex<String?>(nil)
+    /// What the pane's next frame is to the benchmark, until that is on its way to the display (`LinkMarks.shows`).
+    let marksNext = Mutex<(name: StaticString, pane: String)?>(nil)
     #endif
 
     /// When the last frame was handed to the GPU. The render thread paces by it.
@@ -423,7 +423,7 @@ final class GhosttyRenderer: @unchecked Sendable {
         let onDisplay = told.filter(\.onDisplay)
         if !onDisplay.isEmpty { whenOnDisplay(drawable, commands) { shown in for waiter in onDisplay { waiter.done(shown) } } }
         #if DEBUG || BENCH
-        if let pane = marksNext.withLock({ pane in defer { pane = nil }; return pane }) { LinkMarks.shows(drawable, commands, pane) }  // PERF
+        if let next = marksNext.withLock({ next in defer { next = nil }; return next }) { LinkMarks.shows(drawable, commands, next.name, next.pane) }  // PERF
         #endif
         commands.present(drawable)
         commands.commit()
