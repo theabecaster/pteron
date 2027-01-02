@@ -13,9 +13,8 @@ final class OpenedSocket {
     private(set) var first: Task<Result<Data?, Error>, Never>?
     /// The first message came. Before a HELLO it can only be the socket's end.
     private var answered = false
-    private var closed = false
     /// No HELLO can go on it any more.
-    var ended: Bool { answered || closed || clock.expired }
+    var ended: Bool { answered || clock.isOver }
 
     /// For a HELLO (`fresh`) or a RESUME. Its deadline starts when a stream has it.
     init(_ socket: any StreamSocket, at: ContinuousClock.Instant, fresh: Bool, isSpare: Bool = false) {
@@ -41,10 +40,5 @@ final class OpenedSocket {
         }
     }
 
-    func close() {
-        guard !closed, !clock.expired else { return }
-        closed = true
-        clock.leave()
-        socket.close()
-    }
+    func close() { clock.leave() }
 }

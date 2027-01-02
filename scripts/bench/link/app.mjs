@@ -116,7 +116,7 @@ const SCENARIOS = {
     return open(pane(kind, kind === 'shell' ? 1 : 0));
   },
   async back(kind) {
-    fresh(true); await settled(); await open(pane(kind));
+    fresh(true); await settled(); if (kind !== 'shell') await open(pane(kind));
     for (const p of [pane('alternate'), pane('shell', 3), pane('shell', 4), pane('shell', 1)]) { await open(p); await sleep(1500); }
     return open(pane(kind));
   },

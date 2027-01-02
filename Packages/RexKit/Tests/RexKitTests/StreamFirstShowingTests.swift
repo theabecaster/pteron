@@ -291,13 +291,13 @@ final class StreamFirstShowingTests: XCTestCase {
     func testQuietStreamsOffScreenDontCountForTheOthersPatience() async {
         s.startUnseen()
         await wait("its snapshot to be on its way") { self.s.isLive }
-        XCTAssertEqual(s.control.streamsLoading, 1, "it takes its part of the link")
-        XCTAssertEqual(s.control.streamsLive, 1)
+        let later = ContinuousClock.now + .seconds(11)
+        s.now = { later }
+        XCTAssertEqual(s.control.streamsLive, 1, "a snapshot takes its part of the link, however slow it is")
+        s.now = { .now }
         await catchUp(s, link)
         await settle()
-        XCTAssertEqual(s.control.streamsLoading, 0)
         XCTAssertEqual(s.control.streamsLive, 1, "it brought bytes a moment ago")
-        let later = ContinuousClock.now + .seconds(11)
         s.now = { later }
         XCTAssertEqual(s.control.streamsLive, 0)
         s.firstShown()

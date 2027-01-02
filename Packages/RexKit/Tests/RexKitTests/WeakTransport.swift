@@ -111,6 +111,8 @@ final class WeakSocket: StreamSocket {
     let askedAt: Double
     /// When this end gave the socket up or heard of its end.
     private(set) var endedAt: Double?
+    /// Each time this end gave it up.
+    private(set) var ends: [End] = []
     /// Each ping: when it left, and when its pong came.
     private(set) var pings: [(sent: Double, pong: Double?)] = []
 
@@ -181,6 +183,7 @@ final class WeakSocket: StreamSocket {
 
     /// This end gives the socket up.
     func end(_ how: End) {
+        ends.append(how)
         guard !isOver else { return }
         over(URLError(.cancelled))
         if shares, isControl {

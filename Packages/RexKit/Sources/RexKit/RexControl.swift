@@ -737,7 +737,6 @@ public final class RexControl {
             guard self.state == .connected, !self.pending.isEmpty else { return }
             if self.quiet >= self.policy.activityTimeout(expensive: self.pathExpensive) {
                 self.ping(deadline: self.policy.pongDeadline(expensive: self.pathExpensive))
-                for s in self.streams.values { s.stream?.showLife() }
             } else {
                 self.armWatchdog()
             }
@@ -1145,10 +1144,10 @@ public final class RexControl {
     /// is away. A stream keeps its RESUME token and raises its fence as on any drop, and comes
     /// back with the control connection's welcome, with only the bytes it missed.
     private func hostDied() {
-        for s in streams.values { s.stream?.hostDied() }
-        let sockets = dataSockets
+        // Each stream ends its own, as the handshake or the stream on it needs.
+        let ended = streams.values.flatMap { $0.stream?.hostDied() ?? [] }, sockets = dataSockets.compactMap(\.socket)
         dataSockets = []
-        for s in sockets { s.socket?.abort() }
+        for s in sockets where !ended.contains(where: { $0 === s }) { s.abort() }
         tunnelSessions.removeAll { $0.session == nil }
         for t in tunnelSessions { t.session?.abortAll() }
     }
@@ -1551,17 +1550,11 @@ public final class RexControl {
         if streams[stream.blockID]?.stream === stream { streams[stream.blockID] = nil }
     }
 
-    /// The data sockets that lengthen another one's patience now (`TerminalStream.isWaitedFor`), and those of them whose
-    /// snapshot is on its way.
+    /// The data sockets that lengthen another one's patience now (`TerminalStream.isWaitedFor`).
     var streamsLive: Int { streams.values.count { $0.stream?.isWaitedFor == true } }
-    var streamsLoading: Int { streams.values.count { $0.stream?.isLoading == true } }
 
-    /// On a link that was measured to be fast, nothing but `stream` can have a large message under way: one shows
-    /// nothing before it is whole, and the others wait behind it.
-    func carriesOnly(_ stream: TerminalStream) -> Bool {
-        link.isSlow == false && sentAt.isEmpty && (transport?.heard ?? 0) == 0
-            && !streams.values.contains { $0.stream.map { $0 !== stream && $0.isWaitedFor } ?? false }
-    }
+    /// One more does, and the link is shared from now on: each looks at the time its socket has.
+    func streamWentLive() { for s in streams.values { s.stream?.look() } }
 
     /// The running stream of a pane that is or was on screen here, whose queue every input to that pane goes through.
     /// Nil when no pane of this connection shows the block, and for one that was only loaded: nobody has looked at it.

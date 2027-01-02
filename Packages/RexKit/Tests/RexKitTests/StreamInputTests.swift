@@ -622,7 +622,7 @@ final class StreamInputTests: XCTestCase {
         _ = await eventually { link.written.count == 2 }
         await settle()
         XCTAssertEqual(link.written, ["a", "c"])
-        XCTAssertEqual(notices, [])
+        XCTAssertEqual(notices, [.stillReconnecting], "of what never left")
     }
 
     func testRestartDropsQueuedInputWithItsNewSnapshot() async {
@@ -1461,7 +1461,7 @@ final class StreamInputTests: XCTestCase {
 
     /// `stop()` with a request out that left in the key's turn. However the request ends
     /// afterwards (answered, never taken by the socket, lost with its connection), nothing is
-    /// in flight, nothing is sent again and nobody is told.
+    /// in flight and nothing is sent again. The user is told once, of what had not left.
     func testStopWithAKeyOutThatLeftInItsOwnTurnKeepsNothingOfIt() async {
         let ends: [(String, Error?)] = [
             ("answered", nil),
@@ -1469,6 +1469,7 @@ final class StreamInputTests: XCTestCase {
             ("lost", RexError.local("connection lost")),
         ]
         for (name, failure) in ends {
+            notices = []
             let link = FakeLink()
             let (s, log) = stream(link)
             if let failure { link.failures[Self.write] = [failure] }
@@ -1483,17 +1484,16 @@ final class StreamInputTests: XCTestCase {
             XCTAssertFalse(s.control.inputActivity.busy, name)
             XCTAssertEqual(link.written, failure.map(Self.neverLeft) == true ? [] : ["a"], name)
             XCTAssertFalse(log.asked.contains(.milliseconds(250)), "\(name): no retry was asked for")
-            XCTAssertEqual(notices, [], name)
+            XCTAssertEqual(notices, [.stillReconnecting], name)
         }
     }
 
     private static func neverLeft(_ error: Error) -> Bool { (error as? RexError)?.neverSent == true }
 
-    /// The pane is opened again, and keys typed, before the request that was out at `stop()`
-    /// has ended. The server may still be running that request, and it orders no two writes,
-    /// so the new keys wait for its end and then go out once; the end itself is
-    /// no answer for them. After that the queue is idle and a key leaves in its own turn.
-    func testKeysTypedAfterStopAndStartWaitForTheRequestThatWasOutAndGoOnce() async {
+    /// The pane is opened again before the request that was out at `stop()` has ended. The server may still be
+    /// running that request, and it orders no two writes: until its answer nobody knows what it does to the screen
+    /// that came, so nothing typed goes. That end is no answer for what is typed after it.
+    func testAWriteThatWasOutAtAStopHoldsTheNextStartsFence() async {
         let link = FakeLink()
         let (s, _) = stream(link)
         link.held = [Self.write]
@@ -1503,29 +1503,26 @@ final class StreamInputTests: XCTestCase {
         XCTAssertTrue(out)
         s.stop()
         s.start()
-        await catchUp(s, link)
-        s.send(text: "c")
-        s.send(text: "d")
+        let opened = await eventually { !link.sockets.isEmpty }
+        XCTAssertTrue(opened)
+        link.sockets.last?.push(Wire.opening)
         await settle()
-        XCTAssertEqual(link.written, ["a"], "one request at a time: the write from before `stop()` is still out")
-        XCTAssertEqual(link.startedNow, 1)
+        XCTAssertTrue(s.isFenced)
+        s.send(text: "b")
+        XCTAssertEqual(link.written, ["a"])
+        XCTAssertEqual(notices, [.paneChanged], "a new pane has no screen to type at before its fence is down")
         // The answer to "a", late.
         link.release()
-        let next = await eventually { link.written.count == 2 && link.waitingCount == 1 }
-        XCTAssertTrue(next)
-        XCTAssertEqual(link.written, ["a", "cd"])
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        s.send(text: "c")
         XCTAssertEqual(link.startedNow, 2)
-        XCTAssertTrue(s.hasPendingInput, "the late answer was not the answer to the new keys")
+        XCTAssertTrue(s.hasPendingInput, "the late answer was not the answer to the new key")
+        _ = await eventually { link.waitingCount == 1 }
         link.release()
         let idle = await eventually { !s.hasPendingInput }
         XCTAssertTrue(idle)
-        link.held = []
-        s.send(text: "e")
-        XCTAssertEqual(link.written, ["a", "cd", "e"])
-        XCTAssertEqual(link.startedNow, 3)
-        _ = await eventually { !s.hasPendingInput }
         await settle()
-        XCTAssertEqual(link.written, ["a", "cd", "e"], "nothing left twice")
-        XCTAssertEqual(notices, [])
+        XCTAssertEqual(link.written, ["a", "c"], "nothing left twice")
     }
 }

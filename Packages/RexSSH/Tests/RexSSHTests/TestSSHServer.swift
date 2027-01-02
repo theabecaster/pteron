@@ -156,8 +156,9 @@ final class TestSSHServer: @unchecked Sendable {
         for c in all { c.close(promise: nil) }
     }
 
+    /// Nobody can connect any more once this returns.
     func stop() {
-        lock.withLock { listener }?.close(promise: nil)
+        try? lock.withLock { listener }?.close().wait()
         dropAll()
     }
 
