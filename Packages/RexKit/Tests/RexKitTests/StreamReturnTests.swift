@@ -916,6 +916,46 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertTrue(dropped)
     }
 
+    /// The pane came back, or the connection did, a moment before the control connection's pong was late. The pong of
+    /// that question left before the program wrote one of its own: no key goes at a prompt that nobody has seen.
+    func testALateControlPongAsksAnOpenQuestionAfresh() async {
+        for isReturn in [true, false] {
+            notices = []
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            pass(.seconds(11), s)
+            if isReturn { s.returnedWarm() } else { link.connect() }
+            await settle()
+            s.controlLate()
+            await settle()
+            s.send(text: "\r")
+            link.sockets[0].pong()
+            await settle()
+            XCTAssertEqual(link.written, [], "return: \(isReturn)")
+            link.sockets[0].push([0x3f])
+            await settle()
+            let down = await answers(link, s)
+            XCTAssertTrue(down, "return: \(isReturn)")
+            await settle()
+            XCTAssertEqual(link.written, [], "return: \(isReturn)")
+            XCTAssertEqual(notices, [.paneChanged], "return: \(isReturn)")
+        }
+    }
+
+    /// Nobody typed at it, so it has the short time of any check from then on.
+    func testALateControlPongFindsADeadSocketThatIsBeingAsked() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        pass(.seconds(11), s)
+        s.returnedWarm()
+        await settle()
+        s.controlLate()
+        await settle()
+        log.release(s.wakeTimeout)
+        let dropped = await eventually { link.sockets[0].aborted }
+        XCTAssertTrue(dropped)
+    }
+
     // MARK: Ctrl-C
 
     /// Comes back to a pane that writes and writes, `after` so long.

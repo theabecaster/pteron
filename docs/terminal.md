@@ -279,8 +279,9 @@ socket to a host whose control connection has no welcome; it waits on
     everything before it was read and used.
 - When a ping of the control connection is late and waits on only because other sockets deliver,
   each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
-  Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one that is
-  being asked already.
+  Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one whose check is open. Any other
+  open question is asked afresh: its pong may have left before a prompt that is still on its way. A socket that was
+  typed at keeps the longer time it has, any other has the 2.5 s from then on.
 - **A data socket that died while the control connection works** is found by typing. The
   watch begins when the control connection has answered a write of typed text, of any length, and the data
   socket has brought nothing since the text left. Between the pieces of a long paste it waits for the last answer;
@@ -437,7 +438,7 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     answer to the last typed text, with no typed text out. What the text does to the screen comes behind its
     answer, or a moment after it.
   - **A minute** is the most a question lasts, whatever comes and however often it is asked again, and only a
-    return or the end of a pause begins a new one. Only after typed text it has no end while the socket's own bytes come:
+    return, a late control pong or the end of a pause begins a new one. Only after typed text it has no end while the socket's own bytes come:
     Rex refuses the RESUME of a socket dropped with output on its way, and the whole history would come
     again.
   - **A socket that stays silent** is dropped, and a RESUME follows. At a return that is after the short
@@ -679,7 +680,8 @@ is not a cold start.
     text that is already being asked after gets that fence and a ping of this return. A pong counts as
     a byte, so the next return soon after asks nothing. What the control connection hears is no sign of this
     socket, and while reading is paused the ping waits behind the fence until it goes on. Coming back is nothing typed: a dead socket is dropped
-    after twice the connect deadline (The catch-up fence), however many panes there are. A
+    after twice the connect deadline (The catch-up fence), however many panes there are. It can keep a dead control
+    connection too: the pong of a return right after that connection's ping left counts as life, up to 12 s more. A
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.

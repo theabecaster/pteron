@@ -165,7 +165,7 @@ final class SocketWatchTests: XCTestCase {
                 watch.cameBack(now)
                 begins()
             // Neither comes in the background.
-            case .late: if !away, watch.question == nil { if watch.isTyped { ask(.wake) } else { begins() } }
+            case .late: if !away, check == nil { if watch.isTyped { ask(.wake) } else { begins() } }
             case .reconnected: if !away { ask(.reconnect) }
             case .verdict: if check?.isJudged == false { check?.judge(after: Self.grace, now, beside: beside) }
             }
@@ -229,6 +229,18 @@ final class SocketWatchTests: XCTestCase {
             XCTAssertEqual(b.steps, steps, event.rawValue)
             XCTAssertEqual(b.wrong, [], event.rawValue)
         }
+    }
+
+    /// The control connection's pong is late while a question is open: another ping, and only typed text keeps its time.
+    func testALatePongAsksAnOpenQuestionAfresh() {
+        var b = bench(.leaves, .answered, after: 7)
+        b.happens(.late)
+        b.pass(100)
+        XCTAssertEqual(b.steps, ["ping 3", "fence 6", "ping 6", "ping 7", "drop 23"])
+        b = bench(.reconnected, after: 1)
+        b.happens(.late)
+        b.pass(100)
+        XCTAssertEqual(b.steps, ["ping 0", "ping 1", "drop 4"])
     }
 
     /// A socket nobody typed at keeps the times it always had.

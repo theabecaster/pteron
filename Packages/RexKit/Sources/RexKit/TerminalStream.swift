@@ -1532,9 +1532,10 @@ public final class TerminalStream {
     /// because bytes come on some socket of the computer. That says nothing about this one: the
     /// pane takes no input until its own socket has answered. A pane whose snapshot or screen read
     /// is under way takes none as it is, and its pong would be behind all of that. One that is
-    /// being checked goes on with that check, and a socket that was typed at keeps the longer time of that.
+    /// being checked goes on with that check. Any other question is asked afresh, as its pong may have left before
+    /// what the program wrote since, and one with the longer time of typed text keeps that.
     func controlLate() {
-        guard snapshotState == .none, !resyncing, watch.question == nil else { return }
+        guard snapshotState == .none, !resyncing, check == nil else { return }
         if watch.isTyped { ask(after: .wake) } else { checkSocket() }
     }
 
