@@ -196,17 +196,24 @@ final class LaunchSplashTests: XCTestCase {
 
     private func aTurn() async { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
 
-    /// Before its clock starts, which is a turn after it hides the app, and while it still waits for Metal.
+    /// Before its clock starts, which is a turn after it hides the app, and while it still waits for Metal, whose answer
+    /// then comes too late.
     func testTakenOffItsWindowBeforeItMovesItOpensAndEndsToo() async {
         for turns in [0, 1] {
             for reduceMotion in [false, true] {
                 steps = []
                 let view = LaunchSplashView(frame: window.bounds)
+                var metal: (@Sendable (StickerPeel.Outcome) -> Void)?
+                view.takeKit = { metal = $0 }
                 window.addSubview(view)
                 view.run(live: live, reduceMotion: reduceMotion, opens: { self.steps.append("opens") }, completion: { self.steps.append("done") })
                 for _ in 0..<turns { await aTurn() }
+                let waits = turns == 1 && !reduceMotion
+                XCTAssertEqual(view.pending != nil, waits, "\(turns) \(reduceMotion)")
+                XCTAssertEqual(metal != nil, waits, "\(turns) \(reduceMotion)")
                 view.removeFromSuperview()
                 XCTAssertEqual(steps, ["opens", "done"], "\(turns) \(reduceMotion)")
+                metal?(.failed("late"))
                 try? await Task.sleep(for: .seconds(1))
                 XCTAssertEqual(steps, ["opens", "done"], "\(turns) \(reduceMotion)")
                 XCTAssertNil(view.running)

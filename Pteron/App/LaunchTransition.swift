@@ -129,7 +129,7 @@ final class LaunchSplashView: UIView {
     static let metalIris: CFTimeInterval = 0.80
     static let foldIris: CFTimeInterval = 0.87
 
-    private struct Pending {
+    struct Pending {
         let content: UIView?
         let live: LaunchLive?
         let t0: CFTimeInterval
@@ -192,7 +192,9 @@ final class LaunchSplashView: UIView {
     /// Nil once it has ended.
     private var held: Held?
     /// Set between `run` and the choice of peel.
-    private var pending: Pending?
+    private(set) var pending: Pending?
+    /// Where the peel's kit comes from, when it is built. Tests put their own here.
+    var takeKit: (@escaping @Sendable (StickerPeel.Outcome) -> Void) -> Void = StickerPeel.take
     /// The Metal peel while it runs.
     private var peel: StickerPeelRenderer?
     private(set) var running: Run?
@@ -410,7 +412,7 @@ final class LaunchSplashView: UIView {
         let finished: @Sendable (StickerPeelStats) -> Void = { [weak self] stats in
             Task { @MainActor in self?.peelFinished(stats) }
         }
-        StickerPeel.take { [weak self] outcome in
+        takeKit { [weak self] outcome in
             DispatchQueue.global(qos: .userInteractive).async {
                 let made: Result<StickerPeelRenderer, StickerPeelError>
                 switch outcome {
