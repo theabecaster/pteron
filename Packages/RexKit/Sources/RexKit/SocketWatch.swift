@@ -68,8 +68,8 @@ struct SocketWatch {
     /// Of the first one that measures this route: an older one may have gone another way, or waited until somebody read.
     private var measures = 0
     /// When the socket counts as dead, unless more came by then than this, here or on a connection that all sockets
-    /// share.
-    private var deadline: (at: Instant, messages: UInt64, beside: UInt64)?
+    /// share; and since when it has that time.
+    private var deadline: (from: Instant, at: Instant, messages: UInt64, beside: UInt64)?
     /// A ping failed, and so did the socket: its reader has until then to say so. Nothing else counts any more.
     private var gone: Instant?
     /// Nobody reads, since then, or the app is in the background: nothing is asked and nothing judged.
@@ -135,7 +135,7 @@ struct SocketWatch {
         guard let open = question, open.wordIsDue else { return }
         question?.wordIsDue = false
         quiet = now
-        if open.reason == .wake { deadline = (now + limits.grace, open.messages, beside) }
+        if open.reason == .wake { deadline = (now, now + limits.grace, open.messages, beside) }
     }
 
     mutating func textLeft() { textOut = messages }
@@ -281,13 +281,16 @@ struct SocketWatch {
         guard !pings.isEmpty else { return deadline = nil }
         var seen = messages
         if let old = deadline {
+            // Panes that began to load meanwhile share the link with what is on its way.
+            let at = isTyped ? max(old.at, old.from + limits.typed) : old.at
+            deadline?.at = at
             let cameHere = messages != old.messages, came = cameHere || beside != old.beside
-            guard now >= old.at, isTyped && cameHere || came && question.map({ now < $0.ends }) ?? true else { return }
+            guard now >= at, isTyped && cameHere || came && question.map({ now < $0.ends }) ?? true else { return }
         } else if let open = question, open.reason == .wake {
             seen = open.messages
         }
         var at = now + (isTyped ? limits.typed : question?.reason.isUrgent == true ? limits.wake : limits.patience)
         if let open = question, !isTyped { at = min(at, open.ends) }
-        deadline = (at, seen, beside)
+        deadline = (now, at, seen, beside)
     }
 }

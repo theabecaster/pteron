@@ -33,6 +33,10 @@ final class SocketWatchTests: XCTestCase {
 
         var time: Double { (now - start) / .seconds(1) }
 
+        func limits(typed: Double) -> Limits {
+            Limits(patience: limits.patience, typed: .seconds(typed), wake: limits.wake, grace: limits.grace, history: limits.history)
+        }
+
         /// Does what the watch says now. Returns the time at which it wants to be asked again.
         @discardableResult
         mutating func look() -> ContinuousClock.Instant? {
@@ -314,6 +318,18 @@ final class SocketWatchTests: XCTestCase {
             b.happens(.bytes)
         }
         b.pass(41)
+        XCTAssertTrue(b.isDropped)
+    }
+
+    /// Panes that begin to load share the link with what is on its way already. What they gave stays as they are done.
+    func testMorePanesGiveTypedTextMoreTimeFromItsPingOn() {
+        var b = bench(.leaves, .answered, after: 10)
+        b.limits = b.limits(typed: 40)
+        b.pass(20)
+        b.limits = b.limits(typed: 20)
+        b.pass(12.9)
+        XCTAssertFalse(b.isDropped)
+        b.pass(0.2)
         XCTAssertTrue(b.isDropped)
     }
 

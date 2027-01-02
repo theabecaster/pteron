@@ -278,6 +278,25 @@ final class SocketWatchOverlapTests: XCTestCase {
         for d in log.held { log.release(d) }
     }
 
+    /// A message is on its way to a pane that was typed at, and three others come back with one each: 32 s for all four.
+    func testPanesThatComeLaterDoNotCutTheMessageUnderWay() async {
+        let rig = WeakRig(.sockets, Self.thin)
+        await rig.measured(panes: 4)
+        rig.server.messageBytes = WeakRexServer.mostInAMessage
+        for p in rig.panes[1...] { p.stream.park() }
+        await rig.clock.advance(by: 1)
+        for i in 2...4 { rig.server.write(65_536, in: "block:\(i)") }
+        rig.pane.stream.send(text: "x")
+        await rig.clock.advance(by: 2.8)
+        rig.server.write(65_536, in: "block:1")
+        await rig.clock.advance(by: 1)
+        for p in rig.panes[1...] { p.stream.unpark() }
+        await rig.clock.advance(by: 45)
+        XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
+        XCTAssertEqual(rig.pane.fed, 65_536)
+        await rig.stop()
+    }
+
     /// The control connection's pong is late behind a large answer, while the panes' messages take 24 s each.
     func testALateControlPongDoesNotShortenATypedPanesTime() async {
         let rig = WeakRig(.sockets, .weak)

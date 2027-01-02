@@ -435,7 +435,8 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
     connect deadline (20 s, 30 s on cellular). Only a socket that was typed at has that
     for every two live streams of the connection: panes that share a slow link can each have a message of
-    65,536 bytes under way, 8 s at 8 KB/s, of which nothing shows before it is whole. Over SSH the pong waits behind
+    65,536 bytes under way, 8 s at 8 KB/s, of which nothing shows before it is whole. Streams that go live later
+    count too, from the start of that time, and it gets no shorter as they end. Over SSH the pong waits behind
     everything the computer sends, and those bytes count as life.
   - What is left: the program may have written in the last round trip, as for any key typed on that
     link, or in the 150 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
