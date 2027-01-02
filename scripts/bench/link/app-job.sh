@@ -6,7 +6,7 @@
 #
 # LINK_ROOT: the checkout to build, this one without it. LINK_SAVE=<file.tgz>: keeps the built app there.
 # <content folder>: `node server.mjs content <folder>`, made where the repository's history is.
-# Free of other work: the simulator is named pteron-fast-bench, the server listens on a socket in a
+# Free of other work: the simulator is named pteron-fast-bench (LINK_SIM=<lane>: pteron-<lane>), the server listens on a socket in a
 # temporary folder, and nothing here names the computer's own Rex server.
 set -euo pipefail
 here=${0:A:h}; root=${LINK_ROOT:-${here:h:h:h}}
@@ -35,8 +35,8 @@ $REX_BIN version | tee $out/rex-version.txt
 { sw_vers; sysctl -n machdep.cpu.brand_string; } > $out/machine.txt
 node $here/server.mjs start $tmp/rex $content > /dev/null
 node $here/server.mjs facts $tmp/rex $out
-runtime=$(xcrun simctl list runtimes | grep -oE 'com.apple.CoreSimulator.SimRuntime.iOS-27-2$' | head -1)
-sim=$(xcrun simctl create pteron-fast-bench com.apple.CoreSimulator.SimDeviceType.iPhone-17 $runtime)
+runtime=$(xcrun simctl list runtimes | grep -oE 'com.apple.CoreSimulator.SimRuntime.iOS-27-[0-9]+$' | tail -1)
+sim=$(xcrun simctl create pteron-${LINK_SIM:-fast-bench} com.apple.CoreSimulator.SimDeviceType.iPhone-17 $runtime)
 xcrun simctl bootstatus $sim -b > /dev/null
 for i in {1..18}; do (( $(sysctl -n vm.loadavg | awk '{print $2}') < 10 )) && break; sleep 10; done
 echo "load $(sysctl -n vm.loadavg)" | tee $out/load.txt

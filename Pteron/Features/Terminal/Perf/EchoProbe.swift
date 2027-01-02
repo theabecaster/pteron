@@ -7,7 +7,8 @@ import Synchronization
 /// shows the program's echo of it. On with `-echoTest <name>` (Debug and the benchmark's
 /// `BENCH` build), nil otherwise: every hook is `EchoProbe.active?.…`, one load and one branch.
 ///
-/// Once the active pane is live, `EchoDriver` waits `-echoStart` seconds (default 3), walks the
+/// Once the active pane is live, `EchoDriver` waits `-echoStart` seconds (default 3), or with `-echoWait YES` for the
+/// file `Documents/perf/type`, walks the
 /// tab as a swipe does with `-echoWalk YES` (back two panes, then forward two, which leaves the
 /// two before the last one warm) and waits `-echoAfterWalk` seconds there (default 3; 0 types
 /// as the pane comes back), and types `-echoKeys` distinct letters (default 30),
@@ -217,6 +218,10 @@ final class EchoProbe: Sendable {
             guard s.core == ObjectIdentifier(core) else { return }
             if presented { s.lastPresent = now }
             for i in s.keys.indices {
+                let wasSeen = s.keys[i].predicted != nil || s.keys[i].shown != nil
+                defer {
+                    if !wasSeen, s.keys[i].predicted != nil || s.keys[i].shown != nil { LinkMarks.mark("letter", "\(Character(UnicodeScalar(s.keys[i].char)))") }
+                }
                 if s.keys[i].predicted == nil, let g = s.keys[i].guessed, built > 0, g <= built {
                     // A pass with nothing new to draw: a frame handed over since the overlay
                     // was published showed it (a pass that began before and latched after).
@@ -362,7 +367,12 @@ final class EchoDriver {
     private func run() async {
         let d = UserDefaults.standard
         func seconds(_ key: String, _ fallback: Double) -> Double { d.object(forKey: key) == nil ? fallback : d.double(forKey: key) }
-        try? await Task.sleep(for: .seconds(seconds("echoStart", 3)))
+        if d.bool(forKey: "echoWait") {
+            let go = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("perf/type").path
+            while !FileManager.default.fileExists(atPath: go) { try? await Task.sleep(for: .milliseconds(50)) }
+        } else {
+            try? await Task.sleep(for: .seconds(seconds("echoStart", 3)))
+        }
         if d.bool(forKey: "echoWalk") {
             for (i, dir) in [-1, -1, 1, 1].enumerated() {
                 switcher?(dir)
@@ -375,7 +385,11 @@ final class EchoDriver {
         let every = seconds("echoEvery", 0.4)
         let letters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8)
         for i in 0..<count {
-            guard let host = target else { break }
+            // Between two tabs no pane takes a key.
+            guard let host = target else {
+                try? await Task.sleep(for: .seconds(every))
+                continue
+            }
             let c = letters[i % letters.count]
             if host !== wired {
                 wired = host
@@ -387,6 +401,7 @@ final class EchoDriver {
             }
             probe.watch(host.term.core)
             probe.typed(c, core: host.term.core, fenced: host.isCatchingUp)
+            LinkMarks.mark("key", "\(Character(UnicodeScalar(c))) \(host.stream.blockID)")
             host.term.insertText(String(UnicodeScalar(c)))
             try? await Task.sleep(for: .seconds(every))
         }

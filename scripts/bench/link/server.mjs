@@ -55,6 +55,24 @@ export function first(folder) {
   for (const [label] of [...LAYOUT].reverse()) rex(folder, 'window', 'focus', '-s', list.find((s) => s.label === label).session_id, '1');
 }
 
+/// A session with these tabs.
+export function add(folder, label, tabs) {
+  folder = path.resolve(folder);
+  const recorder = `exec ${process.execPath} ${here}/recorder.mjs ${paneLog(folder)}`;
+  const program = (kind) => ['--shell=none', '--', '/bin/sh', '-c', {
+    typed: recorder, story: `cat ${folder}/colour.txt; ${recorder}`, busy: `cat ${folder}/colour.txt; ${recorder} busy`,
+    shell: `PS1='%% ' exec /bin/zsh -f`,
+    alternate: `cat ${folder}/alternate.txt; exec sleep 1000000`,
+  }[kind] ?? `cat ${folder}/${kind}.txt; PS1='%% ' exec /bin/zsh -f`];
+  let session = null;
+  for (const [i, panes] of tabs.entries()) {
+    const name = `${panes.join('-')}-${i}`;
+    if (!session) session = JSON.parse(rex(folder, 'new', label, '--window', name, '--cwd', folder, '--json', ...program(panes[0]))).session_id;
+    else rex(folder, 'window', 'new', '-s', session, name, '--cwd', folder, ...program(panes[0]));
+    for (const kind of panes.slice(1)) rex(folder, 'run', '-s', session, '--split=right', '--cwd', folder, ...program(kind));
+  }
+}
+
 export async function start(folder, made, layout = LAYOUT) {
   folder = path.resolve(folder);
   const socket = own(folder);
@@ -67,21 +85,7 @@ export async function start(folder, made, layout = LAYOUT) {
   fs.writeFileSync(`${folder}/pid`, String(child.pid)); child.unref();
   for (let i = 0; !fs.existsSync(socket); i++) { if (i > 100) throw new Error('the server did not start: ' + fs.readFileSync(`${folder}/server.log`)); await new Promise((r) => setTimeout(r, 100)); }
   if (made) for (const [kind] of KINDS) fs.copyFileSync(`${made}/${kind}.txt`, `${folder}/${kind}.txt`); else content(folder);
-  const recorder = `exec ${process.execPath} ${here}/recorder.mjs ${paneLog(folder)}`;
-  const program = (kind) => ['--shell=none', '--', '/bin/sh', '-c', {
-    typed: recorder, story: `cat ${folder}/colour.txt; ${recorder}`, busy: `cat ${folder}/colour.txt; ${recorder} busy`,
-    shell: `PS1='%% ' exec /bin/zsh -f`,
-    alternate: `cat ${folder}/alternate.txt; exec sleep 1000000`,
-  }[kind] ?? `cat ${folder}/${kind}.txt; PS1='%% ' exec /bin/zsh -f`];
-  for (const [label, tabs] of layout) {
-    let session = null;
-    for (const [i, panes] of tabs.entries()) {
-      const name = `${panes.join('-')}-${i}`;
-      if (!session) session = JSON.parse(rex(folder, 'new', label, '--window', name, '--cwd', folder, '--json', ...program(panes[0]))).session_id;
-      else rex(folder, 'window', 'new', '-s', session, name, '--cwd', folder, ...program(panes[0]));
-      for (const kind of panes.slice(1)) rex(folder, 'run', '-s', session, '--split=right', '--cwd', folder, ...program(kind));
-    }
-  }
+  for (const [label, tabs] of layout) add(folder, label, tabs);
   first(folder);
   await new Promise((r) => setTimeout(r, 2000));
   return socket;
