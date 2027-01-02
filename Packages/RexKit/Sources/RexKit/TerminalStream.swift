@@ -1042,6 +1042,8 @@ public final class TerminalStream {
     /// After a drop that came by itself the RESUME stays.
     public func park() {
         guard !stopped else { return }
+        // The server has ended it: there is nothing to come back to.
+        if closed { return stop() }
         if live, snapshotState != .none, control.linkIsMeasuredSlow {
             token = nil
             _ = sink?.streamGhosttySnapshot(.end(complete: false))
@@ -1231,7 +1233,11 @@ public final class TerminalStream {
             if queueHoldsInput { dropWaiting() }
         }
         dropInput()
-        guard !stopped else { return }
+        guard !stopped else {
+            // It ended with the session it left, and goes on in this one once it is shown.
+            if closed { (closed, isParked) = (false, true) }
+            return
+        }
         restart()
     }
 
@@ -1407,7 +1413,6 @@ public final class TerminalStream {
     private var retrySerial = 0
 
     private func resumeTimedOut(gen myGen: Int) {
-        if unseenEnds() { return }
         sink?.streamStatus(.reconnecting)
         waitingForControl = true
         // In the background, or with the control connection down: its verdict or its welcome
@@ -1861,7 +1866,10 @@ public final class TerminalStream {
     /// read is done; see `resync()` for what that can lose or repeat. A text laid out for a size
     /// the pane no longer has is read again, `screenReads` times at most; then it is drawn as it is.
     private func readScreenAndRedraw() {
-        guard !stopped, ws != nil, !unseenEnds() else { return }
+        guard !stopped, ws != nil else { return }
+        // Nobody reads for a pane nobody has seen. A RESUME would go on over a screen that isn't there.
+        if !wasShown { token = nil }
+        if unseenEnds() { return }
         let myGen = gen
         resyncSeq += 1
         let mySeq = resyncSeq
@@ -2528,7 +2536,6 @@ public final class TerminalStream {
             // The wait may have been longer than the server keeps the stream.
             guard resumes else {
                 endSnapshotTurn()
-                if unseenEnds() { return }
                 return await fullStart()
             }
         }
@@ -2542,7 +2549,6 @@ public final class TerminalStream {
             // No answer in time is not a refusal: the server may still have the stream.
             if error is HandshakeTimeout { return resumeTimedOut(gen: myGen) }
             if error is Refused { token = nil }
-            if unseenEnds() { return }
             await fullStart()
         }
     }

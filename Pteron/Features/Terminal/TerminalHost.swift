@@ -2712,6 +2712,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         fenceStatusWork?.cancel()
         fenceStatusWork = nil
         started = false
+        // What it was says nothing of the pane that may start here again.
+        (lostOwnership, paneClosed) = (false, false)
+        hideStatus()
         files?.close()
         ports?.unwatch()
     }

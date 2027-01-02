@@ -127,18 +127,10 @@ final class StreamUnseenTests: XCTestCase {
         link.sockets[0].drop()
         await staysEnded(s, sockets: 1)
         XCTAssertTrue(s.canGoOn)
+        s.firstShown()
         s.unpark()
         let resumed = await eventually { self.link.sockets.count == 2 && self.link.sockets[1].isResume }
-        XCTAssertTrue(resumed, "whoever loaded it may go on with it")
-    }
-
-    func testARefusedResumeIsNoFreshStart() async {
-        let s = await loaded()
-        s.park()
-        link.plans = [.reject(3)]
-        s.unpark()
-        await staysEnded(s, sockets: 2)
-        XCTAssertFalse(s.canGoOn)
+        XCTAssertTrue(resumed, "it goes on once it is opened")
     }
 
     func testAClosedPaneIsOverAtOnce() async {
@@ -147,6 +139,22 @@ final class StreamUnseenTests: XCTestCase {
         link.sockets[0].drop(code: 4000)
         await staysEnded(s, sockets: 1)
         XCTAssertFalse(s.canGoOn)
+    }
+
+    /// The person comes in the turn in which it closed, or later.
+    func testAClosedPaneThatIsOpenedIsNotDialled() async {
+        for later in [false, true] {
+            link = FakeLink()
+            ended = 0
+            let s = await loaded()
+            link.sockets[0].drop(code: 4000)
+            if later { await settle() }
+            s.firstShown()
+            s.unpark()
+            await settle()
+            XCTAssertEqual(link.sockets.count, 1, "later: \(later)")
+            XCTAssertEqual(asked("data.connect"), 1, "later: \(later)")
+        }
     }
 
     func testAFailedStartIsNotTriedAgain() async {
@@ -222,6 +230,17 @@ final class StreamUnseenTests: XCTestCase {
         let s = await loaded()
         s.snapshotRestoreFailed(of: s.snapshotSerial)
         await staysEnded(s, sockets: 1)
+    }
+
+    /// Its stream could go on, but over a screen that isn't there.
+    func testASnapshotThatCannotBeRestoredComesAnewWhenThePaneIsOpened() async {
+        let s = await loaded()
+        s.snapshotRestoreFailed(of: s.snapshotSerial)
+        s.firstShown()
+        s.unpark()
+        let again = await eventually { self.link.sockets.count == 2 && self.link.sockets[1].sent.isEmpty == false }
+        XCTAssertTrue(again)
+        XCTAssertTrue(link.sockets.last?.isHello == true, "no RESUME")
     }
 
     func testAMoveToAnotherSessionEndsIt() async {
