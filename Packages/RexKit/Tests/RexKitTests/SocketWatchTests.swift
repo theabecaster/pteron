@@ -388,4 +388,18 @@ final class SocketWatchTests: XCTestCase {
             XCTAssertTrue(b.isDropped, event.rawValue)
         }
     }
+
+    /// The next one was out already, and its pong on its way.
+    func testNoPongCountsAndNoPingLeavesOnceOneFailed() {
+        var b = bench(.wake, .reconnected)
+        XCTAssertTrue(b.watch.failed(1, until: b.now + .milliseconds(500)))
+        XCTAssertFalse(b.watch.leaves(2))
+        XCTAssertNil(b.watch.pingedForLife(b.now))
+        b = bench(.wake, .reconnected)
+        XCTAssertTrue(b.watch.failed(1, until: b.now + .milliseconds(500)))
+        b.happens(.pong)
+        XCTAssertTrue(b.isFenced)
+        b.pass(0.6)
+        XCTAssertTrue(b.isDropped)
+    }
 }

@@ -71,7 +71,7 @@ struct SocketWatch {
     /// When the socket counts as dead, unless more came by then than this, here or on a connection that all sockets
     /// share.
     private var deadline: (at: Instant, messages: UInt64, beside: UInt64)?
-    /// A ping failed, and so did the socket: its reader has until then to say so.
+    /// A ping failed, and so did the socket: its reader has until then to say so. Nothing else counts any more.
     private var gone: Instant?
     /// Nobody reads, since then, or the app is in the background: nothing is asked and nothing judged.
     private var paused: Instant?
@@ -100,7 +100,7 @@ struct SocketWatch {
     private var reply: Duration { max(.seconds(3), (shortest ?? .zero) * 6) }
     var isPaused: Bool { paused != nil }
     /// Nothing leaves while a pong could only come behind a message that nobody reads, nor in the background.
-    var mayAsk: Bool { !isPaused && !isAway }
+    var mayAsk: Bool { !isPaused && !isAway && gone == nil }
     /// Something is asked, or will be.
     var isOpen: Bool { question != nil || answered != nil || gone != nil }
     /// The pings that ask about what is open now.
@@ -196,7 +196,7 @@ struct SocketWatch {
     /// The pong of this ping is here. Returns what it answers: the fence may go down. `isWhole`: the stream runs,
     /// with no snapshot and no screen read under way.
     mutating func ponged(_ number: Int, _ now: Instant, isWhole: Bool) -> Reason? {
-        guard let i = pings.firstIndex(where: { $0.number == number }) else { return nil }
+        guard gone == nil, let i = pings.firstIndex(where: { $0.number == number }) else { return nil }
         let ping = pings[i], took = now - ping.left, isBehindOutput = ping.messages != messages
         let isLate = took > (shortest.map { $0 + Self.late } ?? Self.lateFirst)
         pings.removeFirst(i + 1)
