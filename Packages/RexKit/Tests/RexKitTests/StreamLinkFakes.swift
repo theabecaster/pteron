@@ -302,10 +302,13 @@ final class FakeSocket: StreamSocket {
         heldPings.removeFirst().resume()
     }
 
+    /// False: a pong is over in the turn in which it came, as URLSession's is, which keeps its place by itself.
+    var holdsPongs = true
+
     /// As the real ones: the pong keeps its place behind what was written before it.
     func pingBehindMessages() async throws {
         try await ping()
-        guard waiter == nil else { return }
+        guard holdsPongs, waiter == nil else { return }
         try await withCheckedThrowingContinuation { pongs.hold($0, behind: inbox.count) }
     }
 

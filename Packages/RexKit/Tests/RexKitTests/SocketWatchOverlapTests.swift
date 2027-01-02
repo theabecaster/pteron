@@ -109,6 +109,7 @@ final class SocketWatchOverlapTests: XCTestCase {
     func testThePongOfASocketThatWasGivenUpLowersNothing() async {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
+        link.sockets[0].holdsPongs = false
         sink.screenItHeld = true
         s.wake()
         await settle()
