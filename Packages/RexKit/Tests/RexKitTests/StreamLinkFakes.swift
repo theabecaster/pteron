@@ -58,6 +58,8 @@ final class FakeLink: StreamLink {
     private(set) var sockets: [FakeSocket] = []
     /// The launch's spare socket, until a stream takes it.
     var spare: OpenedSocket?
+    /// Each socket is a connection of its own, as over the tailnet.
+    var supportsSpareDataSocket = false
     func takeSpareSocket() -> OpenedSocket? { defer { spare = nil }; return spare }
     /// False: only the stream holds its sockets.
     var keepsSockets = true

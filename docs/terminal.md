@@ -212,6 +212,14 @@ socket to a host whose control connection has no welcome; it waits on
   snapshot. It waits for the control connection like every socket (no welcome, in the
   background, or back before that connection answered), keeping its token. Not tried after close
   1013 (the server dropped the stream) or past the server's keep time.
+- **A socket beside the RESUME** (`openBeside`). After a loss the server mostly refuses the RESUME: what the program
+  wrote into the dead connection counts as sent, and the phone never had it. A fresh start follows, with a ticket and
+  a data socket that takes as many round trips to open as the RESUME's did. So the active pane, once on each control
+  connection, opens that socket in the turn in which it opens the RESUME's. The ticket is asked for only once the RESUME was refused,
+  and the HELLO goes on the open socket. An accepted RESUME closes it, and so does everything that moves the
+  stream on. Like a spare socket it counts its 4 s from its opening, and one that ended or is too old is left for a new one. No pane
+  that comes back from the park has one, as its RESUME is mostly accepted, and none over SSH, where all sockets
+  share one connection.
 - **No RESUME for a stream whose client has left the server** (`ClientContinuity`). A control
   connection lost without a close frame leaves its client on the server for a while; the next
   hello carries the last welcome's reconnect token, and a welcome whose `client` says `resumed: true` continues

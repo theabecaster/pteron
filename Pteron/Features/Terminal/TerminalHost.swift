@@ -80,6 +80,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var isActive = false {
         didSet {
             guard isActive != oldValue else { return }
+            stream.isActivePane = isActive
             // In a split only the active pane's program has the focus.
             refreshProgramFocus()
             if isActive {

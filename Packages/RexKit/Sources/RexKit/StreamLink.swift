@@ -25,6 +25,8 @@ protocol StreamLink: AnyObject {
     func openDataSocket(subprotocol: String) throws -> any StreamSocket
     /// The launch's spare terminal socket, for the HELLO of a fresh start, if there is one (`SpareSocket`).
     func takeSpareSocket() -> OpenedSocket?
+    /// See `RexTransport.supportsSpareDataSocket`.
+    var supportsSpareDataSocket: Bool { get }
     /// Returns when the control connection answers a ping; throws when it isn't connected or
     /// fails first. An upload measures the queue it adds with it (`UploadPacer`).
     func ping() async throws
@@ -68,6 +70,7 @@ extension StreamLink {
     func cancelAttachWait(_ id: Int) {}
     func note(_ event: ConnectionEvent) {}
     func takeSpareSocket() -> OpenedSocket? { nil }
+    var supportsSpareDataSocket: Bool { false }
 
     func paceProbe() async -> PaceSample {
         (try? await ping()) != nil ? .answered : .none
@@ -257,6 +260,8 @@ extension RexControl: StreamLink {
         }
         return dataSocket(subprotocol, over: transport)
     }
+
+    var supportsSpareDataSocket: Bool { transport?.supportsSpareDataSocket ?? false }
 
     func takeSpareSocket() -> OpenedSocket? {
         state == .connected && !holdsData ? spare.take() : nil

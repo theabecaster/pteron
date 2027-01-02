@@ -1213,6 +1213,12 @@ public final class TerminalStream {
     /// The socket a fresh start opened beside its ticket request, until its HELLO goes
     /// (`EarlySocket`). One at a time; whatever moves the stream on closes it (`dropEarly`).
     private var early: OpenedSocket?
+    /// The pane the person types in. Its RESUME after a loss has a second socket beside it (`openBeside`).
+    public var isActivePane = false
+    /// The last socket was lost, rather than left with the pane. Until the next WELCOME.
+    private var lostSocket = false
+    /// The connection (`connectEpoch`) that has had its socket beside a RESUME.
+    private var besideEpoch: Int?
     /// Counts the early sockets kept through a wait, so that one's age limit does nothing
     /// for a later one.
     private var earlySerial = 0
@@ -1252,6 +1258,29 @@ public final class TerminalStream {
             opened.listen()
         }
         early = opened
+        return opened
+    }
+
+    /// Opens the early socket of the fresh start that a refused RESUME ends in, beside the RESUME's own. After a loss
+    /// the server mostly refuses: what the program wrote into the dead connection counts as sent, and the phone never
+    /// had it. That start then asks for its ticket with the socket open. An accepted RESUME closes it, as does
+    /// everything that moves the stream on. Its age counts from the upgrade, as a spare one's. SSH has one
+    /// connection for all, where a second socket would only stand in the RESUME's way.
+    private func openBeside() {
+        guard lostSocket, isActivePane, isOnScreen, besideEpoch != connectEpoch, link.supportsSpareDataSocket,
+              let socket = try? link.openDataSocket(subprotocol: "rex.data.terminal.v1") else { return }
+        dropEarly()
+        besideEpoch = connectEpoch
+        let opened = OpenedSocket(socket, at: now(), fresh: true, isSpare: true)
+        opened.listen()
+        early = opened
+    }
+
+    /// The RESUME was refused: the socket beside it, if a HELLO can still go on it. Its deadline starts here.
+    private func takeBeside() -> OpenedSocket? {
+        guard let opened = early,
+              EarlySocket.step(ticket: .arrived, ended: opened.ended, age: opened.age(at: now())) == .hello else { return nil }
+        begin(opened)
         return opened
     }
 
@@ -1816,7 +1845,8 @@ public final class TerminalStream {
     }
 
     /// - Parameter kept: the early socket of the start that waited for its session's attach,
-    ///   still open (`awaitAttach`): this start's ticket goes on it while it is young enough.
+    ///   still open (`awaitAttach`), or the one beside a refused RESUME (`openBeside`): this start's ticket goes on
+    ///   it while it is young enough.
     private func fullStart(keeping kept: OpenedSocket? = nil) async {
         // `stop()` may have run between the call that asked for this start and the start itself.
         guard !stopped else {
@@ -2155,7 +2185,9 @@ public final class TerminalStream {
         // off, dormant or held is asked by the control connection alone.
         guard mayOpen else { throw RexError.unsent("not connected") }
         let socket = try link.openDataSocket(subprotocol: "rex.data.terminal.v1")
-        try await handshake(opens(socket, fresh: fresh), hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot, isFirst: isFirst)
+        let opened = opens(socket, fresh: fresh)
+        if !fresh { openBeside() }
+        try await handshake(opened, hello: hello, gen: myGen, fresh: fresh, collectSnapshot: collectSnapshot, isFirst: isFirst)
     }
 
     /// Sends `hello` on an open socket and takes the answer. The socket is one opened for it
@@ -2211,6 +2243,7 @@ public final class TerminalStream {
         welcomedGeneration = link.clientGeneration
         resumeWindow = .milliseconds(Int64(welcome.resumeWindowMs))
         droppedAt = nil
+        lostSocket = false
         watch.came(now())
         // A resume keeps its filter: it may be partway through the snapshot or a message.
         if fresh { beginStream(nonce: welcome.nonce, collectSnapshot: collectSnapshot) }
@@ -2400,6 +2433,7 @@ public final class TerminalStream {
         raiseFence()
         sink?.streamStatus(.reconnecting)
         droppedAt = now()
+        lostSocket = true
         // 1013: the server dropped the stream (e.g. too much output piled up); a resume can't work.
         if code == 1013 { token = nil }
         let sleep = self.sleep, delay = resumeDelay
@@ -2430,12 +2464,17 @@ public final class TerminalStream {
         guard mayOpen else { waitForControl(); return }
         do {
             try await openData(hello: DataFrame.resumeHello(token: tok, received: received), gen: myGen, fresh: false)
+            if myGen == gen { dropEarly() }
         } catch {
             // Not after `stop()`, and not on top of a newer start.
             guard myGen == gen, !stopped else { return }
+            if error is Refused {
+                token = nil
+                return await fullStart(keeping: takeBeside())
+            }
+            dropEarly()
             // No answer in time is not a refusal: the server may still have the stream.
             if error is HandshakeTimeout { return resumeTimedOut(gen: myGen) }
-            if error is Refused { token = nil }
             await fullStart()
         }
     }
