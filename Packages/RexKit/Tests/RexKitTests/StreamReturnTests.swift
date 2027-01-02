@@ -876,7 +876,9 @@ final class StreamReturnTests: XCTestCase {
         for (failsAway, away) in [(false, Duration.seconds(5)), (false, .milliseconds(100)), (true, .milliseconds(100)), (true, .seconds(5))] {
             let what = "failed in the background: \(failsAway), away for \(away)"
             let link = FakeLink()
-            let (s, _, _) = await current(link)
+            let (s, _, log) = await current(link)
+            // What is left of its reader's time after the shorter absence doesn't pass either.
+            log.held.insert(s.wakeGrace - .milliseconds(100))
             s.wake()
             await settle()
             if !failsAway { link.sockets[0].failPing() }
