@@ -329,6 +329,13 @@ final class GhosttyTerminalView: UIView {
     /// The pane on screen this is the terminal of, for the slow link benchmark's marks.
     var markedPane: String?
 
+    /// The pane came into a window: its first frame there is marked (`LinkMarks`).
+    func marksNextFrame(of pane: String) {
+        #if DEBUG || BENCH
+        renderer.marksNext.withLock { $0 = pane }
+        #endif
+    }
+
     /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; else `done` runs once on the
     /// main thread: true when the restored terminal is in place, false when decoding failed.
     func restoreSnapshot(_ bytes: [UInt8], done: @escaping @MainActor (Bool) -> Void) -> Bool {

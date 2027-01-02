@@ -2280,6 +2280,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             cancelGraceWork()
             if !started { PerfProbe.active?.mounted(self, kind: .cold); LinkMarks.mark("mount", "cold \(stream.blockID)"); term.markedPane = stream.blockID }  // PERF
             if !started, visit == nil { visitBegins(.cold) }
+            term.marksNextFrame(of: stream.blockID)  // PERF
             cameBackOnScreen()
             // Claim again what was paused, if the size still isn't the one that fits, and take
             // the pane first: another client may have it now.
