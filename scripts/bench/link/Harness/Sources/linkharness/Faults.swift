@@ -11,7 +11,9 @@
 //
 // Options: `panes` opens two more panes at once. `type` types a letter every 200 ms, from two seconds
 // before the event; without it the next letter comes when the last one shows, is known to be lost, or after
-// 5 s of nothing. `return` presses Return once, half a second after the event (0.2 s after a return to the
+// 5 s of nothing. `each300` types a letter every 300 ms from the event on, for 40 s, whatever becomes of them (any
+// number of milliseconds): without it a build that holds a letter gets another typing than one that loses it, so only
+// with it are two builds' lost letters to be compared. `return` presses Return once, half a second after the event (0.2 s after a return to the
 // front), then goes on with letters. `cellular`: the path is an expensive one. `route`: iOS reports another
 // path with the event.
 //
@@ -144,7 +146,12 @@ extension Run {
             typist.press("\r")
             await pause(event + 2000 - nowMs())
         }
-        if options.contains("type") {
+        if let each = options.compactMap({ $0.hasPrefix("each") ? Double($0.dropFirst(4)) : nil }).first {
+            for i in 0..<Int(40_000 / each) {
+                await pause(event + Double(i) * each - nowMs())
+                typist.letter()
+            }
+        } else if options.contains("type") {
             if moment == "half" || moment == "launch" { typeOn() }
             while !typist.goes(since: event, 10), nowMs() < end { await pause(10) }
             over = true

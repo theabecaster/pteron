@@ -10,8 +10,8 @@
 //   <event>[<seconds>][-data|-control|-all]@<launch|half|rest|away<seconds>>[+option…]
 //   hole-data@rest   freeze10-all@half   late8-control@launch   hole-all@away20+return   calm@rest+type
 // The events are proxy.mjs's (`fault`); `calm` is none. `late` at rest ends the connections first, as a late welcome needs
-// a new one. With `away` the event comes as the app leaves. The moments and the options `type`, `return`, `panes`,
-// `cellular` and `route` are Faults.swift's. `typed` and `busy` choose the pane (server.mjs, `withRecorder`).
+// a new one. With `away` the event comes as the app leaves. The moments and the options `type`, `each300`, `return`,
+// `panes`, `cellular` and `route` are Faults.swift's. `typed` and `busy` choose the pane (server.mjs, `withRecorder`).
 // With `return` the program asks a question a second after the event, or in the middle of the absence.
 import { spawn, fork } from 'node:child_process';
 import fs from 'node:fs';
@@ -43,7 +43,7 @@ const LIMIT = { k64: 240, edge: 150, '3gl20': 150, '3gl30': 240 };
 const HALF = 800_000;
 
 export function parse(cell) {
-  const m = /^([a-z]+?)(\d*)(?:-(data|control|all))?@(launch|half|rest|away)(\d*)((?:\+[a-z]+)*)$/.exec(cell);
+  const m = /^([a-z]+?)(\d*)(?:-(data|control|all))?@(launch|half|rest|away)(\d*)((?:\+[a-z]+\d*)*)$/.exec(cell);
   if (!m) throw new Error(`no cell ${cell}`);
   const options = m[6].split('+').filter(Boolean), kind = options.find((o) => o === 'typed' || o === 'busy') ?? 'story';
   return { event: m[1], seconds: Number(m[2]), where: m[3] ?? 'all', moment: m[4], away: Number(m[5]) * 1000, options: options.filter((o) => o !== kind), kind };
