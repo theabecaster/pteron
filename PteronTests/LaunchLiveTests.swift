@@ -39,18 +39,20 @@ final class LaunchLiveTests: XCTestCase {
         func sel(_ tab: String) -> Selection { Selection(serverID: server.id, sessionID: "work", windowID: tab) }
     }
 
-    /// A launch with the tab `w1` on screen and no pane yet.
-    private func rig(lock: AppLock? = nil, blocks: [String] = ["bw1"]) throws -> Rig {
+    /// A launch with the tab `w1` on screen and no pane yet. `loadsLater`: its session is read after the tab is chosen.
+    private func rig(lock: AppLock? = nil, blocks: [String] = ["bw1"], loadsLater: Bool = false) throws -> Rig {
         let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "LaunchLiveTests-\(UUID().uuidString)")))
         let app = AppModel(prefs: prefs, connect: false, lock: lock)
         let s = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                  prefs: prefs, notifier: app.notifier, deviceID: "a1b2c3d4")
         app.servers.append(s)
         s.sessions = [SessionEntry(id: "work", label: "work")]
-        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": blocks])
+        let view = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": blocks])
+        if !loadsLater { s.views["work"] = view }
         s.phase = .online
         s.synced = true
         app.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w1")
+        if loadsLater { s.views["work"] = view }
         let panes = WindowPanes()
         app.front.panes = panes
         app.front.uiWindow = window
@@ -129,16 +131,18 @@ final class LaunchLiveTests: XCTestCase {
 
     /// A screen behind the fence may be old: only the current one counts, and it is said once it is on the display.
     func testALivePaneIsToldOnce() async throws {
-        let r = try rig(), host = try await pane(r), word = Word(r.w)
-        r.w.launchLive.look()
-        await pause()
-        XCTAssertEqual(word.told, 0, "not current yet")
-        await isCurrent(host)
-        await wait("the word") { word.told == 1 }
-        XCTAssertEqual(host.liveFrame, .shown)
-        r.w.launchLive.look()
-        await pause()
-        XCTAssertEqual(word.told, 1)
+        for loadsLater in [false, true] {
+            let r = try rig(loadsLater: loadsLater), host = try await pane(r), word = Word(r.w)
+            r.w.launchLive.look()
+            await pause()
+            XCTAssertEqual(word.told, 0, "not current yet")
+            await isCurrent(host)
+            await wait("the word") { word.told == 1 }
+            XCTAssertEqual(host.liveFrame, .shown)
+            r.w.launchLive.look()
+            await pause()
+            XCTAssertEqual(word.told, 1)
+        }
     }
 
     func testAFrameThatIsOnlyHandedOverIsNotSeen() async throws {
@@ -443,6 +447,23 @@ final class LaunchLiveTests: XCTestCase {
                 let before = $0.server.views["work"]
                 $0.server.views["work"] = view
                 $0.server.views["work"] = before
+            }
+        }
+    }
+
+    /// The same before anybody has looked for the pane. In its place there is nothing for a moment, or another pane.
+    func testAPaneThatWasGoneBeforeTheFirstLookTakesItsTimeToo() async throws {
+        for loadsLater in [false, true] {
+            for meanwhile in [nil, CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": ["b9"]])] {
+                let r = try rig(loadsLater: loadsLater), before = r.server.views["work"]
+                r.server.views["work"] = meanwhile
+                r.server.views["work"] = before
+                XCTAssertEqual(r.w.selection, r.sel("w1"))
+                let host = try await pane(r), word = Word(r.w)
+                await isCurrent(host)
+                await pause()
+                XCTAssertEqual(word.told, 0, "\(loadsLater) \(meanwhile == nil)")
+                XCTAssertFalse(r.w.launchLive.isWaiting, "\(loadsLater) \(meanwhile == nil)")
             }
         }
     }

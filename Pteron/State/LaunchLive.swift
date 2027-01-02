@@ -12,7 +12,7 @@ final class LaunchLive {
     /// Nobody has been told, and somebody may still be.
     private(set) var isWaiting: Bool
     private var tell: (@MainActor () -> Void)?
-    /// The pane the launch opened, from when its tab was loaded.
+    /// The pane the launch opened, from when its tab was chosen and loaded.
     private var pane: TerminalHostPool.Key?
     /// Tests put their own here.
     lazy var isLive: @MainActor () -> Bool = { [unowned self] in self.paneIsLive() }
@@ -42,9 +42,9 @@ final class LaunchLive {
         tell()
     }
 
-    /// The window's tabs or panes changed, if only for a moment: the pane may have gone.
+    /// The window's tabs or panes changed, if only for a moment: the launch's pane has come, or may have gone.
     func panesChanged() {
-        if isWaiting, pane != nil { _ = launchPane(appWindow.savedTabs.facts) }
+        if isWaiting { _ = launchPane(appWindow.savedTabs.facts) }
     }
 
     /// The pane the launch opened. Once another one is the active one, or none, the splash takes its time.

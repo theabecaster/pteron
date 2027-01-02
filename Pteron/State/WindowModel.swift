@@ -232,6 +232,7 @@ final class WindowModel {
         didSet {
             if oldValue != nil, selection != oldValue { launchLive.end() }
             guard let selection, selection != oldValue else { return }
+            launchLive.panesChanged()
             // Whatever tab shows now, it is no longer on its way from Navigate Back.
             arriving = nil
             noteVisit()
