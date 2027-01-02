@@ -680,6 +680,50 @@ final class LaunchLiveTests: XCTestCase {
         XCTAssertEqual(try shown(), before + 1)
     }
 
+    /// A window that can have the keyboard, with a pane that is the active one.
+    private func typedIn(_ r: Rig, hardware: Bool) async throws -> TerminalHost {
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        r.w.underSplash = true
+        let host = try await pane(r)
+        host.hardwareKeyboard = { hardware }
+        host.appInFront = { true }
+        host.composeSlot = r.app.compose.slots.slot(for: .init(server: r.server.id, session: "work", block: "bw1"))
+        host.isActive = true
+        return host
+    }
+
+    private func composeGetsTheKeyboard(_ r: Rig, _ host: TerminalHost) async throws {
+        let trace = KeyboardTrace()
+        defer { trace.stop() }
+        trace.follow(host)
+        r.w.underSplash = false
+        try await wait("Compose's keyboard", after: trace.giveBack) { host.composeHoldsKeyboard }
+        host.closeCompose()
+        _ = host.term.resignFirstResponder()
+    }
+
+    /// A tapped notification of a reply that was kept opens it.
+    func testComposeThatIsAskedForUnderTheSplashTakesTheKeyboardAsItOpens() async throws {
+        let r = try rig(), host = try await typedIn(r, hardware: false)
+        r.app.compose.open(.init(server: r.server.id, session: "work", block: "bw1"))
+        await pause()
+        XCTAssertTrue(host.composeSlot.open)
+        XCTAssertFalse(host.term.isFirstResponder || host.composeHoldsKeyboard)
+        try await composeGetsTheKeyboard(r, host)
+    }
+
+    /// The pane has the keyboard under the splash, and Compose's draft is open.
+    func testAnOpenDraftTakesNoHardwareKeyUnderTheSplash() async throws {
+        let r = try rig()
+        r.app.compose.slots.slot(for: .init(server: r.server.id, session: "work", block: "bw1")).open = true
+        let host = try await typedIn(r, hardware: true)
+        await wait("the pane's keyboard") { host.term.isFirstResponder && host.keyBar.window != nil }
+        await pause()
+        XCTAssertFalse(host.composeHoldsKeyboard)
+        try await composeGetsTheKeyboard(r, host)
+    }
+
     /// The bar takes rows: were the keyboard taken only as the splash opens, the pane would be resized on the
     /// computer then.
     func testTheKeyboardIsNotWhatTheOpeningChanges() async throws {

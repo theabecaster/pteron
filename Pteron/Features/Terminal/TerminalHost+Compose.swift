@@ -119,7 +119,7 @@ extension TerminalHost {
             applyComposeSlot()
             keyBar.layoutIfNeeded()
         }
-        guard window != nil, isActive, !covered else { return false }
+        guard window != nil, isActive, !covered, !underSplash else { return false }
         showKeyboard()
         return true
     }
@@ -182,7 +182,7 @@ extension TerminalHost {
     /// accessory field does: the terminal's input view, the key bar as its accessory, and the
     /// key bar stays the terminal's accessory for whatever gives the terminal the keyboard next.
     func focusCompose() {
-        guard composeSlot.open, !composeHoldsKeyboard, !covered, isActive, term.isFirstResponder, !keyboardQuiet,
+        guard composeSlot.open, !composeHoldsKeyboard, !covered, !underSplash, isActive, term.isFirstResponder, !keyboardQuiet,
               term.inputAccessoryView === keyBar, keyBar.window != nil else { return }
         keyBar.compose.placeholder = composePlaceholder()
         let field = keyBar.compose.field

@@ -1624,7 +1624,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // before the move's own: the keyboard is the field's in it too.
             let afterMove = afterMove || self.findWaitsForMove
             // The palette showed this pane with the keyboard up: it takes it, as it was.
-            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.locked, !self.underGuide, !self.drawerTookKeyboard,
+            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.locked, !self.underSplash, !self.underGuide, !self.drawerTookKeyboard,
                !self.otherWindowInUse, !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
                 self.setKeyboardQuiet(quiet)
                 _ = self.term.becomeFirstResponder()
@@ -1799,7 +1799,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// The launch's splash hides the pane, or begins to open (`WindowPanes.setUnderSplash`). Hidden, the pane takes
     /// no key, text or paste, none of it is kept, and its program doesn't hear that it has the focus. What was typed
-    /// is said to be lost once the person sees the window (`WindowModel.lostKeys`).
+    /// is said to be lost once the person sees the window (`WindowModel.lostKeys`). Compose, where it is open or was asked
+    /// for, gets the keyboard only then.
     ///
     /// With a hardware keyboard the pane has the keyboard all the same, with its key bar unseen: the bar takes rows, and
     /// one that came only now would resize the pane on the computer as the person begins to read and type.
@@ -1814,7 +1815,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // An input method's text is typed too, though none of it was to be sent yet.
         if term.isComposing { windowPanes?.appWindow?.lostKeys() }
         if term.hasBegunTyping { term.letGoOfTyping() }
-        reclaimKeyboard()
+        guard term.isFirstResponder else { return reclaimKeyboard() }
+        // The keyboard owed to Compose is here already.
+        if let quiet = takeOwedKeyboard?(CACurrentMediaTime()) { setKeyboardQuiet(quiet) }
+        refocusComposeSoon()
     }
 
     /// A key went down under the splash; nil for text from elsewhere. One that would have typed nothing is no loss:
