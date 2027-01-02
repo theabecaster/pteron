@@ -1477,10 +1477,9 @@ public final class TerminalStream {
         if !answered {
             // `receive` hands out what came before that, then fails too and handles the drop. An `abort` now would
             // throw those messages away, and the RESUME ask for them again.
-            if watch.failed(number, until: now() + wakeGrace) {
-                check = nil
-                if !fence.isUp { raiseFence(quietly: true) }
-            }
+            watch.failed(until: now() + wakeGrace)
+            check = nil
+            if !fence.isUp { raiseFence(quietly: true) }
             return look()
         }
         if let check, number > check.after { self.check = nil }

@@ -192,12 +192,9 @@ struct SocketWatch {
         return reason
     }
 
-    /// This ping failed, and the socket with it. Nothing renews the time its reader has. False: nobody asked.
-    mutating func failed(_ number: Int, until end: Instant) -> Bool {
-        guard pings.contains(where: { $0.number == number }) else { return false }
-        gone = gone ?? end
-        return true
-    }
+    /// A ping that left on this socket failed, whatever it asked about, and the socket with it. Nothing renews the time
+    /// its reader has.
+    mutating func failed(until end: Instant) { gone = gone ?? end }
 
     /// The stream's own start took no longer than a ping would: what a first pong would have told of this socket.
     mutating func measured(_ trip: Duration) { shortest = trip }
@@ -213,8 +210,7 @@ struct SocketWatch {
         beginAnew(now)
     }
 
-    /// The app went to the background. What the socket answers there says nothing of the return. One whose ping failed
-    /// stays what it is.
+    /// The app went to the background. What the socket answers there says nothing of the return, but that a ping failed.
     mutating func wentAway() {
         isAway = true
         forget()
@@ -223,6 +219,8 @@ struct SocketWatch {
     mutating func cameBack(_ now: Instant) {
         guard isAway else { return }
         isAway = false
+        // Its reader had its time.
+        if gone != nil { gone = now }
         beginAnew(now)
     }
 

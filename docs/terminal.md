@@ -245,7 +245,8 @@ socket to a host whose control connection has no welcome; it waits on
     computer end the wait; the next start finds no connection and waits for it.
 - Back from the background the host calls `wake()`: the stream pings its data socket. A socket
   that fails is read to its end, 0.5 s at most whatever else comes or is asked, so the RESUME that follows
-  counts all that came. From the failure on no pong of it counts and no ping leaves, also after the background. One that
+  counts all that came. From the failure on no pong of it counts, no ping leaves and no Ctrl-C passes the fence. A ping
+  that fails while the app is in the background, or failed just before, has the socket dropped at once at the return. One that
   doesn't answer (half open after a suspension) has no deadline of its own: if the control connection gets no pong,
   the data socket is dropped with it; if it does, the data socket has 0.5 s more. Transient chips
   ("Reconnecting…") wait out the wake's grace (`ForegroundWake.grace`). The fence is up from the

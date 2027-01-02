@@ -870,24 +870,29 @@ final class StreamReturnTests: XCTestCase {
         }
     }
 
-    /// It failed just before the app left. Nothing that socket says later counts, and the return drops it at once.
+    /// It failed just before the app left, or while it was away. Nothing that socket says later counts, and the return
+    /// drops it at once, however soon.
     func testASocketWhosePingFailedIsStillGoneAfterTheBackground() async {
-        let link = FakeLink()
-        let (s, _, _) = await current(link)
-        link.sockets[0].pingPlan = .failAlone
-        s.wake()
-        await settle()
-        link.sockets[0].pingPlan = .held
-        s.control.enteredBackground()
-        pass(.seconds(5), s)
-        await settle()
-        XCTAssertFalse(link.sockets[0].aborted, "nothing is judged there")
-        let pings = link.sockets[0].pings
-        s.wake()
-        await settle()
-        XCTAssertTrue(link.sockets[0].aborted)
-        XCTAssertEqual(link.sockets[0].pings, pings)
-        XCTAssertTrue(s.isFenced)
+        for (failsAway, away) in [(false, Duration.seconds(5)), (false, .milliseconds(100)), (true, .milliseconds(100)), (true, .seconds(5))] {
+            let what = "failed in the background: \(failsAway), away for \(away)"
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            s.wake()
+            await settle()
+            if !failsAway { link.sockets[0].failPing() }
+            await settle()
+            s.control.enteredBackground()
+            if failsAway { link.sockets[0].failPing() }
+            pass(away, s)
+            await settle()
+            XCTAssertFalse(link.sockets[0].aborted, "nothing is judged there, \(what)")
+            let pings = link.sockets[0].pings
+            s.wake()
+            await settle()
+            XCTAssertTrue(link.sockets[0].aborted, what)
+            XCTAssertEqual(link.sockets[0].pings, pings, what)
+            XCTAssertTrue(s.isFenced, what)
+        }
     }
 
     func testALateControlPongMakesThePaneProveItself() async {

@@ -117,7 +117,8 @@ final class SocketWatchTests: XCTestCase {
         }
 
         mutating func fails(_ number: Int) {
-            XCTAssertTrue(watch.failed(number, until: now + Self.grace))
+            XCTAssertTrue(pings.contains { $0.number == number })
+            watch.failed(until: now + Self.grace)
             check = nil
         }
 
