@@ -80,10 +80,10 @@ final class TabsAheadTests: XCTestCase {
         XCTAssertEqual(loading, [], "they go with their session")
     }
 
-    func testASlowLinkLoadsTwo() async throws {
+    func testASlowLinkLoadsOne() async throws {
         try await open(["7", "8", "9"], slow: true)
         look()
-        XCTAssertEqual(loading, ["block:7", "block:8"])
+        XCTAssertEqual(loading, ["block:7"])
         XCTAssertTrue(ahead.wantsLink(of: rig.server), "the computer's own reads wait")
     }
 
@@ -99,12 +99,12 @@ final class TabsAheadTests: XCTestCase {
         look(after: 9)
         XCTAssertEqual(loading, [], "counted from the last one")
         look(after: 2)
-        XCTAssertEqual(loading, ["block:7", "block:8"])
+        XCTAssertEqual(loading, ["block:7"])
         ahead.typed(on: rig.server)
         look(after: 11)
         XCTAssertEqual(loading, [], "30 s now")
         look(after: 20)
-        XCTAssertEqual(loading, ["block:7", "block:8"], "a load that typing cut is no try of its pane")
+        XCTAssertEqual(loading, ["block:7"], "a load that typing cut is no try of its pane")
     }
 
     /// An agent is read with the keyboard up, and the next tab opened from there.
@@ -114,9 +114,9 @@ final class TabsAheadTests: XCTestCase {
         host.composeSlot.open = true
         NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
         look()
-        XCTAssertEqual(loading, ["block:7", "block:8"])
+        XCTAssertEqual(loading, ["block:7"])
         NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
-        XCTAssertEqual(loading, ["block:7", "block:8"])
+        XCTAssertEqual(loading, ["block:7"])
     }
 
     func testNothingStartsWithinThreeSecondsOfAKeyOnASlowLink() async throws {
@@ -158,8 +158,8 @@ final class TabsAheadTests: XCTestCase {
         XCTAssertEqual(loading, ["block:7"])
     }
 
-    /// The tab that is tapped goes on with its load. Nothing else loads beside it.
-    func testATapOnALoadingTabEndsTheOtherLoads() async throws {
+    /// The tab that is tapped goes on with its load. Nothing else begins beside it.
+    func testATapOnALoadingTabGoesOnAlone() async throws {
         try await open(["7", "8", "9"], slow: true)
         look()
         let tapped = try XCTUnwrap(pool.hostToShow(for: key("7")))
@@ -179,7 +179,7 @@ final class TabsAheadTests: XCTestCase {
         pool.onShows?(key("1a"))
         look(after: 2)
         look(after: 2)
-        XCTAssertEqual(loading, ["block:7", "block:8"])
+        XCTAssertEqual(loading, ["block:7"])
         for n in 1...3 {
             pool.onShows?(key("1a"))
             XCTAssertEqual(loading, [], "switch \(n)")
@@ -187,7 +187,7 @@ final class TabsAheadTests: XCTestCase {
             look(after: 0.9)
             XCTAssertEqual(loading, [], "switch \(n), within the second")
             look(after: 0.2)
-            XCTAssertEqual(loading, ["block:7", "block:8"], "after switch \(n)")
+            XCTAssertEqual(loading, ["block:7"], "after switch \(n)")
         }
     }
 

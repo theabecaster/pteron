@@ -29,13 +29,14 @@ final class AheadPolicyTests: XCTestCase {
         XCTAssertEqual(P.plan(facts(), under).load, ["7"])
     }
 
-    func testASlowLinkTakesTwoTheSmallOnesFirst() {
+    func testASlowLinkTakesOneAfterTheOtherTheSmallOnesFirst() {
         let slow = facts { $0.slow = true }
-        XCTAssertEqual(P.plan(slow, absent(4)).load, ["1", "2"])
+        XCTAssertEqual(P.plan(slow, absent(4)).load, ["1"])
         let known = [pane("long", snapshot: 2_000_000), pane("new"), pane("shell", snapshot: 16_000)]
-        XCTAssertEqual(P.plan(slow, known).load, ["shell", "long"])
+        XCTAssertEqual(P.plan(slow, known).load, ["shell"])
+        XCTAssertEqual(P.plan(slow, Array(known.dropLast())).load, ["long"], "then the likeliest")
         XCTAssertEqual(P.plan(facts(), known).load, ["long", "new", "shell"], "on a fast one the likeliest is first")
-        XCTAssertEqual(P.plan(slow, [pane("a", .loading), pane("b", .loading), pane("c")]).load, [])
+        XCTAssertEqual(P.plan(slow, [pane("a", .loading), pane("b")]).load, [])
     }
 
     // MARK: When nothing runs

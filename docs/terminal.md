@@ -683,12 +683,12 @@ is not a cold start.
     Never in the background or behind the lock, in Low Power Mode, in Low Data Mode or on a hot phone, for a server that takes no
     snapshot as the HELLO arrives (`RexAPI.snapshotAtHello`), or without a connection. Nothing is dialled for a computer that hasn't answered.
   - **On a fast link** six load at once, and typing or another tab ends none of them.
-  - **On a slow one** two, those known to be short first. What is under way stands in front of the next key, and a load that
-    is cut is lost whole: a RESUME inside it is refused. So a key, a paste, a message that is sent and another tab end all loads in their own
-    turn. A tab that was loading as it is opened goes on alone. Nothing begins within 3 s of a key; after typing cut a load,
+  - **On a slow one** one after the other, those known to be short first. What is under way stands in front of the next key, and a load that
+    is cut is lost whole: a RESUME inside it is refused. So a key, a paste, a message that is sent and another tab end it in their own
+    turn. A tab that was loading as it is opened goes on. Nothing begins within 3 s of a key; after typing cut a load,
     not until 10 s without one, then 30, then 60. Going to another tab makes that no shorter. The keyboard alone holds
     nothing back, nor does Compose before Send: people read an agent with the keyboard up, and go to the next tab from there.
-    A pane on screen that falls behind while something loads ends the loads and holds the next back as a key does.
+    A pane on screen that falls behind while something loads ends the load and holds the next back as a key does.
   - **One that writes too much** (`WarmPolicy.rateLimit`) parks as a warm pane does, and isn't gone on with until it is opened. Without a screen it is let go.
   - **A load that fails by itself twice in an hour** isn't tried again; one that was cut is, and counts as data.
     All loads together bringing less than 15 KB/s over 10 s end them on this connection.

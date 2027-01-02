@@ -5,9 +5,9 @@ import UIKit
 /// The rules alone: `TabsAhead` asks and acts.
 enum AheadPolicy {
     enum Limits {
-        /// Loads at the same time. On a slow link each one makes the next key and the next visit wait for what is under
-        /// way, and a load that is cut is lost whole.
-        static let atOnce = 6, atOnceSlow = 2
+        /// Loads at the same time. On a slow link one: the next key and the next visit wait for what is under way, longer
+        /// behind two, and a load that is cut is lost whole.
+        static let atOnce = 6, atOnceSlow = 1
         /// How often the load of a pane may fail by itself in an hour.
         static let tries = 2
         /// The person did nothing for this long, and on a slow link the tab they went to has been current for it.
