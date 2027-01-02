@@ -76,7 +76,10 @@ final class TabsAheadTests: XCTestCase {
 
     /// A pane that is loaded ahead and whole, on a link of the test's own.
     private func whole(_ block: String) async throws -> TerminalHost {
-        let (host, _) = scripted(block)
+        let source = GhosttyCore(cols: 80, rows: 24)
+        source.feed(Array("$ ".utf8))
+        source.sync()
+        let (host, _) = scripted(block, opening: [UInt8](try XCTUnwrap(source.encodeSnapshot())) + ScriptedEchoLink.resize(cols: 80, rows: 24))
         pool.openAhead(key(block)) { host }
         await wait("the screen of \(block)") { host.hasScreen }
         return host
@@ -225,6 +228,7 @@ final class TabsAheadTests: XCTestCase {
         pool.attach(c)
         return c
     }
+
     private func select(_ tab: String) {
         rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:\(tab)")
     }
@@ -463,11 +467,13 @@ final class TabsAheadTests: XCTestCase {
         look()
         let host = try XCTUnwrap(pool.hostToShow(for: key("7")))
         let view = PaneHostView(server: rig.server, sessionID: "session:1", blockID: "block:7", active: true, onFocus: {})
-        let page = UIHostingController(rootView: view.environment(rig.model.prefs).environment(pool))
+        // It is made together with the pane's view.
+        let made = Made()
+        let page = UIHostingController(rootView: ZStack { view; made }.environment(rig.model.prefs).environment(pool))
         page.view.frame = window.bounds
+        _ = page.sizeThatFits(in: window.bounds.size)
         page.view.layoutIfNeeded()
-        func made(_ v: UIView) -> Bool { v is PaneHostView.Container || v.subviews.contains(where: made) }
-        XCTAssertTrue(made(page.view))
+        XCTAssertGreaterThan(made.count.value, 0)
         XCTAssertNil(page.view.window)
         XCTAssertNil(host.superview)
         XCTAssertFalse(host.isActive)
@@ -490,4 +496,17 @@ final class TabsAheadTests: XCTestCase {
         XCTAssertEqual(loading, [])
         XCTAssertEqual(rig.fake.count("data.connect"), 0)
     }
+}
+
+/// A view of UIKit's that counts how often SwiftUI makes it.
+private struct Made: UIViewRepresentable {
+    final class Count { var value = 0 }
+    let count = Count()
+
+    func makeUIView(context: Context) -> UIView {
+        count.value += 1
+        return UIView()
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
 }
