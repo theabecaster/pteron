@@ -1,7 +1,7 @@
 import XCTest
 @testable import RexKit
 
-/// A pane's return to the front: the check of its data socket (`SocketCheck`), which alone says when
+/// A pane's return to the front: the question to its data socket (`SocketWatch`), which alone says when
 /// the pane is current, and the comparison with the frame that was kept on show meanwhile.
 @MainActor
 final class StreamReturnTests: XCTestCase {
@@ -43,6 +43,14 @@ final class StreamReturnTests: XCTestCase {
     }
 
     private func isDown(_ s: TerminalStream) async -> Bool { await eventually { !s.isFenced } }
+
+    /// The socket answers every ping from here on, until the fence is down.
+    private func answers(_ link: FakeLink, _ s: TerminalStream) async -> Bool {
+        await eventually {
+            while let socket = link.sockets.last, socket.waitingPings > 0 { socket.pong() }
+            return !s.isFenced
+        }
+    }
 
     // MARK: What lowers the fence
 
@@ -112,14 +120,14 @@ final class StreamReturnTests: XCTestCase {
         let (s, _, log) = await current(link)
         s.wake()
         await settle()
-        s.wakeTimeout = .milliseconds(2600)
-        log.held.insert(.milliseconds(2600))
+        pass(.seconds(1), s)
+        log.held.insert(.seconds(1))
         s.wake()
         await settle()
-        log.release(.milliseconds(2500))
+        log.release(s.wakeTimeout)
         await settle()
         XCTAssertFalse(link.sockets[0].aborted)
-        log.release(.milliseconds(2600))
+        log.release(.seconds(1))
         let dropped = await eventually { link.sockets[0].aborted }
         XCTAssertTrue(dropped)
     }
@@ -147,10 +155,10 @@ final class StreamReturnTests: XCTestCase {
         for meanwhile in ["nothing", "a byte", "another question", "nobody reads"] {
             let link = FakeLink()
             let (s, _, log) = await current(link)
-            if meanwhile == "nobody reads" { s.pauseReading() }
             link.sockets[0].pingPlan = .failAlone
             s.wake()
             await settle()
+            if meanwhile == "nobody reads" { s.pauseReading() }
             link.sockets[0].pingPlan = .held
             if meanwhile == "a byte" { link.sockets[0].push([0x61]) }
             if meanwhile == "another question" { link.connect() }
@@ -652,9 +660,9 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(link.sockets[0].pings, pings + 1)
     }
 
-    /// A snapshot that ends after a return shows that the socket works: silence behind it has the long
-    /// patience.
-    func testASnapshotsEndTakesOverTheReturnsCheck() async {
+    /// A snapshot that ends after a return is progress like any other: a socket that is silent behind it has the
+    /// return's short time, and the check isn't begun anew.
+    func testASnapshotsEndLeavesTheReturnsCheckAsItIs() async {
         let link = FakeLink()
         let (s, sink, log) = await current(link)
         s.restart()
@@ -664,11 +672,11 @@ final class StreamReturnTests: XCTestCase {
         await settle()
         link.sockets[1].push(Wire.opening)
         await settle()
-        // The wait that the return began.
+        // The wait that the return began, in the snapshot.
         log.release(typedLife)
         await settle()
         XCTAssertFalse(link.sockets[1].aborted)
-        log.release(longSilence)
+        log.release(s.wakeTimeout)
         let dropped = await eventually { link.sockets[1].aborted }
         XCTAssertTrue(dropped)
     }
@@ -681,13 +689,16 @@ final class StreamReturnTests: XCTestCase {
             link.disconnect()
             link.connect()
             await settle()
-            pass(.seconds(31), s)
+            pass(.seconds(25), s)
             // It lives, and never answers.
             link.sockets[0].push([0x61])
             await settle()
         }
-        XCTAssertFalse(link.sockets[0].aborted)
         log.release(longSilence)
+        await settle()
+        XCTAssertFalse(link.sockets[0].aborted)
+        // Ten seconds are left of it.
+        log.release(typedLife)
         let dropped = await eventually { link.sockets[0].aborted }
         XCTAssertTrue(dropped)
     }
@@ -812,6 +823,80 @@ final class StreamReturnTests: XCTestCase {
         }
     }
 
+    /// A message came before that connection was replaced, and its next one may take longer than the moment.
+    func testWhatCameBeforeAFreshWelcomeCountsForTheReturn() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        s.control.enteredBackground()
+        s.wake()
+        await settle()
+        link.sockets[0].push([0x61])
+        await settle()
+        s.control.wake()
+        link.connect()
+        await settle()
+        log.release(s.wakeGrace)
+        await settle()
+        XCTAssertFalse(link.sockets[0].aborted)
+        log.release(s.wakeTimeout)
+        let dropped = await eventually { link.sockets[0].aborted }
+        XCTAssertTrue(dropped, "silent since")
+    }
+
+    /// The screen is read on the control connection: that it came says nothing of the pane's socket.
+    func testAScreenReadGivesADeadSocketNoMoreTime() async {
+        for readFirst in [true, false] {
+            let link = FakeLink()
+            let (s, _, log) = await current(link)
+            link.replies["com.superlogical.terminal.size"] = ["columns": 80, "rows": 24]
+            link.replies["com.superlogical.terminal.format"] = ["content": "read"]
+            link.held = ["com.superlogical.terminal.format"]
+            s.snapshotRestoreFailed(of: s.snapshotSerial)
+            let asked = await eventually { link.waitingCount == 1 }
+            XCTAssertTrue(asked)
+            s.control.enteredBackground()
+            s.wake()
+            s.control.wake()
+            if readFirst { link.release() }
+            await settle()
+            link.connect()
+            await settle()
+            if !readFirst { link.release() }
+            await settle()
+            XCTAssertFalse(link.sockets[0].aborted, "read first: \(readFirst)")
+            log.release(s.wakeGrace)
+            let dropped = await eventually { link.sockets[0].aborted }
+            XCTAssertTrue(dropped, "read first: \(readFirst)")
+        }
+    }
+
+    /// It failed just before the app left, or while it was away. Nothing that socket says later counts, and the return
+    /// drops it at once, however soon.
+    func testASocketWhosePingFailedIsStillGoneAfterTheBackground() async {
+        for (failsAway, away) in [(false, Duration.seconds(5)), (false, .milliseconds(100)), (true, .milliseconds(100)), (true, .seconds(5))] {
+            let what = "failed in the background: \(failsAway), away for \(away)"
+            let link = FakeLink()
+            let (s, _, log) = await current(link)
+            // What is left of its reader's time after the shorter absence doesn't pass either.
+            log.held.insert(s.wakeGrace - .milliseconds(100))
+            s.wake()
+            await settle()
+            if !failsAway { link.sockets[0].failPing() }
+            await settle()
+            s.control.enteredBackground()
+            if failsAway { link.sockets[0].failPing() }
+            pass(away, s)
+            await settle()
+            XCTAssertFalse(link.sockets[0].aborted, "nothing is judged there, \(what)")
+            let pings = link.sockets[0].pings
+            s.wake()
+            await settle()
+            XCTAssertTrue(link.sockets[0].aborted, what)
+            XCTAssertEqual(link.sockets[0].pings, pings, what)
+            XCTAssertTrue(s.isFenced, what)
+        }
+    }
+
     func testALateControlPongMakesThePaneProveItself() async {
         let link = FakeLink()
         let (s, _, log) = await current(link)
@@ -823,7 +908,49 @@ final class StreamReturnTests: XCTestCase {
         link.sockets[0].pong()
         let sent = await eventually { link.written == ["x"] }
         XCTAssertTrue(sent)
-        // And one that can't.
+        // And one that can't, after the program answered that key: nothing typed is open.
+        link.sockets[0].push([0x78])
+        await settle()
+        s.controlLate()
+        await settle()
+        log.release(s.wakeTimeout)
+        let dropped = await eventually { link.sockets[0].aborted }
+        XCTAssertTrue(dropped)
+    }
+
+    /// The pane came back, or the connection did, a moment before the control connection's pong was late. The pong of
+    /// that question left before the program wrote one of its own: no key goes at a prompt that nobody has seen.
+    func testALateControlPongAsksAnOpenQuestionAfresh() async {
+        for isReturn in [true, false] {
+            notices = []
+            let link = FakeLink()
+            let (s, _, _) = await current(link)
+            pass(.seconds(11), s)
+            if isReturn { s.returnedWarm() } else { link.connect() }
+            await settle()
+            s.controlLate()
+            await settle()
+            s.send(text: "\r")
+            link.sockets[0].pong()
+            await settle()
+            XCTAssertEqual(link.written, [], "return: \(isReturn)")
+            link.sockets[0].push([0x3f])
+            await settle()
+            let down = await answers(link, s)
+            XCTAssertTrue(down, "return: \(isReturn)")
+            await settle()
+            XCTAssertEqual(link.written, [], "return: \(isReturn)")
+            XCTAssertEqual(notices, [.paneChanged], "return: \(isReturn)")
+        }
+    }
+
+    /// Nobody typed at it, so it has the short time of any check from then on.
+    func testALateControlPongFindsADeadSocketThatIsBeingAsked() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        pass(.seconds(11), s)
+        s.returnedWarm()
+        await settle()
         s.controlLate()
         await settle()
         log.release(s.wakeTimeout)
@@ -879,7 +1006,8 @@ final class StreamReturnTests: XCTestCase {
     /// The pong is there, or the fence down, before the key is let go or its press has left.
     func testAReleaseFollowsItsPressPastTheEndOfTheFlood() async {
         for fenceIsDown in [false, true] {
-            for pressIsOut in [false, true] {
+            // While the press is out the fence stays up.
+            for pressIsOut in fenceIsDown ? [false] : [false, true] {
                 notices = []
                 let what = "fence down: \(fenceIsDown), press out: \(pressIsOut)"
                 let link = FakeLink()
@@ -892,16 +1020,24 @@ final class StreamReturnTests: XCTestCase {
                 if pressIsOut { link.held = [Self.write] }
                 s.send(text: Self.press)
                 await settle()
-                await pongs(link)
+                if pressIsOut { link.sockets[0].pong() } else { await pongs(link) }
                 await settle()
                 XCTAssertTrue(s.isFenced, what)
                 if !fenceIsDown { s.send(text: Self.release) }
+                if pressIsOut {
+                    link.held = []
+                    link.release()
+                    await settle()
+                    XCTAssertTrue(s.isFenced, what)
+                    while link.sockets[0].waitingPings > 0 {
+                        link.sockets[0].pong()
+                        await settle()
+                    }
+                }
                 log.release(s.fence.timing.quiet)
                 let down = await isDown(s)
                 XCTAssertTrue(down, what)
                 if fenceIsDown { s.send(text: Self.release) }
-                link.held = []
-                if pressIsOut { link.release() }
                 await settle()
                 XCTAssertEqual(link.written, [Self.press, Self.release], what)
                 XCTAssertEqual(notices, [], what)
@@ -1019,6 +1155,39 @@ final class StreamReturnTests: XCTestCase {
         XCTAssertEqual(link.written.joined(), String(repeating: Self.press + Self.release, count: 2), "the check is that old, and here is the connection")
     }
 
+    /// No pong can come any more, though the socket's reader hasn't said so yet: a Ctrl-C waits like any key then, also
+    /// one that was let past before and waits behind a write, and also once another socket carries the stream.
+    func testCtrlCDoesNotPassASocketWhosePingFailed() async {
+        for waitsBehindAWrite in [false, true] {
+            let what = "behind a write: \(waitsBehindAWrite)"
+            let link = FakeLink()
+            let (s, _) = await flooded(link)
+            if waitsBehindAWrite {
+                link.held = [Self.write]
+                s.send(text: "\u{3}")
+                await settle()
+                s.send(text: Self.press)
+            }
+            link.sockets[0].failPing()
+            await settle()
+            if waitsBehindAWrite {
+                link.held = []
+                link.release()
+            } else {
+                s.send(text: Self.press)
+            }
+            await settle()
+            let before = waitsBehindAWrite ? ["\u{3}"] : []
+            XCTAssertEqual(link.written, before, what)
+            XCTAssertFalse(link.sockets[0].aborted, "its reader has its time, \(what)")
+            logs.last?.release(s.wakeGrace)
+            let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].isResume }
+            XCTAssertTrue(resumed, what)
+            await settle()
+            XCTAssertEqual(link.written, before, what)
+        }
+    }
+
     // MARK: The frame kept on show
 
     private enum Typed: CaseIterable { case held, queued }
@@ -1057,8 +1226,7 @@ final class StreamReturnTests: XCTestCase {
             let asked = await eventually { link.sockets[1].pings == 1 }
             XCTAssertTrue(asked)
         }
-        link.sockets.last?.pong()
-        let down = await isDown(s)
+        let down = await answers(link, s)
         XCTAssertTrue(down)
         await settle()
         return (link, sink)
@@ -1096,8 +1264,7 @@ final class StreamReturnTests: XCTestCase {
         link.held = []
         link.release()
         await settle()
-        link.sockets[0].pong()
-        let down = await isDown(s)
+        let down = await answers(link, s)
         XCTAssertTrue(down)
         await settle()
         XCTAssertEqual(link.written, ["a", "x"])

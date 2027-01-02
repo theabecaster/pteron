@@ -201,14 +201,25 @@ final class WeakFenceTests: XCTestCase {
     /// Ctrl-C alone gets through once the pong has been out for a second under output: after a replay,
     /// a return and a lost control connection, and where the messages come more than a second apart.
     func testCtrlCPassesAFloodAndNothingElseDoes() async {
-        enum After: CaseIterable { case park, wake, reconnect }
+        // One is whole within a return's 2.5 s on the slower link too.
+        await ctrlCPassesAFlood(of: 12_000) { _, _ in true }
+    }
+
+    /// The same with larger messages. On the slower link a return's patience ends before one of them is whole, and
+    /// the socket with it, as it always did.
+    func testCtrlCPassesAFloodOfLargerMessages() async {
+        await ctrlCPassesAFlood(of: 20_000) { after, shape in after != .wake || shape.rate > LinkShape.weak.rate }
+    }
+
+    private enum After: CaseIterable { case park, wake, reconnect }
+
+    private func ctrlCPassesAFlood(of messageBytes: Int, where applies: (After, LinkShape) -> Bool) async {
         for after in After.allCases {
-            for shape in [LinkShape.threeG, .weak] {
-                let what = "\(after), \(shape.rate) bytes a second"
+            for shape in [LinkShape.threeG, .weak] where applies(after, shape) {
+                let what = "\(after), \(shape.rate) bytes a second, messages of \(messageBytes)"
                 let rig = WeakRig(.sockets, shape)
                 await rig.start(history: 1000)
-                // One is whole within a return's 2.5 s on the slower link too.
-                rig.server.messageBytes = 12_000
+                rig.server.messageBytes = messageBytes
                 let flood = 1_000_000
                 switch after {
                 case .park: _ = await comeBack(rig, missed: flood)

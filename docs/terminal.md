@@ -233,9 +233,10 @@ socket to a host whose control connection has no welcome; it waits on
   of the current path: 10 s on Wi-Fi, 15 s on cellular (`RexControl.dataHandshakeWait`,
   `HandshakeClock`). Over SSH it starts again while the connection's bytes come, up to
   60 s in all (`ProgressWait`). A handshake has one end, set in one turn: the answer, the deadline, or
-  the stream moving on (`park`, `stop`, `restart`, the background). What comes second does nothing.
-  - The deadline always ends the socket, also one that nobody else holds any more, and the wait for it
-    (`HandshakeClock`). A `send` that the system never answers ends with its socket (`SendWaits`), so
+  the stream moving on (`park`, `stop`, `restart`, the background, a dead host). What comes second does nothing.
+  - Each end but the answer ends the socket, also one that nobody else holds any more, and the wait for it
+    (`HandshakeClock.endSocket`): a RESUME's is dropped and a HELLO's is closed, whoever ends it, and once. An
+    answer that the stream hasn't taken yet leaves the socket to the clock, so the stream can still move on. A `send` that the system never answers ends with its socket (`SendWaits`), so
     it holds neither the stream nor the socket.
   - A RESUME with no answer is dropped without a status 1000 close, so the server keeps the
     stream and the token stays good; the fence is already up. The stream asks the control
@@ -250,7 +251,8 @@ socket to a host whose control connection has no welcome; it waits on
     After the return the stream waits for the control connection's verdict; its next handshake
     has its own deadline.
   - A file's socket (`FileUploader`, `FileDownloader`) and a tunnel's connection
-    (`TunnelSession.open`) have the same deadline: no answer is a lost connection.
+    (`TunnelSession.open`) have the same deadline: no answer is a lost connection. A tunnel's WELCOME and
+    its deadline are one of the two as well, whichever is first.
 - `stop()`, `park()`, `restart()` and a newer start end whatever was waiting.
 - `resync()` (a fresh stream, for its snapshot) does nothing while a start is under way or owed.
 - **A ticket refused with `conflict`** right after a reconnect (the app hasn't attached the session
@@ -269,65 +271,90 @@ socket to a host whose control connection has no welcome; it waits on
     computer end the wait; the next start finds no connection and waits for it.
 - Back from the background the host calls `wake()`: the stream pings its data socket. A socket
   that fails is read to its end, 0.5 s at most whatever else comes or is asked, so the RESUME that follows
-  counts all that came. One that
+  counts all that came. From the failure on no pong of it counts, no ping leaves and no Ctrl-C passes the fence. A ping
+  that fails while the app is in the background, or failed just before, has the socket dropped at once at the return. One that
   doesn't answer (half open after a suspension) has no deadline of its own: if the control connection gets no pong,
   the data socket is dropped with it; if it does, the data socket has 0.5 s more. Transient chips
   ("Reconnecting…") wait out the wake's grace (`ForegroundWake.grace`). The fence is up from the
   wake until the socket has answered and the stream is quiet.
+  - **One small check says all of this** (`WakeCheck`): its own ping leaves at once, whatever is still out, and it
+    ends with that ping's pong, the drop, another socket or the background. What was typed, a screen read, a snapshot's
+    end or a replaced control connection neither begins it anew nor ends it. They may ask for a later pong before the
+    fence comes down (The catch-up fence, below).
   - **Its own bytes keep it.** The pong comes behind all output already on the way, which on a slow
     link takes far longer than those waits. A socket that delivered since the last look has 2.5 s
-    more, until the check's end (`TerminalStream.judge`); then it is dropped, and the RESUME goes on.
+    more, for a minute in all (`SocketWatch.life`); then it is dropped, and the RESUME goes on. What came
+    before the control connection's answer counts at the first look.
+  - **Over SSH the connection's bytes keep it too**, for its pong waits behind what comes for the other panes. Only
+    those after the control connection's answer count, so on a quiet connection a dead channel has the 0.5 s.
   - **A snapshot is silent between its messages.** Rex cuts it every 65,536 bytes, and URLSession
     shows a message only when it is whole: 8 s each at 8 KB/s. While one is under way each of those
-    waits is the connect deadline, 10 s (15 s on cellular) (`TerminalStream.patience`).
-  - While reading is paused no pong can come: the wait starts over when reading goes on.
-  - Each return begins a check of its own: an older one's pong or wait says nothing about it, and a
+    waits is the connect deadline, 10 s (15 s on cellular) (`TerminalStream.silence`).
+  - While reading is paused no pong can come: no ping leaves, and the wait starts over when reading goes on. The
+    pause is no part of the minute.
+  - Each return asks anew: an older one's pong says nothing about it, and a
     pong that comes while the app is away again lowers no fence. A pane that nobody shows is
-    checked too, once the control connection has given its verdict.
-  - A control connection that is replaced before its verdict settles the check too: the 0.5 s start.
+    checked too, once the control connection has given its verdict, if its socket was being asked as the app left.
+  - A control connection that is replaced before its verdict gives it too: the 0.5 s start.
+  - Typed text that nothing came after has its own, longer time (below), which a late control pong leaves as it is.
+    At a return the check alone counts, whatever was typed before. Where the control connection's answer came before
+    the pane, the socket has 2.5 s.
   - If the server started a new client, the old one's data socket is dropped at the welcome, behind
     the fence, even one that has answered: its stream is over.
   - The pong is asked for behind the messages (`StreamSocket.pingBehindMessages`): it counts once
     everything before it was read and used.
 - When a ping of the control connection is late and waits on only because other sockets deliver,
   each pane checks its own socket in the same way (`TerminalStream.controlLate`), behind the fence.
-  Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one that is
-  being checked already.
-- **A data socket that died while the control connection works** is found by typing
-  (`TerminalStream.silenceStep`). One timer starts when the control connection has answered a write
-  of typed text and the data socket has brought nothing since the text left. Reports and focus reports
-  start none, and neither does text of more than 1 KB, whose own way may be long. Any byte ends the
-  watch, and so do another check, the background, a park and a stop.
+  Not a pane whose snapshot or screen read is under way (it is fenced for that), nor one whose check is open. Any other
+  open question is asked afresh: its pong may have left before a prompt that is still on its way. A socket that was
+  typed at keeps the longer time it has, any other has the 2.5 s from then on.
+- **A data socket that died while the control connection works** is found by typing. The
+  watch begins when the control connection has answered a write of typed text, of any length, and the data
+  socket has brought nothing since the text left. Between the pieces of a long paste it waits for the last answer;
+  a next key that is out by then doesn't put it off. A report is nothing typed. The watch ends with any byte, or with the pong of a ping that left after the
+  answer, and with nothing else.
   1. Nothing came for 3 s, or for 6 of the link's round trips if that is longer: one ping on the
      data socket, and no fence. Most often the program has nothing to say, as at a password prompt,
-     and the pong ends the matter. From this ping on the socket has the patience of any check, 20 s
-     (30 s on cellular), and more where several panes share the link (The catch-up fence, below).
+     and the pong ends the matter. From this ping on the socket has 20 s (30 s on cellular), and more
+     where several panes share the link (The catch-up fence, below).
   2. No pong for as long again: the quiet fence goes up, so nothing more is typed blind (about 6 s
-     after the key), and a second ping goes with it. Only a pong to a ping that left after the fence
-     went up, and after the answer to the last write, lowers it: an older one may have passed a
-     prompt that the program wrote since. The control connection is asked too, once.
-  3. 10 s after the first ping the socket is dropped, and its patience cut short, only where nothing
-     else explains the silence (`RexControl.carriesOnly`): the link was measured to be fast, this is
-     the connection's only live stream, no call is out, nothing shares the connection (so not over
-     SSH), and the control connection answered within a round trip and 150 ms. A message shows
-     nothing before it is whole, and after an outage each connection recovers in its own time.
+     after the key), and a second ping goes with it. An older one's pong may have passed a
+     prompt that the program wrote since. No third one follows: a socket delivers in order, so where a ping has no
+     pong, a later one gets none sooner.
+  3. Still nothing when its time is over: the socket is dropped, about 23 s after the key. Nothing proves a
+     dead one sooner. A message shows nothing before it is whole, which takes 8 s at 8 KB/s and longer where
+     others share the link, and after an outage each connection recovers in its own time.
+  4. Bytes that come behind the fence keep the socket for as long as they come.
 
   Text that is still out is the control connection's to ask after: 5 s without an answer (10 s on
-  cellular), and it pings. Over HTTPS the pane's socket is pinged with it
-  (`TerminalStream.showLife`): after a gap of ten seconds that one may recover first, and its pong
-  gives the control connection's the time to come.
+  cellular), and it pings. The pane's socket isn't asked then.
 
-  While reading is paused nothing is asked or judged, and the watch starts over when it goes on. The
+  While reading is paused nothing is asked or judged, and the watch starts over when it goes on. Going on without a
+  pause changes nothing. The
   text that began it was written once and is never written again. Where programs answer, this costs
-  one sleeping task and no packet.
+  no packet.
+- **A socket that was given up has no more say** (`TerminalStream.drop`): from that turn on the stream isn't live and
+  its fence is up, and no pong, ping or answer of a write counts for it, though its reader may hear of the end later.
+- **Known, and not built:**
+  - A data socket that dies at rest while the control connection works is found only once somebody types or the pane
+    comes back: who only watches an agent sees an old screen.
+  - Over SSH a snapshot whose channel stopped is kept for as long as the connection's other channels bring something.
+  - A return can drop a healthy socket on a very slow link over HTTPS: nothing shows of a message that is still
+    under way, and one can take longer than the check's waits, or, where several panes load, than a snapshot's 10 s
+    (15 s on cellular).
+  - Over SSH a channel that is dead alone, on a connection that still brings bytes, is kept for the whole minute
+    after a return.
+  - So can a large answer on the control connection beside two panes' messages: only the panes are counted.
+  - A single key that never left is not said to be lost if the pane was left before that was known.
+  - A tunnel's connection that was let through can still be dialled a moment after the host died.
 - **Rex refuses the RESUME of a socket that swallowed output** (REJECT `0x03`, seen with Rex 1.0.1):
   it keeps what a stream says while no socket is there, but not what it had already sent. So a dead
   socket on which the program answered costs a fresh start, with its snapshot, and one that swallowed
   nothing doesn't.
-- **A snapshot that falls silent** is watched from the WELCOME to its end by one timer
-  (`TerminalStream.snapshotStep`), and nothing is asked: a pong would come behind the message under
-  way. Nothing for 30 s (45 s on cellular), times the number of streams of this connection that load at
-  that moment, drops the socket: four messages of 64 KB at once take 32 s at 8 KB/s. Then a RESUME
+- **A snapshot that falls silent** is watched from the WELCOME to its end, and nothing is asked: a pong
+  would come behind the message under way. Nothing for 30 s (45 s on cellular), times the number of this
+  connection's live streams, drops the socket: four panes with a message of 64 KB each, be it history or
+  output, take 32 s at 8 KB/s. Then a RESUME
   follows, or the fresh start after its refusal. Any message starts the time over, and over SSH any byte of the link. It doesn't run while reading is paused,
   nor in the background.
 - When the control socket gets no answer (a missed pong, a timeout), every data socket to the
@@ -415,27 +442,39 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
       is held until then (`SocketOpening`). Over SSH the time counts from before the channel opens, and the pong
       decides more often.
   - **Ctrl-C** alone passes the fence before that. A pane that never pauses can have megabytes in front of
-    the pong, so once the check is a second old, output came and the control connection is up, Ctrl-C goes
+    the pong, so once the question is a second old, output came, no ping of the socket failed and the control connection is up, Ctrl-C goes
     (`TerminalStream.letPast`), pressed once or many times, with those that wait already. What else was typed before it is dropped, with
     the notice. A long replay looks the same, so nothing else goes: it may end in a question.
     - It is known in each form the app writes it in (`InterruptKey`): `03`, `CSI 99;5u` with its event
       types, Caps Lock, Num Lock and other layouts, and `CSI 27;5;99~`. Not with Shift, Alt or Command, nor in a
       paste or a message from Compose, whatever that holds.
-    - The permission is for that fence, and ends with the next boundary, without the connection and under a picture:
+    - The permission is for that fence, and ends with the next boundary, with a ping that failed, without the connection and under a picture:
       a Ctrl-C that still waits behind a write then waits like any key, and one that had its turn and has not left
       is dropped. A new client, a restart, a picture and a closed pane drop it.
     - Its release (`CSI 99;5:3u`) shares its press's fate: it goes right behind one that passed, waits with one
       that waits, and is left out when that was dropped, however many boundaries come before it.
-  - **One check** asks (`SocketCheck`). A new boundary puts its question in place of the last one, and
-    only a return begins a new check. Its end is set as it begins, 60 s later, whatever comes and however
-    often it is asked again. Only the check after typed text has no end while the socket's own bytes come:
+  - **What is known of the socket is in one place** (`SocketWatch`, which has no timer, no socket and no clock), but
+    for how long a silent one is kept at a return (`WakeCheck`, above):
+    whether typed text is out, since when answered text has nothing behind it, the pings without a pong, and the
+    time at which the socket counts as dead. Events only change that: text leaves or is answered, bytes, a pong,
+    another route, reading paused or going on, the background, a return, a boundary. After each of them
+    `SocketWatch.next` says what follows, a ping, the fence, a drop or nothing, and when to ask again; the stream
+    does it, and sets its one timer for that time (`TerminalStream.look`). A ping asks once more, in the turn in
+    which it leaves, whether it still may.
+  - **One rule lowers the fence** for every boundary: the pong of a ping that left after it, and after the
+    answer to the last typed text, with no typed text out. What the text does to the screen comes behind its
+    answer, or a moment after it.
+  - **A minute** is the most a question lasts, whatever comes and however often it is asked again, and only a
+    return, a late control pong or the end of a pause begins a new one. Only after typed text it has no end while the socket's own bytes come:
     Rex refuses the RESUME of a socket dropped with output on its way, and the whole history would come
     again.
   - **A socket that stays silent** is dropped, and a RESUME follows. At a return that is after the short
     waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
-    connect deadline (20 s, 30 s on cellular), for every two live streams of the connection: panes that
-    share a slow link can each have a message of 65,536 bytes under way, 8 s at 8 KB/s, of which nothing
-    shows before it is whole. Over SSH the pong waits behind
+    connect deadline (20 s, 30 s on cellular). Only a socket that was typed at, or whose
+    RESUME has brought nothing but the WELCOME, has that
+    for every two live streams of the connection: panes that share a slow link can each have a message of
+    65,536 bytes under way, 8 s at 8 KB/s, of which nothing shows before it is whole. Streams that go live later
+    count too, from the start of that time (each tells the others: `RexControl.streamWentLive`), and it gets no shorter as they end. Over SSH the pong waits behind
     everything the computer sends, and those bytes count as life.
   - What is left: the program may have written in the last round trip, as for any key typed on that
     link, or in the 150 ms before a pong, or longer ago where a pane wrote through three pongs. A ping
@@ -679,8 +718,10 @@ is not a cold start.
     nothing came for 10 s or more, its socket may have died unseen: it is asked behind a quiet fence
     (`TerminalStream.returnedWarm`), which a key typed at once waits out for one round trip. Typed
     text that is already being asked after gets that fence and a ping of this return. A pong counts as
-    a byte, so the next return soon after asks nothing. A dead socket is dropped as for typed text
-    (Reconnect). A
+    a byte, so the next return soon after asks nothing. What the control connection hears is no sign of this
+    socket, and while reading is paused the ping waits behind the fence until it goes on. Coming back is nothing typed: a dead socket is dropped
+    after twice the connect deadline (The catch-up fence), however many panes there are. It can keep a dead control
+    connection too: the pong of a return right after that connection's ping left counts as life, up to 12 s more. A
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
