@@ -850,8 +850,9 @@ public final class TerminalStream {
     }
     public var isClaimPending: Bool { fence.claimPending }
 
-    /// The host's resize was answered while the fence is up: the program may redraw for it, and
-    /// the fence waits for that (`CatchUpFence.expectRedraw`), until the stream shows that no size changed.
+    /// The host's resize was answered while the fence is up or the pane is parked: the program may redraw for it, and
+    /// the fence, or the one of the return, waits for that (`CatchUpFence.expectRedraw`), until the
+    /// stream shows that no size changed.
     public func resizedBehindFence(cols: Int, rows: Int) {
         claimEnded = now()
         answered = (claims, cols, rows)
@@ -863,7 +864,7 @@ public final class TerminalStream {
     private var sizeMoved = false
     /// Counts the sizes the host asked for.
     private var claims = 0
-    /// The last of them that was answered behind a fence, and its grid.
+    /// The last of them that was answered behind a fence or in the park, and its grid.
     private var answered: (claim: Int, cols: Int, rows: Int)?
 
     /// A shell redraws only for another size, and a stream that goes on says every change of it, in order and before

@@ -2849,8 +2849,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if claim.resizeLeftOut { ownResizeSeen = true } else if holdsForCatchUp { resizedUnderHold = true }
         // A resize that went out behind the fence makes the program redraw, even where the
         // stream can't show the size changing (a fresh stream's snapshot has the new size): the
-        // fence waits for that redraw, and the screen holds still until it is over.
-        if !claim.resizeLeftOut, stream.isFenced { stream.resizedBehindFence(cols: cols, rows: rows) }
+        // fence waits for that redraw, and the screen holds still until it is over. For a parked
+        // pane that is the fence of its return, which finds the size in place and claims nothing.
+        if !claim.resizeLeftOut, stream.isFenced || isParked { stream.resizedBehindFence(cols: cols, rows: rows) }
         // A newer size that still settles is on its way.
         stream.setClaimPending(claim.isSettling)
         // Answered is not applied: a resize the server keeps for later leaves the pane at

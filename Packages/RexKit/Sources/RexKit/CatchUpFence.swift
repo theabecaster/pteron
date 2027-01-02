@@ -150,8 +150,8 @@ final class CatchUpFence {
         hasLeftScreen = false
         moves = false
         echoed = false
-        // A redraw that was still waited for as the pane parked is due until the same moment.
-        resized = redrawMayBegin
+        // A redraw that was waited for as the pane parked, or since then, is due until the same moment.
+        resized = exact && redrawMayBegin
         redrawing = false
         onShow?()
         noteActivity()
@@ -211,8 +211,13 @@ final class CatchUpFence {
 
     /// Our resize was applied while the fence is up and may have changed the size, though the
     /// stream can't show it: a fresh stream's snapshot already has the new size, and the
-    /// program's redraw comes after it. Waits for that redraw as for one the echo showed.
+    /// program's redraw comes after it. Waits for that redraw as for one the echo showed. Applied while the pane is
+    /// parked, with no fence: the next one waits for what is left of the time (`show`).
     func expectRedraw() {
+        guard isUp else {
+            (resized, redrawing) = (true, false)
+            return waitForRedraw()
+        }
         guard !resized else {
             if !redrawing { waitForRedraw() }
             return

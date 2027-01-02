@@ -7,6 +7,8 @@ import XCTest
 @MainActor
 final class PaneParkTests: XCTestCase {
     private var window: UIWindow!
+    /// The hosts hold their pool weakly.
+    private var keptPools: [TerminalHostPool] = []
 
     override func setUp() async throws {
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
@@ -17,6 +19,7 @@ final class PaneParkTests: XCTestCase {
     override func tearDown() async throws {
         window.isHidden = true
         window = nil
+        keptPools = []
     }
 
     private func pause(_ seconds: TimeInterval) {
@@ -940,26 +943,36 @@ final class PaneParkTests: XCTestCase {
         }
     }
 
-    /// A tab whose history comes anew is left for another in the middle of it and opened again: it shows its old screen
-    /// meanwhile, holds nothing of what was cut, and comes back with its history, its claim and its held input whole.
-    func testATabThatIsLeftInTheMiddleOfItsLoadAndOpenedAgainIsWhole() async throws {
+    /// On a slow link a fitted pane on screen, claimed and with its history, and another that is not shown yet. Every
+    /// fresh start of the first gets `ready` of its snapshot, and the test delivers `rest`.
+    private func fittedAndCurrent(_ transport: FakeFitTransport) async throws
+        -> (pane: TerminalHost, other: TerminalHost, link: ScriptedEchoLink, ready: [UInt8], rest: [UInt8]) {
         let source = GhosttyCore(cols: 40, rows: 10)
         source.feed(Array(((0..<500).map { "line \($0)\r\n" }.joined() + "$ ").utf8))
         source.sync()
         let cut = try cutAtReady(try XCTUnwrap(source.encodeSnapshot()))
         let link = ScriptedEchoLink(writeDelay: .zero, opening: cut.ready) { _ in await Task.yield() }
-        let pool = warmPool(), transport = FakeFitTransport()
+        let pool = warmPool()
+        keptPools.append(pool)
         let a = pooledHost(pool, key(1), transport: transport, sizing: .fit, trip: 0.3, link: link)
         let b = pooledHost(pool, key(2), trip: 0.3)
         a.leaveTiming = TerminalHost.LeaveTiming(settle: 30, claimGrace: 30, backgroundGrace: 0)
-        var notices: [TerminalStream.Notice] = []
-        a.stream.onFenceNotice = { notices.append($0) }
         show(a)
         await eventually { a.snapshot.count > 0 && transport.calls.count == 2 }
         let size = try XCTUnwrap(a.claimWanted)
         let rest = cut.rest + Array("\u{1b}_rex1;1;{\"type\":\"resize\",\"cols\":\(size.cols),\"rows\":\(size.rows)}\u{1b}\\".utf8)
         link.deliver(rest)
         await eventually { a.stream.isCurrent && a.hasScreen }
+        return (a, b, link, cut.ready, rest)
+    }
+
+    /// A tab whose history comes anew is left for another in the middle of it and opened again: it shows its old screen
+    /// meanwhile, holds nothing of what was cut, and comes back with its history, its claim and its held input whole.
+    func testATabThatIsLeftInTheMiddleOfItsLoadAndOpenedAgainIsWhole() async throws {
+        let transport = FakeFitTransport()
+        let (a, b, link, cut, rest) = try await fittedAndCurrent(transport)
+        var notices: [TerminalStream.Notice] = []
+        a.stream.onFenceNotice = { notices.append($0) }
         a.term.core.sync()
         let shown = a.term.core.rowText(0)
         XCTAssertTrue(shown.hasPrefix("line "), shown)
@@ -985,11 +998,51 @@ final class PaneParkTests: XCTestCase {
         await eventually { a.stream.isCurrent }
         XCTAssertTrue(a.stream.isCurrent)
         a.term.core.sync()
-        XCTAssertEqual(a.term.core.encodeSnapshot().map { $0.count > cut.ready.count }, true, "the history is there")
+        XCTAssertEqual(a.term.core.encodeSnapshot().map { $0.count > cut.count }, true, "the history is there")
         XCTAssertFalse(transport.calls.contains("disown"), "its size stayed for the grace")
         XCTAssertFalse(link.written.contains("lost"))
         XCTAssertLessThanOrEqual(link.written.filter { $0 == "k" }.count, 1)
         XCTAssertEqual(link.written.contains("k"), notices.count == 1, "sent, or said to be dropped")
+        for host in [a, b] { host.evict() }
+    }
+
+    /// The computer had the pane, and its claim's resize is answered only once the tab was left in the middle of its load.
+    /// Back at once the size fits, so nothing is claimed, and the snapshot says that size: only the answer told of a redraw.
+    func testAResizeAnsweredWhileThePaneIsParkedHoldsItsKeysForTheRedraw() async throws {
+        let transport = FakeFitTransport()
+        let (a, b, link, _, rest) = try await fittedAndCurrent(transport)
+        a.leaveTiming.claimGrace = 0.02
+        a.removeFromSuperview()
+        await eventually { transport.log.last == "disown done" }
+        a.stream.restart()
+        await eventually { a.snapshot.count > 0 }
+        transport.held = ["resize"]
+        show(a)
+        await eventually { transport.waitingKinds == ["resize"] }
+        let calls = transport.calls
+        a.leaveTiming.claimGrace = 30
+        a.removeFromSuperview()
+        show(b)
+        b.stream.onOpening?()
+        XCTAssertTrue(a.isParked)
+        // Long, so that a crowded machine doesn't end it.
+        (a.stream.fence.timing.redrawStart, a.stream.fence.timing.redrawCap) = (.seconds(60), .seconds(60))
+        transport.finish("resize")
+        await settleMainActor()
+
+        b.removeFromSuperview()
+        show(a)
+        a.stream.send(text: "k")
+        await eventually { a.snapshot.count > 0 }
+        link.deliver(rest)
+        await eventually { !a.stream.loadsHistory }
+        let early = await within(0.6) { a.stream.isCurrent }
+        XCTAssertFalse(early, "the redraw has not begun")
+        XCTAssertFalse(link.written.contains("k"))
+        XCTAssertEqual(transport.calls, calls, "nothing is claimed for a size that fits")
+        link.deliver(Array("redrawn".utf8))
+        await eventually { a.stream.isCurrent }
+        XCTAssertTrue(a.stream.isCurrent)
         for host in [a, b] { host.evict() }
     }
 

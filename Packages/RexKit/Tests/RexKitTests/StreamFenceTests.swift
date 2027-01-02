@@ -825,10 +825,10 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertTrue(s.awaitsRedraw)
     }
 
-    /// Left while its screen loads anew and the claim's answer is in, and back at once. The size fits, so nothing is
-    /// claimed, and the fresh snapshot says that same size.
+    /// Left while its screen loads anew, with the claim's answer in before or after, and back at once. The size fits, so
+    /// nothing is claimed, and the fresh snapshot says that same size.
     func testAReturnWithNoClaimWaitsForTheRedrawUntilTheSameMoment() async {
-        for passed in [false, true] {
+        for (passed, answeredParked) in [(false, false), (true, false), (false, true), (true, true)] {
             let link = FakeLink()
             let (s, sink, log) = await current(link)
             sink.screenItHeld = true
@@ -840,17 +840,19 @@ final class StreamFenceTests: XCTestCase {
             XCTAssertTrue(fresh)
             link.sockets[1].push(Snapshots.envelope)
             s.setClaimPending(true)
-            s.resizedBehindFence(cols: 80, rows: 24)
+            if !answeredParked { s.resizedBehindFence(cols: 80, rows: 24) }
             s.setClaimPending(false)
             await settle()
-            XCTAssertTrue(s.awaitsRedraw)
+            XCTAssertEqual(s.awaitsRedraw, !answeredParked)
             s.park()
+            if answeredParked { s.resizedBehindFence(cols: 80, rows: 24) }
+            await settle()
             if passed { log.release(start) }
             await settle()
             s.unpark()
             let again = await eventually { link.sockets.count == 3 && link.sockets[2].isHello && s.isLive }
             XCTAssertTrue(again)
-            XCTAssertEqual(s.awaitsRedraw, !passed)
+            XCTAssertEqual(s.awaitsRedraw, !passed, "answered parked: \(answeredParked)")
             s.send(text: "k")
             link.sockets[2].push(Wire.opening)
             await settle()
@@ -860,9 +862,42 @@ final class StreamFenceTests: XCTestCase {
                 log.release(start)
             }
             let down = await eventually { !s.isFenced }
-            XCTAssertTrue(down, "passed: \(passed)")
+            XCTAssertTrue(down, "passed: \(passed), answered parked: \(answeredParked)")
             XCTAssertEqual(log.asked.filter { $0 == start }.count, 1, "the same 700 ms")
             s.stop()
+        }
+    }
+
+    /// A RESUME says every size there was, so its pong ends the wait here too.
+    func testAResizeAnsweredInTheParkThatChangedNoSizeHoldsNoReturn() async {
+        let link = FakeLink()
+        let (s, sink, log) = await current(link)
+        sink.screenItHeld = true
+        log.held.formUnion([s.fence.timing.redrawStart, s.fence.timing.redrawCap])
+        s.setClaimPending(true)
+        s.setClaimPending(false)
+        s.park()
+        s.resizedBehindFence(cols: 80, rows: 24)
+        link.plans = [.silent]
+        s.unpark()
+        let resumed = await eventually { link.sockets.count == 2 && link.sockets[1].isResume }
+        XCTAssertTrue(resumed)
+        s.send(text: "k")
+        link.sockets[1].push(FakeLink.welcome())
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        XCTAssertEqual(link.written, ["k"])
+    }
+
+    /// A pane that opens holds nothing still, also where its resize was answered before it came back.
+    func testAResizeAnsweredWithNoFenceIsWaitedForOnlyOverAScreen() {
+        for screen in [false, true] {
+            let fence = CatchUpFence()
+            fence.expectRedraw()
+            XCTAssertFalse(fence.awaitsRedraw)
+            fence.raise(exact: screen)
+            XCTAssertEqual(fence.awaitsRedraw, screen)
+            fence.reset()
         }
     }
 
