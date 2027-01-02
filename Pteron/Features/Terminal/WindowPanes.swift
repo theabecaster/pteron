@@ -35,6 +35,8 @@ final class WindowPanes {
     /// The pane is another window's now, or its host stopped.
     func drop(_ host: TerminalHost, key: TerminalHostPool.Key) {
         hosts.remove(host)
+        // An input method's text that is open under the splash goes here, and this window is the one to say so.
+        if host.underSplash, host.term.isComposing { appWindow?.lostKeys() }
         host.windowPanes = nil
         host.setUnderSaved(false)
         host.setUnderSplash(false)

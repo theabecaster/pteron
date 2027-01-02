@@ -722,15 +722,22 @@ final class LaunchLiveTests: XCTestCase {
 
     /// The pane that was typed in belongs to another window by the time this one's splash opens: the word is this one's.
     func testTheLostKeysAreTheWindowsNotThePanes() async throws {
-        let r = try rig()
-        r.w.underSplash = true
-        let host = try await pane(r), other = WindowPanes()
-        Notice.shared.show("before")
-        host.term.insertText("a")
-        other.take(host, key: .init(server: r.server.id, session: "work", block: "bw1"))
-        XCTAssertEqual(Notice.shared.message, "before", "the splash is still there")
-        r.w.underSplash = false
-        XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting)
+        let ways: [(name: String, type: (GhosttyTerminalView) -> Void)] = [
+            ("a key", { $0.insertText("a") }),
+            ("an input method", { $0.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0)) }),
+        ]
+        for way in ways {
+            let r = try rig()
+            r.w.underSplash = true
+            let host = try await pane(r), other = WindowPanes()
+            Notice.shared.show("before")
+            way.type(host.term)
+            other.take(host, key: .init(server: r.server.id, session: "work", block: "bw1"))
+            XCTAssertFalse(host.term.hasText, way.name)
+            XCTAssertEqual(Notice.shared.message, "before", "\(way.name): the splash is still there")
+            r.w.underSplash = false
+            XCTAssertEqual(Notice.shared.message, Messages.stillReconnecting, way.name)
+        }
     }
 
     func testKeysLostInTwoPanesAreSaidOnce() async throws {
