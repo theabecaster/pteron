@@ -10,6 +10,9 @@ public protocol RexTransport: AnyObject {
     func controlSocket() -> any ControlSocket
     /// A data socket (`GET /api/data`) with a subprotocol, open and before its handshake.
     func dataSocket(_ subprotocol: String) -> any StreamSocket
+    /// Whether a launch may open a data socket before the control connection's welcome (`SpareSocket`): where
+    /// each socket is dialled on its own, and so takes round trips to open.
+    var supportsSpareDataSocket: Bool { get }
     /// What carries one browser's tunnel connections, with the host's deadline and gate
     /// (`TunnelSession`). Nil for a computer that has no tunnels.
     func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
@@ -39,6 +42,7 @@ public protocol RexTransport: AnyObject {
 }
 
 extension RexTransport {
+    public var supportsSpareDataSocket: Bool { false }
     public var standstill: (any Error)? { nil }
     public func personAsks() {}
     public var heard: UInt64 { 0 }
@@ -76,6 +80,7 @@ final class URLSessionTransport: RexTransport {
     private let session: URLSession
     private let arrivals = ArrivalCount()
 
+    var supportsSpareDataSocket: Bool { base.scheme == "wss" }
     var heardElsewhere: UInt64 { arrivals.value }
     var pongsElsewhere: UInt64 { arrivals.freshPongs }
 

@@ -275,6 +275,42 @@ A launch opens no connection until the app is on its way to the screen.
   (`StickerPeel.prewarm`) and the terminal's (`GhosttyMetal.warm`), so the first pane's first
   frame doesn't wait for them. Both shader files are compiled with the app.
 
+### The opening
+
+The splash peels off and the hole it leaves grows over the app (`LaunchSplashView`): 1.42 s, begun 0.6 s after the
+process at the soonest. On a good link the tab is live while that runs, and the splash was all that hid it.
+
+- **It gets shorter once the tab is live, and only shorter.** `LaunchPace` (pure) turns the time since the start into a
+  position in the choreography: 1 to 1, until the tab is live, then 1.9 times as fast to the end. The sticker's renderer and
+  the hole's Core Animation keyframes (`LaunchHole`) are both drawn for that position, so they stay together, and nothing
+  jumps or is left out. A change under way eases in over 0.12 s. A tab that is live before the peel has the whole opening
+  over in 0.75 s, with the hole opening after 0.33 s.
+  A tab that is live only once the sticker has gone still shortens the rest of the hole.
+- **Live** (`LaunchLive`) is the active pane on the display, in this window, while the pane is current
+  (`TerminalHost.liveFrame`, `hasLiveScreen`), with no sheet, guide, drawer, board or cover of the app's over it. An early
+  picture, also one that fades, and the saved text are not: where the saved text shows, it goes first, by the same frame.
+  It is asked anew each time there is news, and said once.
+- **On the display** is what the drawable's presented handler says (`GhosttyRenderer.whenOnDisplay`), of the frame that the
+  fence's fall draws anyway. Where the display passed the frame over, or says nothing for 0.25 s after the GPU is done, the saved
+  text goes all the same, and the splash waits for another frame (`FrameWord`): two in a row at most, and after that only news of the
+  screen asks for one, so a display that never says so costs two frames and the opening takes its time. The simulator's display says nothing: there
+  it is when the GPU has drawn the frame. Only panes that somebody waits to see are asked (`WindowPanes.awaitsLiveFrame`). A frame counts
+  only for the fence and the place it was asked for in: if the stream fell behind meanwhile, also behind a fence nobody sees, if the
+  pane moved, or the app was away, another one is asked for once the pane is current.
+- **As before, in 1.42 s and with the same animations:** with nothing live in time, with no computer, in a launch that
+  starts locked (Require Face ID), once another tab or pane was chosen or the launch's pane was gone, if only for a moment, and with a link, a
+  notification or a request still to be opened (`AppModel.leavesLaunchTab`). The Core Animation fold, which stands in when
+  Metal isn't ready, and the fade of Reduce Motion have one pace. A tab chosen after the hurry has begun changes nothing.
+- **One end**, on every path. What the splash holds back has one owner from the moment the splash hides the app
+  (`LaunchSplashView.Held`): it opens once and then ends once, also where the window goes before anything has moved. A change of pace puts new keyframes in the place of the old, whose transaction then ends
+  at once; `Run.serial` tells that end from the last one. `opens` runs as the hole begins to open, and always before the end.
+- **Until the hole begins to open nothing reaches a terminal** (`WindowModel.underSplash`). The splash takes every touch. The
+  panes take no key, text or paste, by whichever of the text system's calls it comes (`GhosttyTerminalView.sendInput` is the one gate),
+  and none of it is kept: if something would have been typed, the window says so once as its hole opens (`WindowModel.lostKeys`). Their
+  programs hear nothing of the focus. Compose gets no keyboard; where it is open or was asked for, it has it as the hole opens. The app's own
+  shortcuts don't run in that window. With a hardware keyboard the pane holds the keyboard all the same, with its key bar unseen: the
+  bar takes rows, and one that came as the hole opens would resize the pane on the computer just then.
+
 ## Return to the front
 
 A return to the front reads a connected computer again unless `ReturnRead` (pure) says that what
@@ -627,7 +663,7 @@ writer.
     earlier can't replace a socket that has since got its welcome or open one after a stop. A
     change of route (`RouteWatch`) alone gives the attempt a new socket, once (`moveAttempt`):
     the same attempt, with the old socket dropped, a full deadline for the new one and the floor
-    counted from it. A launch opens one socket per server (`ControlKickTests`).
+    counted from it. A launch opens one control socket per server (`ControlKickTests`).
   - *Liveness:* a ping when nothing came in for 30 s, and at once when a request got nothing
     back for 5 s (10 s on cellular); no pong and 10 s (20 s) of silence is a dead connection.
     What the computer sends meanwhile renews the pong's wait (`PongWait`):
@@ -917,6 +953,9 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
 - **A start opens its socket and sends the hello in the caller's turn** (`RexControl.startConnecting`), on every
   path. At a launch that is the turn of the scene, ahead of the window's first layout (about 0.3 s). What becomes
   of the attempt `RexControl.state` says; only `connect()` waits for the welcome.
+- **The data socket of the tab a launch opens is dialled beside the welcome** (`SpareSocket`; docs/terminal.md, The early
+  socket), so its round trips don't come after the sync's. Whatever leads the launch to another computer or to no tab
+  takes that back, in its own turn and in one place (`AppModel.launchLeads`).
 - **Whatever the user asks of a computer, it does not wait its turn** (`AppModel.startNow`,
   `readEverythingNow`): opening it, a tapped notification, widget row or `rexduo:` pane link, an
   action from the watch, opening one of its panes, Try Again, Reconnect and
@@ -1050,7 +1089,7 @@ disk, until the computer answers.
   been read, whichever is later: in the app's first window, if the tab is the one the launch opens
   (`LaunchTab.last`), its computer is still at that address, no other tab was opened, and its pane shows
   no screen and no early picture. So a launch that is ready under the splash pays one read of a file and makes no second
-  terminal. With no tab picked yet the view waits; what the launch opens is `LaunchTab`'s to say, as
+  terminal. If the pane is live while it shows, it goes, and then the rest of the opening is faster (The opening, above). With no tab picked yet the view waits; what the launch opens is `LaunchTab`'s to say, as
   without a file, and no request changes.
 - **Layout** (`SavedTabLayout`). In the area and with the font the text was saved with, every pane is
   where it was, at its grid: the swap moves nothing. Otherwise the active pane alone fills the area

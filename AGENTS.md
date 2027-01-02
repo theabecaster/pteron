@@ -37,7 +37,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
 ## Map
 
 - `Packages/RexKit`: the protocol layer. `RexControl` (control socket and RPC), models,
-  `TerminalStream` (data socket, reconnect, input queue, `APCFilter`, `DataFrame`), file transfer,
+  `TerminalStream` (data socket, reconnect, input queue, `APCFilter`, `DataFrame`), `SpareSocket` (the data socket a
+  launch opens ahead of its first pane), file transfer,
   folder listing (`DirLister`), `ShellEscape`, the connection log (`ConnectionLog`) and the reconnect rules (`ReconnectPolicy`, `RouteWatch`,
   `ReconnectGovernor`; docs/architecture.md, Offline). Foundation only,
   so it tests on macOS.
@@ -79,7 +80,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
   reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `SavedTabs` (when a tab shows its saved text, `LastTab.swift`, in place
-  of the live one, and its file for the next launch, `LastTabStore`; docs/architecture.md, Last tab), `Drafts/` (what waits
+  of the live one, and its file for the next launch, `LastTabStore`; docs/architecture.md, Last tab), `LaunchLive` (when the launch's splash may hurry; docs/architecture.md, The opening), `Drafts/` (what waits
   in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, the messages sent before, `RecentMessages`,
   and `ShareIntake`, what other apps shared, into the drafts; docs/architecture.md, Drafts), `StartStagger` (which computer a
   launch starts first), `ComputerOrder` (moving a computer in the list), `SessionState` (a session's top agent

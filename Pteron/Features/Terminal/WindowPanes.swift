@@ -27,6 +27,7 @@ final class WindowPanes {
         host.setOtherWindowInUse(otherInUse)
         host.setCovered(covered)
         host.setUnderSaved(underSaved)
+        host.setUnderSplash(appWindow?.underSplash == true)
         host.setUnderDrawer(false, restore: false)
         if host.barHidesKeyboard { hideKeyboard.set(key, shown: true) }
     }
@@ -34,9 +35,13 @@ final class WindowPanes {
     /// The pane is another window's now, or its host stopped.
     func drop(_ host: TerminalHost, key: TerminalHostPool.Key) {
         hosts.remove(host)
+        // An input method's text that is open under the splash goes here, and this window is the one to say so.
+        if host.underSplash, host.term.isComposing { appWindow?.lostKeys() }
         host.windowPanes = nil
         host.setUnderSaved(false)
+        host.setUnderSplash(false)
         hideKeyboard.set(key, shown: false)
+        appWindow?.launchLive.panesChanged()
     }
 
     /// The window whose panes these are.
@@ -98,12 +103,24 @@ final class WindowPanes {
         for host in all { host.setUnderSaved(on, keyboard: keyboard) }
     }
 
-    /// A pane has news of its screen: it is current, shows an early picture, or closed. The saved text
-    /// over it may go.
-    func screenNews() {
-        guard underSaved else { return }
+    /// The launch's splash hides them (`WindowModel.underSplash`), also the ones made later.
+    func setUnderSplash(_ on: Bool) {
+        for host in hosts.allObjects { host.setUnderSplash(on) }
+    }
+
+    /// Something waits to see a live pane: the saved text to go, or a launch's splash to open sooner.
+    var awaitsLiveFrame: Bool { underSaved || appWindow?.launchLive.isWaiting == true }
+
+    /// A pane has news of its screen: it is current or on the display, shows an early picture or no longer, or closed.
+    /// `forSplash`: false where that is only one more frame that the display didn't say it showed.
+    func screenNews(forSplash: Bool = true) {
+        guard awaitsLiveFrame else { return }
         // Not in the stream's own turn.
-        Task { [weak self] in self?.appWindow?.savedTabs.look() }
+        Task { [weak self] in
+            guard let self, let appWindow = self.appWindow else { return }
+            if self.underSaved { appWindow.savedTabs.look() }
+            if forSplash { appWindow.launchLive.look() }
+        }
     }
 
     /// The sidebar's drawer came over the panes with the software keyboard up, or went

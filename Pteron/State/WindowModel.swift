@@ -17,6 +17,8 @@ final class WindowModel {
         self.app = app
         self.later = later
         owedKeyboard.onSettled = { [weak self] in self?.palette.padHold.release() }
+        // Now: it goes by whether the app starts locked.
+        launchLive = LaunchLive(appWindow: self)
     }
 
     /// The window its root is in. Written by the root (`WindowReader`).
@@ -30,6 +32,7 @@ final class WindowModel {
             panes.setAway(!onScreen)
             panes.setOtherInUse(joined && app.front !== self)
             panes.setUnderSaved(saved != nil)
+            panes.setUnderSplash(underSplash)
         }
     }
     /// The keyboard its palette owes a pane, which outlives the root that showed the palette.
@@ -199,10 +202,26 @@ final class WindowModel {
             guard (saved == nil) != (oldValue == nil) else { return }
             LinkMarks.mark("saved", saved == nil ? "off" : "on")  // PERF
             panes?.setUnderSaved(saved != nil)
-            if saved != nil { goTo?.dropTarget() }
+            if saved != nil { goTo?.dropTarget() } else { launchLive.look() }
         }
     }
     @ObservationIgnored private(set) lazy var savedTabs = SavedTabs(appWindow: self)
+    /// For the launch's splash over it.
+    @ObservationIgnored private(set) var launchLive: LaunchLive!
+    /// The launch's splash hides the window, until it begins to open: nothing typed or tapped is meant for what
+    /// is under it (`LaunchTransition`).
+    @ObservationIgnored var underSplash = false {
+        didSet {
+            guard underSplash != oldValue else { return }
+            panes?.setUnderSplash(underSplash)
+            guard !underSplash, losesKeys else { return }
+            losesKeys = false
+            if !closed { Notice.shared.show(Messages.stillReconnecting, style: .neutral, in: self) }
+        }
+    }
+    /// Something was typed under the splash, in whichever pane: said once, as it opens.
+    @ObservationIgnored private var losesKeys = false
+    func lostKeys() { losesKeys = true }
     /// The area the panes of the tab on screen have. Written by `WindowScreen`, read as they are saved.
     @ObservationIgnored var paneArea: PaneArea?
 
@@ -211,7 +230,9 @@ final class WindowModel {
     /// The tab on screen. The app remembers it (`AppModel.showed`).
     var selection: Selection? {
         didSet {
+            if oldValue != nil, selection != oldValue { launchLive.end() }
             guard let selection, selection != oldValue else { return }
+            launchLive.panesChanged()
             // Whatever tab shows now, it is no longer on its way from Navigate Back.
             arriving = nil
             noteVisit()
@@ -279,6 +300,7 @@ final class WindowModel {
     @discardableResult
     func openPane(_ s: ServerConnection, session sid: String, window wid: String?, block bid: String?, compose: Bool = false) -> Bool {
         guard !closed else { return false }
+        launchLive.end()
         app.startNow(s.id)
         // A place named before its tab moved to another session, or its pane to another tab (a
         // notification, a widget, a recent): the tab and its panes keep their IDs, so the session and
@@ -310,6 +332,7 @@ final class WindowModel {
     /// so the empty state never draws in between. Changes elsewhere move nothing.
     func viewsChanged(on server: ServerConnection, old: [String: SessionView]) {
         guard let sel = selection, sel.serverID == server.id else { return }
+        launchLive.panesChanged()
         // The tab a launch picked has loaded: where Navigate Back comes back to.
         if navHistory.current == nil { noteVisit() }
         let now = server.views[sel.sessionID]
@@ -397,6 +420,8 @@ final class WindowModel {
     /// Picks something to show on launch.
     func autoSelect() {
         if later { return selectLeftover() }
+        // The launch's computer has been read, and nothing of it shows, whatever the others still do.
+        defer { if selection == nil, app.servers.contains(where: { $0.synced && $0.control.opensTab }) { app.launchLeads(to: nil) } }
         #if DEBUG
         // `-secondWindow` alone: this window opens nothing real either.
         if SecondWindow.argument != nil, LaunchTab.autoOpen == nil { return }
@@ -605,6 +630,8 @@ final class WindowModel {
     /// A full-screen cover of the root's is up: pairing or an install. The panes under it get no
     /// sign of it from UIKit (`TerminalHost.underCover`), so a new cover there goes in here.
     var coverShown: Bool { showPairing || installShown }
+    /// Something of the app's lies over the tab's panes, or over some of them.
+    var isCovered: Bool { sheetUp || screenTaken || guide != nil || drawerUp || boardShown }
     /// An install's sheet is up, in this window.
     var installShown: Bool { app.helperSetup.active != nil && app.setupWindow === self }
     /// A computer picked from the sidebar's known hosts: the scanner opens straight at its check.

@@ -140,6 +140,18 @@ struct LaunchHoldTests {
         #expect(AppModel.launchHasTab(last: nil, servers: [SampleComputer.id], autoOpen: false))
         #expect(!AppModel.launchHasTab(last: nil, servers: [id, SampleComputer.id], autoOpen: false))
     }
+
+    /// Only that computer's connection opens a data socket ahead of the tab.
+    @Test func theComputerALaunchOpensATabOf() {
+        let id = UUID(), other = UUID()
+        let last = Selection(serverID: id, sessionID: "work", windowID: "w1")
+        #expect(AppModel.launchComputer(last: last, servers: [other, id], autoOpen: false) == id)
+        #expect(AppModel.launchComputer(last: last, servers: [other], autoOpen: false) == nil)
+        #expect(AppModel.launchComputer(last: nil, servers: [id], autoOpen: false) == nil)
+        #expect(AppModel.launchComputer(last: last, servers: [id], autoOpen: true) == id)
+        #expect(AppModel.launchComputer(last: last, servers: [id, other], autoOpen: true) == nil)
+        #expect(AppModel.launchComputer(last: nil, servers: [], autoOpen: true) == nil)
+    }
 }
 
 /// The root as a launch draws it: the tab it restores, and a narrow window's drawer closed from

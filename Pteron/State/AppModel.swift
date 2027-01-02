@@ -464,6 +464,7 @@ final class AppModel {
     func showed(_ selection: Selection, in window: WindowModel) {
         recentTabs = TabHistory.visiting(selection, recentTabs)
         shareListMayHaveChanged()
+        if !window.later { launchLeads(to: selection.serverID) }
         guard !Self.isTestLaunch else { return }
         // The sample computer's tabs are never remembered: its content starts fresh.
         if !SampleComputer.isSample(selection.serverID) {
@@ -491,7 +492,10 @@ final class AppModel {
     /// The pane shown when only one pane fits (compact width), per window.
     var focusedPane: [String: String] = [:] {
         didSet {
-            for w in windows { w.noteVisit() }
+            for w in windows {
+                w.noteVisit()
+                w.launchLive.look()
+            }
             awake.chose()
         }
     }
@@ -743,6 +747,8 @@ final class AppModel {
         let old = Dictionary(uniqueKeysWithValues: servers.map { ($0.config.id, $0) })
         for id in old.keys where !configs.contains(where: { $0.id == id }) {
             guard let s = old[id] else { continue }
+            // At once: the connection may stay for its clean-ups.
+            s.control.opensTab = false
             if s.isSample {
                 // Its connection stops first, then everything the sample runs.
                 s.stop()
@@ -934,6 +940,12 @@ final class AppModel {
         waitingToStart = Set(plan.later.map(\.id))
         laterTurns = plan.later
         lead = plan.later.isEmpty ? nil : plan.now.first
+        if let id = Self.launchComputer(last: front.selection ?? front.ownTab ?? prefs.lastSelection, servers: servers.map(\.id),
+                                        autoOpen: Self.isTestLaunch) {
+            server(id)?.control.opensTab = true
+        }
+        if let pendingLink { launchFollows(pendingLink) }
+        if let launchRoute { launchFollows(launchRoute) }
         // In this same turn, with nothing before it.
         for id in plan.now { if let s = server(id) { startServer(s) } }
         guard lead != nil else { return }
@@ -944,6 +956,30 @@ final class AppModel {
             self?.startTheOthers()
         }
     }
+
+    /// The launch shows a tab of `id`'s computer, or, with nil, none or one that isn't known yet: a data socket is
+    /// opened ahead for no other computer any more, and one that is held is closed (`RexControl.opensTab`).
+    func launchLeads(to id: UUID?) {
+        if let id, server(id) == nil { return }
+        for s in servers where s.id != id { s.control.opensTab = false }
+    }
+
+    /// Where a link leads the launch. The app alone and an action's question leave it its tab.
+    private func launchFollows(_ link: Link) {
+        switch link {
+        case .pane(let pane): launchLeads(to: UUID(uuidString: pane.server))
+        case .plain(.waiting), .plain(.pair), .plain(.sample): launchLeads(to: nil)
+        case .plain(.open), .action: break
+        }
+    }
+
+    /// The same for a tapped notification. One that started the app comes before the servers start, and its pane
+    /// opens only once the app is on screen (`AppDelegate.attach`).
+    func launchFollows(_ route: PushRoute) {
+        launchRoute = route
+        if let s = source(of: route) { launchLeads(to: s.id) }
+    }
+    @ObservationIgnored private var launchRoute: PushRoute?
 
     /// The first computer reports where it is. Once it has settled the others start.
     func leadReported(_ id: UUID, synced: Bool, failed: Bool, dormant: Bool) {
@@ -1080,6 +1116,7 @@ final class AppModel {
     /// are in. One landing at a time; a new one replaces it. `window`: where it was added, which
     /// may not be the one in use by then.
     func land(on config: ServerConfig, in window: WindowModel? = nil) {
+        launchLeads(to: config.id)
         landing?.cancel()
         landing = Task { [weak self, window = window ?? front] in await self?.openWhenReady(config, in: window) }
     }
@@ -1519,7 +1556,9 @@ final class AppModel {
     /// the system brought to the front for the tap (`AppWindows.window(for:asked:)`).
     @discardableResult
     func open(_ route: PushRoute, scene: String? = nil, timeout: Double = 30) async -> Bool {
+        leavesLaunchTab()
         let end = Date().addingTimeInterval(timeout)
+        launchFollows(route)
         while true {
             if let s = source(of: route) {
                 let w = window(holding: route.blockID, tab: route.windowID, on: s, asked: windowList.window(scene: scene))
@@ -1534,6 +1573,10 @@ final class AppModel {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }
+
+    /// Something else than the tab a launch opens is asked for, and may take a while to come: the splash doesn't
+    /// hurry for that tab.
+    func leavesLaunchTab() { for w in windows { w.launchLive.end() } }
 
     /// The computer a push came from. A Beacon from before 0.13.0 calls a server without Tailscale by the
     /// path of its socket, which names no computer: then it is the one computer added with SSH that has the
@@ -1567,6 +1610,7 @@ final class AppModel {
         // To check on a simulator that a link reached the app: `eventMessage CONTAINS "OPEN_LINK"`.
         NSLog("OPEN_LINK %@ %@", link.name, linksReleased ? "run" : "queued")
         #endif
+        if link != .plain(.open) { leavesLaunchTab() }
         // What the link asks for does not wait a turn at a launch: its computer starts now, or
         // every one for a link to whoever waits.
         switch link {
@@ -1576,6 +1620,7 @@ final class AppModel {
         case .plain(.sample): startNow(SampleComputer.id)
         case .plain: break
         }
+        launchFollows(link)
         guard linksReleased else {
             // `open` asks for nothing, so it never replaces a link that is waiting.
             if link != .plain(.open) { pendingLink = link }
@@ -1810,5 +1855,13 @@ final class AppModel {
         if servers == [SampleComputer.id] { return true }
         guard let last else { return false }
         return servers.contains(last.serverID)
+    }
+
+    /// The computer a launch counts on opening a tab of: the one of the tab viewed last, until something leads it
+    /// elsewhere (`launchLeads`). A test launch opens none of a real tab, and only knows which computer has its
+    /// session when there is one.
+    static func launchComputer(last: Selection?, servers: [UUID], autoOpen: Bool) -> UUID? {
+        if autoOpen { return servers.count == 1 ? servers[0] : nil }
+        return last.flatMap { servers.contains($0.serverID) ? $0.serverID : nil }
     }
 }

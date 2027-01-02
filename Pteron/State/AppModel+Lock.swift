@@ -8,6 +8,7 @@ extension AppModel {
         lock.changed = { [weak self] in
             guard let self else { return }
             self.lockCover.update()
+            if self.lock.hides { self.leavesLaunchTab() }
             if self.lock.state == .locked {
                 for w in self.windows {
                     w.answers.locked()

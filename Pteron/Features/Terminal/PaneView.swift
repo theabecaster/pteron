@@ -582,10 +582,9 @@ final class TerminalHostPool {
         for host in hosts.values { host.setLocked(on) }
     }
 
-    /// Hidden by opacity: a bar that is `isHidden` gives up its room, and the panes would move.
     func setKeyBarsHidden(_ on: Bool) {
         keyBarsHidden = on
-        for host in hosts.values { host.keyBar.alpha = on ? 0 : 1 }
+        for host in hosts.values { host.keyBarHidden = on }
     }
 
     func add(_ host: TerminalHost, for key: Key) {
@@ -594,7 +593,7 @@ final class TerminalHostPool {
         hostsChanged &+= 1
         host.setLocked(locked)
         host.early.turn = pictureTurn
-        host.keyBar.alpha = keyBarsHidden ? 0 : 1
+        host.keyBarHidden = keyBarsHidden
         host.takeOwedKeyboard = { [weak host] asked in host?.windowPanes?.takeOwed(key, asked: asked) }
         // A pane on its way out (its tab was left) loses the focus as the next one of its window gains it.
         host.onCameToFront = { [weak self, weak host] in

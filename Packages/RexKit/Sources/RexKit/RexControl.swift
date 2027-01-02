@@ -58,6 +58,8 @@ public final class RexControl {
     public private(set) var state: State = .idle {
         didSet {
             inputActivity.connection(state == .connected)
+            // The launch's wish is for its first attempt.
+            if state != .connecting, state != .connected { opensTab = false }
             if !publishesLater { onStateChange?(state) }
             if state == .connected, oldValue != .connected { notifyConnected() }
         }
@@ -155,7 +157,12 @@ public final class RexControl {
     /// Called when the control socket is given up as dead, before anything is retried. For what
     /// else holds sockets to the same host.
     public var onSocketDead: (() -> Void)?
-    private var generation = 0
+    private var generation = 0 {
+        // The spare socket is the attempt's that dialled it.
+        didSet { spare.drop() }
+    }
+    /// The data socket a launch opens ahead of its first pane.
+    let spare: SpareSocket
     private var wantConnected = false
     /// Failures in a row with no answer from the server's side.
     private var silentRun = 0
@@ -314,6 +321,7 @@ public final class RexControl {
         self.client = client
         self.clock = clock
         self.transport = transport
+        spare = SpareSocket(clock: clock)
         governorID = governor.register(self)
     }
 
@@ -338,6 +346,14 @@ public final class RexControl {
     /// For one short job: the first attempt is the only one. When it fails, or the connection drops later,
     /// nothing tries again, and no change of network moves it.
     public var triesOnce = false
+
+    /// At a launch: a tab of this computer opens with this connection, so its data socket may open ahead of it
+    /// (`SpareSocket`). False again as its first attempt fails, and as the launch shows a tab of another computer
+    /// (`AppModel.launchLeads`), which closes one that is held.
+    public var opensTab: Bool {
+        get { spare.isWanted }
+        set { spare.isWanted = newValue }
+    }
 
     /// Connects, and keeps the connection while it's wanted: after any failure, the first one
     /// included, it tries again as `ReconnectPolicy` and the `ReconnectGovernor` allow, until
@@ -492,7 +508,11 @@ public final class RexControl {
         socketMade = clock.uptime
         measure { $0.connects(at: socketMade) }
         t.send(.string(helloText)) { err in
-            guard let err else { return taken.came(at: clock.uptime) }
+            guard let err else {
+                taken.came(at: clock.uptime)
+                Task { @MainActor in self.openSpareSocket(gen: gen) }
+                return
+            }
             Task { @MainActor in self.handleDrop(gen: gen, failure: self.failure(err, t)) }
         }
         // Welcome timeout. Cancelled when the attempt ends, so it never sleeps on after it. A
@@ -507,6 +527,9 @@ public final class RexControl {
             if self.state == .connecting, gen == self.generation { self.handleDrop(gen: gen, failure: .timedOut()) }
         }
     }
+
+    /// Whether attempt `gen` still waits for its welcome, with the app in front.
+    func isUnderWay(_ gen: Int) -> Bool { gen == generation && state == .connecting && wantConnected && !suspended }
 
     /// The route changed under an attempt (`pathChanged` with `interfaceChanged`): its socket
     /// may be on a route that is gone. The attempt takes a new socket, in this turn, and stays
@@ -737,12 +760,11 @@ public final class RexControl {
     }
 
     /// How long a data socket to this host may wait for the answer to its handshake: the
-    /// connect deadline of the path the phone is on, and longer while bytes come on a connection
-    /// it shares with other sockets.
+    /// connect deadline of the path the phone is on, also when that is reported during the wait, and
+    /// longer while bytes come on a connection it shares with other sockets.
     var dataHandshakeWait: ProgressWait {
-        ProgressWait(seconds: policy.connectDeadline(expensive: pathExpensive), cap: policy.pongDeadlineHeard) { [weak transport] in
-            transport?.heard ?? 0
-        }
+        ProgressWait(seconds: { [weak self, policy] in policy.connectDeadline(expensive: self?.pathExpensive ?? false) },
+                     cap: policy.pongDeadlineHeard) { [weak transport] in transport?.heard ?? 0 }
     }
 
     private func receiveLoop(_ t: any ControlSocket, gen: Int) {
@@ -1086,6 +1108,7 @@ public final class RexControl {
         suspended = true
         guard !policy.worksInBackground else { return }
         endKept()
+        spare.drop()
         // Nothing waits in the background: a stream that waited for its session's attach is told.
         attachWaits.cancelAll()
         awaitsVerdict = true
@@ -1204,7 +1227,10 @@ public final class RexControl {
             if moved { $0.rerouted(at: clock.uptime, costly: pathExpensive, kindChanged: kindChanged) }
         }
         if satisfied { beganWithoutPath = nil }
-        if moved { notifyRoute() }
+        if moved {
+            spare.drop()
+            notifyRoute()
+        }
         guard wantConnected else { return }
         guard satisfied else { cancelRetry(); return }
         if state == .connected {

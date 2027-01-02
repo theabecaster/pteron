@@ -42,7 +42,7 @@ final class DelayedStreamSocket: StreamSocket {
     private let sleep: @MainActor (Duration) async -> Void
     /// The time; a test moves its own.
     private let now: @MainActor () -> ContinuousClock.Instant
-    private var opened = false
+    private var hasSent = false
     /// When the socket was made: its opening runs from here, whenever its first message comes.
     private let made: ContinuousClock.Instant
     private var arrived: [(Result<Data?, Error>, due: ContinuousClock.Instant)] = []
@@ -63,9 +63,13 @@ final class DelayedStreamSocket: StreamSocket {
         made = now()
     }
 
+    var opened: ContinuousClock.Instant? { inner.opened }
+    var firstLeft: ContinuousClock.Instant? { inner.firstLeft }
+    var provedUnsent: Bool { inner.provedUnsent }
+
     func send(_ data: Data) async throws {
-        let first = !opened
-        opened = true
+        let first = !hasSent
+        hasSent = true
         // What is left of the opening, for the first message, then its own way there.
         let opening = first ? max(.zero, delay.socketOpen - (now() - made)) : .zero
         await sleep(opening + delay.oneWay)

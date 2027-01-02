@@ -242,6 +242,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var localGrid: (Int, Int) = (0, 0)
     #if DEBUG
     private var typedTest = false
+    /// `-typeTest`'s text, once a person would see where it goes.
+    private func typeOnceSeen(_ text: String) {
+        stream.whenCurrent { [weak self] in
+            guard let self else { return }
+            guard self.underSplash else { return self.term.send(txt: text) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.typeOnceSeen(text) }
+        }
+    }
     #endif
     private var lostOwnership = false
     /// When its view was moved or left the window while it had the keyboard (see `scheduleStop`).
@@ -407,6 +415,31 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private(set) var appLocked = false
     /// The tab's saved text lies over the pane.
     private(set) var underSaved = false
+    /// The launch's splash hides the pane (`setUnderSplash`).
+    private(set) var underSplash = false
+    /// What came of the frame that the fence's fall draws, for those who wait to see the live screen
+    /// (`WindowPanes.awaitsLiveFrame`): nobody asked, it is due, it was drawn and the display didn't say that it showed
+    /// it, or it has been on the display.
+    enum LiveFrame { case none, due, drawn, shown }
+    /// None too once the stream's fence moved since, also one that nobody sees, or the pane did: that frame was of
+    /// another screen, or in another place.
+    var liveFrame: LiveFrame { frameFor == frameNow ? lastFrame : .none }
+    private var lastFrame = LiveFrame.none
+    /// What a live frame was asked for in, and counts in alone.
+    private struct FrameFor: Equatable { let fence: Int, moves: Int }
+    private var frameFor: FrameFor?
+    private var frameNow: FrameFor { FrameFor(fence: stream.fenceCount, moves: moves) }
+    /// Counts the frames asked for: only the newest is waited for.
+    private var framesAsked = 0
+    /// How many frames in a row the display didn't say that it showed.
+    private var framesUnseen = 0
+    /// How often the pane came into a window or left one, or became another window's.
+    private var moves = 0
+    /// Ends the catch-up's hold and calls back once the live screen was on the display (true), or must have been
+    /// (`GhosttyTerminalView.setCatchingUp`). Tests put their own here.
+    lazy var drawLive: @MainActor (@escaping @MainActor (Bool) -> Void) -> Void = { [unowned self] in
+        self.term.setCatchingUp(false, hold: false, shown: $0)
+    }
     /// The grid the pane keeps while the saved text takes the keyboard from it, and the width it is for.
     private var savedHold: (grid: (cols: Int, rows: Int), width: CGFloat)?
     private var savedHoldEnd: DispatchWorkItem?
@@ -433,7 +466,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The relayout due `uncoverSettle` after the board left, dropped if it comes back sooner.
     private var uncoverRelayout: DispatchWorkItem?
     /// The window that shows the pane, or showed it last (`WindowPanes.take`). Nil outside the app's layout.
-    weak var windowPanes: WindowPanes?
+    weak var windowPanes: WindowPanes? { didSet { moves += 1 } }
     /// The pane's window is off the screen while another window of the app is on it. The app stays in
     /// the foreground, so its own notifications don't come (`setWindowAway`).
     private(set) var windowAway = false
@@ -1485,7 +1518,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     private func isFront(active: Bool, appActive: Bool, otherWindowInUse: Bool) -> Bool {
         PaneFront(active: active, onScreen: !leftScreen && !isParked, appActive: appActive,
-                  underBoard: covered, underSheet: dimmed || underGuide || underCover || locked, underPalette: underPalette,
+                  underBoard: covered, underSheet: dimmed || underGuide || underCover || locked || underSplash, underPalette: underPalette,
                   otherWindowInUse: otherWindowInUse).isFront
     }
 
@@ -1590,7 +1623,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // before the move's own: the keyboard is the field's in it too.
             let afterMove = afterMove || self.findWaitsForMove
             // The palette showed this pane with the keyboard up: it takes it, as it was.
-            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.locked, !self.underGuide, !self.drawerTookKeyboard,
+            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.locked, !self.underSplash, !self.underGuide, !self.drawerTookKeyboard,
                !self.otherWindowInUse, !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
                 self.setKeyboardQuiet(quiet)
                 _ = self.term.becomeFirstResponder()
@@ -1762,6 +1795,46 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         lockMoved()
         pictureFollowsUse()
     }
+
+    /// The launch's splash hides the pane, or begins to open (`WindowPanes.setUnderSplash`). Hidden, the pane takes
+    /// no key, text or paste, none of it is kept, and its program doesn't hear that it has the focus. What was typed
+    /// is said to be lost once the person sees the window (`WindowModel.lostKeys`). Compose, where it is open or was asked
+    /// for, gets the keyboard only then.
+    ///
+    /// With a hardware keyboard the pane has the keyboard all the same, with its key bar unseen: the bar takes rows, and
+    /// one that came only now would resize the pane on the computer as the person begins to read and type.
+    func setUnderSplash(_ on: Bool) {
+        guard on != underSplash else { return }
+        underSplash = on
+        term.underSplash = on
+        showKeyBar()
+        refreshProgramFocus()
+        term.unseenKeyHook = !on ? nil : { [weak self] key in self?.lostUnderSplash(key.map { KeyInput.Press($0) }) }
+        if on { return }
+        // An input method's text is typed too, though none of it was to be sent yet.
+        if term.isComposing { windowPanes?.appWindow?.lostKeys() }
+        if term.hasBegunTyping { term.letGoOfTyping() }
+        guard term.isFirstResponder else { return reclaimKeyboard() }
+        // The keyboard owed to Compose is here already.
+        if let quiet = takeOwedKeyboard?(CACurrentMediaTime()) { setKeyboardQuiet(quiet) }
+        refocusComposeSoon()
+    }
+
+    /// A key went down under the splash; nil for text from elsewhere. One that would have typed nothing is no loss:
+    /// a modifier alone, and a shortcut of the app's or of Rex's keymap.
+    func lostUnderSplash(_ press: KeyInput.Press?) {
+        if let press {
+            let isModifier = UIKeyboardHIDUsage(rawValue: press.usage).map(KeyInput.isModifierKey) ?? false
+            if isModifier || press.flags.contains(.command) || keymap?.resolve(press: press, in: stream.creator) != nil { return }
+        }
+        windowPanes?.appWindow?.lostKeys()
+    }
+
+    /// The lock's cover hides the key bar (`TerminalHostPool.setKeyBarsHidden`).
+    var keyBarHidden = false { didSet { showKeyBar() } }
+
+    /// By opacity: a bar that is `isHidden` gives up its room, and the pane would move.
+    private func showKeyBar() { keyBar.alpha = keyBarHidden || underSplash ? 0 : 1 }
 
     /// The tab's saved text came over the pane, or went (`WindowPanes.setUnderSaved`). The pane is
     /// locked under it, and while it shows the program hears nothing of its focus, once afterwards
@@ -2052,6 +2125,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The kept frame stays while the stream catches up behind its fence, and goes now if
         // there is nothing to catch up.
         if away.returned(catchingUp: holdsForCatchUp) { endAway() }
+        // The one from before may never have come to the display, and the screen may be behind by now.
+        if lastFrame == .due { askForLiveFrame(onceCurrent: true) }
         // A "Reconnecting…" from while the app was away waits out the grace like a new one.
         if let s = transientStatus {
             statusWork?.cancel()
@@ -2243,6 +2318,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         super.didMoveToWindow()
         guard !changingTraits else { return }
         composeSlot.onScreen = isFrontPane
+        moves += 1
         if window == nil {
             stopKeyRepeats()
             // Off screen: no new size is claimed for a pane nobody sees. A fold brings it back
@@ -3048,7 +3124,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             snapshotArrived()
             // One contiguous copy, made while the parts are freed (`SnapshotBuffer.take`).
             let serial = stream.snapshotSerial
-            let taken = term.restoreSnapshot(snapshot.take()) { [weak self] ok in
+            let taken = term.restoreSnapshot(snapshot.take(), of: stream.blockID) { [weak self] ok in
                 // A pane that stopped meanwhile has no screen and no stream.
                 guard let self, self.started else { return }
                 if ok { return self.screenArrived() }
@@ -3187,7 +3263,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Back from the background with another client's size in place, taken while the app was
         // away: a report that fits is our resize's echo, with the program's redraw behind it.
         otherSizeUnderHold = up && fitted && away.grid.map { localGrid != ($0.cols, $0.rows) } ?? false
-        term.setCatchingUp(up, hold: up)
+        // Not of a frame that is kept from before the app left.
+        if !up, !stoppingStream, !term.awayHold, windowPanes?.awaitsLiveFrame == true {
+            drawLive(liveFrameComes(framesAsked + 1))
+        } else {
+            lastFrame = .none
+            term.setCatchingUp(up, hold: up)
+        }
         if !up, hasScreen { endLoader() }
         if !up, away.caughtUp(inBackground: backgroundedAt != nil) { endAway() }
         if up {
@@ -3208,6 +3290,31 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 LinkMarks.mark("current", stream.blockID)  // PERF
             }
         }
+    }
+
+    /// A frame of the live screen is about to be drawn, the `asked`th. What this returns tells the window when it was on
+    /// the display; whether it still counts is `liveFrame`'s to say.
+    private func liveFrameComes(_ asked: Int) -> @MainActor (Bool) -> Void {
+        (framesAsked, lastFrame, frameFor) = (asked, .due, frameNow)
+        return { [weak self] shown in
+            guard let self, self.framesAsked == asked, self.lastFrame == .due || self.lastFrame == .drawn else { return }
+            self.lastFrame = shown ? .shown : .drawn
+            self.framesUnseen = shown ? 0 : self.framesUnseen + 1
+            if self.liveFrame == .shown { LinkMarks.mark("shown", self.stream.blockID) }  // PERF
+            // The splash asks for another one twice. On a display that never says so the pane would draw until the splash ends.
+            self.windowPanes?.screenNews(forSplash: self.framesUnseen <= 2)
+        }
+    }
+
+    /// Draws the live screen once more for somebody who waits to see it: now, or `onceCurrent`, which a fence that
+    /// nobody sees may put off.
+    func askForLiveFrame(onceCurrent: Bool = false) {
+        (framesAsked, lastFrame, frameFor) = (framesAsked + 1, .due, frameNow)
+        let draw: @MainActor () -> Void = { [weak self, asked = framesAsked] in
+            guard let self, self.framesAsked == asked, self.lastFrame == .due, !self.stream.isFenced else { return }
+            self.drawLive(self.liveFrameComes(asked))
+        }
+        if onceCurrent { stream.whenCurrent(draw) } else { draw() }
     }
 
     /// "Reconnecting…" over the screen on show, once the fence has been up for a while.
@@ -3288,7 +3395,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 let wait = UserDefaults.standard.double(forKey: "scrollBackTest")
                 // Typed once the screen is current, as a user who waits for the pane would.
                 guard wait > 0 else {
-                    stream.whenCurrent { [weak self] in self?.term.send(txt: text) }
+                    typeOnceSeen(text)
                     return
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in

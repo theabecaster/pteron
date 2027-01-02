@@ -23,6 +23,8 @@ protocol StreamLink: AnyObject {
     /// A new socket to `GET /api/data` with `subprotocol`, before its handshake: a terminal stream
     /// (`rex.data.terminal.v1`) or a file's bytes (`rex.data.bytes.v1`).
     func openDataSocket(subprotocol: String) throws -> any StreamSocket
+    /// The launch's spare terminal socket, for the HELLO of a fresh start, if there is one (`SpareSocket`).
+    func takeSpareSocket() -> OpenedSocket?
     /// Returns when the control connection answers a ping; throws when it isn't connected or
     /// fails first. An upload measures the queue it adds with it (`UploadPacer`).
     func ping() async throws
@@ -65,6 +67,7 @@ extension StreamLink {
     func whenAttached(_ session: String, _ done: @escaping @MainActor (Bool) -> Void) -> Int? { nil }
     func cancelAttachWait(_ id: Int) {}
     func note(_ event: ConnectionEvent) {}
+    func takeSpareSocket() -> OpenedSocket? { nil }
 
     func paceProbe() async -> PaceSample {
         (try? await ping()) != nil ? .answered : .none
@@ -93,11 +96,14 @@ final class HandshakeClock {
     /// The deadline has passed, and has ended the socket.
     var expired: Bool { end == .expired }
 
-    /// The deadline starts here. `fresh`: the socket is for a HELLO (`endSocket`).
-    init(_ socket: any StreamSocket, fresh: Bool, within wait: ProgressWait,
-         sleep: @escaping @MainActor (Duration) async -> Void) {
+    /// `fresh`: the socket is for a HELLO (`endSocket`).
+    init(_ socket: any StreamSocket, fresh: Bool) {
         self.socket = socket
         self.fresh = fresh
+    }
+
+    /// The deadline starts here, once.
+    func start(within wait: ProgressWait, sleep: @escaping @MainActor (Duration) async -> Void) {
         // It holds the clock, and so the socket: a deadline ends that also when nobody else is left to.
         deadline = Task { @MainActor in
             await wait.run { await sleep(.milliseconds(Int64(($0 * 1000).rounded()))) }
@@ -148,7 +154,9 @@ extension StreamSocket {
     /// that carries a file's bytes, which has no stream to keep.
     func handshake(_ hello: Data, within wait: ProgressWait,
                    sleep: @escaping @MainActor (Duration) async -> Void) async throws -> Data? {
-        try await HandshakeClock(self, fresh: false, within: wait, sleep: sleep).run {
+        let clock = HandshakeClock(self, fresh: false)
+        clock.start(within: wait, sleep: sleep)
+        return try await clock.run {
             try await self.send(hello)
             return try await self.receive()
         }
@@ -195,6 +203,9 @@ public protocol StreamSocket: AnyObject {
     /// When the first message was handed to the socket, which was open by then. Nil: it wasn't yet, or the
     /// socket can't say.
     var firstLeft: ContinuousClock.Instant? { get }
+    /// The socket is over and no message ever left on it, so none can any more: what it was given may go on another
+    /// one. False also for a socket that can't say.
+    var provedUnsent: Bool { get }
     /// The next binary message, or nil for a text message (the server sends none). Throws when
     /// the socket closes or fails.
     func receive() async throws -> Data?
@@ -215,6 +226,7 @@ public protocol StreamSocket: AnyObject {
 extension StreamSocket {
     public var opened: ContinuousClock.Instant? { nil }
     public var firstLeft: ContinuousClock.Instant? { nil }
+    public var provedUnsent: Bool { false }
 
     /// For a socket whose pong keeps its place behind the messages, as URLSession's does.
     public func pingBehindMessages() async throws { try await ping() }
@@ -241,6 +253,22 @@ extension RexControl: StreamLink {
         guard state == .connected, subprotocol != "rex.data.terminal.v1" || !holdsData else {
             throw RexError.unsent("not connected")
         }
+        return dataSocket(subprotocol, over: transport)
+    }
+
+    func takeSpareSocket() -> OpenedSocket? {
+        state == .connected && !holdsData ? spare.take() : nil
+    }
+
+    /// The control socket of attempt `gen` has taken its hello: a launch that will show a tab opens its data socket
+    /// beside the welcome. The one data socket before that, so everything `openDataSocket` asks the connection
+    /// is asked of the attempt here.
+    func openSpareSocket(gen: Int) {
+        guard let transport, transport.supportsSpareDataSocket, !triesOnce, isUnderWay(gen), spare.mayDial(attempt: gen) else { return }
+        spare.hold(dataSocket("rex.data.terminal.v1", over: transport)) { [weak self] in self?.dataHandshakeWait.seconds() ?? 0 }
+    }
+
+    private func dataSocket(_ subprotocol: String, over transport: any RexTransport) -> any StreamSocket {
         let socket = transport.dataSocket(subprotocol)
         opened(socket)
         // Only terminal streams: a file's or a tunnel's bytes are not what the delay measures.
@@ -260,12 +288,22 @@ private final class SocketOpening: NSObject, URLSessionWebSocketDelegate, @unche
 
     var opened: ContinuousClock.Instant? { lock.withLock { openedAt } }
     var firstLeft: ContinuousClock.Instant? { lock.withLock { left } }
+    var provedUnsent: Bool { lock.withLock { isOver && left == nil } }
+
+    /// The socket is about to be closed: what still waits for its opening never goes.
+    func close() {
+        lock.withLock {
+            isOver = true
+            waiting = []
+        }
+    }
 
     /// Calls `send` now, or as the socket opens or fails to: on URLSession's queue, whatever the main thread does.
     func whenOpen(_ send: @escaping @Sendable () -> Void) {
         let goes = lock.withLock {
-            if openedAt != nil { left = left ?? .now } else if !isOver { waiting.append(send) }
-            return openedAt != nil || isOver
+            if isOver { return true }
+            if openedAt != nil { left = left ?? .now } else { waiting.append(send) }
+            return openedAt != nil
         }
         if goes { send() }
     }
@@ -309,6 +347,7 @@ final class URLSessionStreamSocket: StreamSocket {
 
     var opened: ContinuousClock.Instant? { opening.opened }
     var firstLeft: ContinuousClock.Instant? { opening.firstLeft }
+    var provedUnsent: Bool { opening.provedUnsent }
 
     func send(_ data: Data) async throws {
         let task = task, opening = opening
@@ -332,6 +371,7 @@ final class URLSessionStreamSocket: StreamSocket {
     }
 
     func close() {
+        opening.close()
         task.cancel(with: .normalClosure, reason: nil)
         sends.end()
     }
@@ -343,6 +383,7 @@ final class URLSessionStreamSocket: StreamSocket {
     }
 
     func abort() {
+        opening.close()
         task.cancel()
         sends.end()
     }

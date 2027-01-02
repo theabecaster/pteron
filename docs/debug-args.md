@@ -478,7 +478,8 @@ Unless an entry says otherwise, these also work in the benchmark's `BENCH` Relea
 - `-linkMarks YES`: write the moments of a launch, a pane's opening and a return, one line each, to
   `Documents/perf/link.jsonl` (`LinkMarks`): the process's start, the app's and its model's, the scene, the end of its turn, the dial, the welcome, the
   bootstrap's answer, the tabs, the saved text, a pane's mount, READY, its early picture, its
-  restored screen, its fence down, and all metadata read. Debug and `BENCH` builds. For the slow
+  restored screen, its fence down (`current`), that screen on the display where a launch waits to see it (`shown`, only of a frame that counts), all
+  metadata read, and the splash gone (`opened`). Debug and `BENCH` builds. For the slow
   link benchmark (`scripts/bench/link/app.mjs`; docs/development.md, The slow link benchmark).
 - `-perfClean YES` deletes `Documents/perf` and `Documents/bench` and quits.
 - `-peelLeadIn <seconds>` and `-drawables 2` are A/B switches for the device benchmark.

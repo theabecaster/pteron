@@ -161,8 +161,12 @@ final class GhosttyTerminalView: UIView {
     var saving = false {
         didSet { if saving { stopKeyRepeat() } }
     }
+    /// The launch's splash hides the pane (`TerminalHost.setUnderSplash`). The keyboard stays here too.
+    var underSplash = false
+    /// Hears of a hardware key that went down meanwhile, and of other text (nil).
+    var unseenKeyHook: ((UIKey?) -> Void)?
     /// Nothing typed or pasted is this pane's.
-    var takesNothing: Bool { covered || locked || saving }
+    var takesNothing: Bool { covered || locked || saving || underSplash }
 
     /// Drawables per pane's layer. Benchmark builds take `-drawables 2` to compare.
     nonisolated static let drawableCount: Int = {
@@ -291,14 +295,19 @@ final class GhosttyTerminalView: UIView {
 
     /// The pane's stream is catching up (true) or current again: the cursor is hollow
     /// meanwhile, and `hold` keeps the screen on show until then (`GhosttyCore.setCatchUpHold`).
-    func setCatchingUp(_ on: Bool, hold: Bool) {
+    /// `shown`: called on the main thread when the current screen is on the display (true). Where the display doesn't say
+    /// so, it is told (false) once the frame must have been there, and may still hear true after that.
+    func setCatchingUp(_ on: Bool, hold: Bool, shown: (@MainActor (Bool) -> Void)? = nil) {
         catchingUp = on
         // A flick's coast was for the screen before: it never resumes on the one caught up to.
         if on { builtScroller?.stopCoast() }
-        renderer.setFenced(on)
-        // The hold of an app that is away keeps its frame until the host ends it.
-        guard !awayHold else { return }
-        core.setCatchUpHold(on && hold)
+        // The hold of an app that is away keeps its frame until the host ends it. Any other ends before the
+        // renderer is told, so the frame it draws for `shown` is never one of the screen held.
+        if !on, !awayHold { core.setCatchUpHold(false) }
+        var onDisplay: (@Sendable (Bool) -> Void)?
+        if let shown { onDisplay = { really in DispatchQueue.main.async { shown(really) } } }
+        renderer.setFenced(on, shown: onDisplay)
+        if on, !awayHold { core.setCatchUpHold(hold) }
     }
 
     /// The app leaves the front with this screen on show: it stays on show, as it was drawn,
@@ -327,15 +336,16 @@ final class GhosttyTerminalView: UIView {
     }
 
     /// Restores a `GHOSTSNP` snapshot. False if `bytes` is none; else `done` runs once on the
-    /// main thread: true when the restored terminal is in place, false when decoding failed.
-    func restoreSnapshot(_ bytes: [UInt8], done: @escaping @MainActor (Bool) -> Void) -> Bool {
-        restoreSnapshot(bytes, trailing: nil, done: done)
+    /// main thread: true when the restored terminal is in place, false when decoding failed. `pane` names it in the
+    /// benchmark's mark.
+    func restoreSnapshot(_ bytes: [UInt8], of pane: String = "", done: @escaping @MainActor (Bool) -> Void) -> Bool {
+        restoreSnapshot(bytes, of: pane, trailing: nil, done: done)
     }
 
     /// Like `restoreSnapshot(_:done:)`, for bytes that go on after the snapshot (a capture of
     /// a stream): once the snapshot is restored, `trailing` gets the bytes behind it and what it
     /// returns is parsed before anything fed later (`GhosttyCore.restore`).
-    func restoreSnapshot(_ bytes: [UInt8], trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])?,
+    func restoreSnapshot(_ bytes: [UInt8], of pane: String = "", trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])?,
                          done: @escaping @MainActor (Bool) -> Void) -> Bool {
         guard GhosttyCore.isSnapshot(bytes) else { return false }
         builtScroller?.stopCoast()
@@ -343,7 +353,7 @@ final class GhosttyTerminalView: UIView {
         core.restore(snapshot: bytes, trailing: trailing) { [weak self, core] used in
             if used != nil {
                 PerfProbe.active?.ghosttyRestored(core)  // PERF: the restored terminal is in place
-                LinkMarks.mark("restored")  // PERF
+                LinkMarks.mark("restored", pane)  // PERF
                 DispatchQueue.main.async { [weak self] in
                     self?.terminalRestored()
                     done(true)

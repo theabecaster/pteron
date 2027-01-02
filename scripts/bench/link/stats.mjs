@@ -7,15 +7,20 @@ export const clusters = (v) => { const s = [...v].sort((x, y) => x - y), g = [[s
 export const groupsText = (v) => { const g = v.length ? clusters(v) : []; return g.length > 1 ? g.map((c) => `${Math.round(median(c))} ×${c.length}`).join(', ') : ''; };
 /// Where an app result's times begin: the process's start for a launch, else what the scenario did.
 export const appStart = (r) => (/app-(first|saved|keys)/.test(r.scenario) && r.app.findLast((m) => m.m === 'process')?.t) || r.asked;
-/// The first of each mark in one of app.mjs's results, from its start.
+/// The marks that end in the pane they are of.
+const OF_A_PANE = ['mount', 'ready', 'picture', 'restored', 'current', 'shown'];
+/// The first of each mark in one of app.mjs's results, from its start; of a pane's, those of the one the scenario is about.
 /// The saved text's mark names its state, a pane's mount its kind.
 export function appMoments(r) {
   if (r.error) return {};
   const begin = appStart(r), o = {};
-  for (const m of r.app) if (m.t >= begin && m.m !== 'process') { const n = ['saved', 'mount'].includes(m.m) ? `${m.m} ${m.d.split(' ')[0]}` : m.m; o[n] ??= m.t - begin; }
+  for (const m of r.app) if (m.t >= begin && m.m !== 'process' && !(r.block && OF_A_PANE.includes(m.m) && m.d.split(' ').at(-1) !== r.block)) { const n = ['saved', 'mount'].includes(m.m) ? `${m.m} ${m.d.split(' ')[0]}` : m.m; o[n] ??= m.t - begin; }
   // What the user can read that is not from before: the early picture, or the live screen under none.
   // The tab's saved text (`saved on`) is older than the scenario, so it doesn't count.
   const now = [o.picture, o.restored].filter(Number.isFinite); if (now.length) o['CURRENT SCREEN SEEN'] = Math.min(...now);
+  // A launch: the live screen on the display with nothing over it, neither the splash nor the tab's saved text. Not
+  // known where nobody was told of it: `current` comes before the display has it, by how much nothing says.
+  if (Number.isFinite(o.opened) && Number.isFinite(o.shown)) o['LIVE SCREEN IN FULL VIEW'] = Math.max(o.opened, o.shown, o['saved off'] ?? 0);
   const keys = (r.echo?.keys ?? []).filter((k) => Number.isFinite(k.firstVisibleMs));
   for (const [n, some] of [['key to screen, fence up', keys.filter((k) => k.fenced)], ['key to screen', keys.filter((k) => !k.fenced)]]) if (some.length) o[n] = median(some.map((k) => k.firstVisibleMs));
   return o;

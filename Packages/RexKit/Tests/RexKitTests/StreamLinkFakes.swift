@@ -23,6 +23,8 @@ final class FakeLink: StreamLink {
         case silent
         /// The socket never opens: the HELLO or RESUME waits, and its end is told to nobody.
         case stuck
+        /// The socket still opens: the HELLO or RESUME waits, and fails as the socket ends.
+        case opening
     }
 
     private(set) var isConnected: Bool
@@ -54,6 +56,9 @@ final class FakeLink: StreamLink {
     private var waiting: [(Call, CheckedContinuation<Void, Error>)] = []
 
     private(set) var sockets: [FakeSocket] = []
+    /// The launch's spare socket, until a stream takes it.
+    var spare: OpenedSocket?
+    func takeSpareSocket() -> OpenedSocket? { defer { spare = nil }; return spare }
     /// What the next sockets do, in order; `defaultPlan` after that.
     var plans: [SocketPlan] = []
     var defaultPlan = SocketPlan.welcome()
@@ -209,6 +214,9 @@ final class FakeLink: StreamLink {
 final class FakeSocket: StreamSocket {
     private let plan: FakeLink.SocketPlan
     private(set) var sent: [[UInt8]] = []
+    /// How many messages it was given, also those that never left.
+    private(set) var given = 0
+    private var opens: CheckedContinuation<Void, Error>?
     /// What the socket says of when it was open and its HELLO left. Nil: that it can't say.
     var opened: ContinuousClock.Instant?
     var firstLeft: ContinuousClock.Instant?
@@ -231,8 +239,19 @@ final class FakeSocket: StreamSocket {
         return m[17...].reversed().reduce(0) { $0 << 8 | UInt64($1) }
     }
 
+    private var isOver = false
+    var provedUnsent: Bool {
+        if case .stuck = plan { return isOver }
+        return isOver && sent.isEmpty
+    }
+
     func send(_ data: Data) async throws {
+        given += 1
         if case .fail = plan { throw URLError(.notConnectedToInternet) }
+        if case .opening = plan {
+            guard !isOver else { throw URLError(.networkConnectionLost) }
+            try await withCheckedThrowingContinuation { opens = $0 }
+        }
         sent.append([UInt8](data))
         if case .stuck = plan { let _: Void = await withUnsafeContinuation { _ in } }
         // Only the handshake is answered; a file's bytes after it are not.
@@ -240,7 +259,7 @@ final class FakeSocket: StreamSocket {
         switch plan {
         case .welcome(let keep): deliver(.success(Data(FakeLink.welcome(keepMs: keep))))
         case .reject(let reason): deliver(.success(Data([0x82, reason])))
-        case .fail, .silent, .stuck: break
+        case .fail, .silent, .stuck, .opening: break
         }
     }
 
@@ -257,7 +276,7 @@ final class FakeSocket: StreamSocket {
 
     func close() {
         closed = true
-        endPongs()
+        end()
         deliver(.failure(URLError(.cancelled)))
     }
 
@@ -319,12 +338,15 @@ final class FakeSocket: StreamSocket {
 
     func abort() {
         aborted = true
-        endPongs()
+        end()
         deliver(.failure(URLError(.cancelled)))
     }
 
     /// The socket ended: URLSession calls each pong handler (again) with an error.
-    private func endPongs() {
+    private func end() {
+        isOver = true
+        opens?.resume(throwing: URLError(.networkConnectionLost))
+        opens = nil
         pongs.fail(URLError(.cancelled))
         for t in pongTasks { t.callAgain(URLError(.cancelled)) }
         let failed = heldPings
@@ -347,7 +369,7 @@ final class FakeSocket: StreamSocket {
     /// The connection drops, or the server closes it with `code`.
     func drop(code: Int = 0) {
         closeCode = code
-        endPongs()
+        end()
         deliver(.failure(URLError(.networkConnectionLost)))
     }
 }
