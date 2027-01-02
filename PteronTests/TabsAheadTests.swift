@@ -191,6 +191,65 @@ final class TabsAheadTests: XCTestCase {
         }
     }
 
+    private func view(_ block: String) throws -> PaneHostView.Container {
+        let c = PaneHostView.Container(try XCTUnwrap(pool.hostToShow(for: key(block))), key: key(block), pool: pool)
+        pool.attach(c)
+        return c
+    }
+    private func select(_ tab: String) {
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:\(tab)")
+    }
+
+    /// The selection changes first, then the tab's view is made, and then it comes into the window. The pane leaves the
+    /// tabs that are loaded ahead with the first.
+    func testALookAsATabIsOpenedLeavesItsPane() async throws { try await opens(slow: false) }
+    func testALookAsATabIsOpenedOnASlowLinkLeavesItsPane() async throws { try await opens(slow: true) }
+
+    private func opens(slow: Bool) async throws {
+        try await open(["7", "8", "9"], slow: slow)
+        look()
+        let host = try XCTUnwrap(pool.hostToShow(for: key("7")))
+        await wait("its ticket") { self.rig.fake.count("data.connect") > 0 }
+        select("7")
+        let c = try view("7")
+        look()
+        XCTAssertTrue(pool.hostToShow(for: key("7")) === host)
+        ahead.typed(on: rig.server)
+        XCTAssertTrue(pool.hostToShow(for: key("7")) === host, "and a key")
+        c.frame = window.bounds
+        window.addSubview(c)
+        XCTAssertTrue(pool.host(for: key("7")) === host && !host.stream.isParked && host.stream.wasShown)
+        c.removeFromSuperview()
+        pool.detach(c)
+    }
+
+    /// Each view is made before the one before it came into the window.
+    func testThreeSwitchesInOneMomentLeaveNothingBehind() async throws {
+        try await open(["7", "8", "9"])
+        look()
+        XCTAssertEqual(loading, ["block:7", "block:8", "block:9"])
+        var views: [PaneHostView.Container] = []
+        for tab in ["7", "8", "9"] {
+            select(tab)
+            views.append(try view(tab))
+            look()
+        }
+        for (c, tab) in zip(views, ["7", "8", "9"]) { XCTAssertTrue(pool.hostToShow(for: key(tab)) === c.host) }
+        let last = views.removeLast()
+        last.frame = window.bounds
+        window.addSubview(last)
+        for c in views { pool.detach(c) }
+        look()
+        XCTAssertEqual(loading.subtracting(["block:1a"]), ["block:7", "block:8"], "they are ahead again, and load once")
+        await wait("their tickets") { self.rig.fake.count("data.connect") >= 3 }
+        XCTAssertEqual(rig.fake.count("data.connect"), 3)
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:2", windowID: "window:2")
+        look()
+        XCTAssertEqual(loading, [], "and go with their session")
+        last.removeFromSuperview()
+        pool.detach(last)
+    }
+
     func testWhatSwitchesCutCountsAsData() async throws {
         try await open(["7"], slow: true)
         pool.expensiveNetwork = { true }

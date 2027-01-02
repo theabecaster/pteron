@@ -408,6 +408,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var onUnseenBytes: ((Int, _ output: Bool) -> Void)?
     /// It became current, or its loading ended.
     var onNews: (() -> Void)?
+    /// It was loaded ahead, and there is nothing in it to come back to. The pool lets it go, unless a view has it.
+    var onKeepsNothing: (() -> Void)?
     /// Off screen for `leaveTiming.settle`. The pool answers with `warm()` or `park()`; without
     /// a pool the pane parks.
     var onLeft: (() -> Void)?
@@ -2514,13 +2516,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Nothing may run for it now. Without its first screen there is nothing to keep.
     func parkAhead() {
         guard isAhead, !isParked else { return }
-        if hasScreen { park() } else { evict() }
+        park()
+        if !hasScreen { onKeepsNothing?() }
     }
 
     /// Its stream is over, and nothing goes on by itself. What the server can go on with waits like a parked pane.
     private func endedAhead() {
         guard isAhead, !isParked else { return }
-        if hasScreen, !paneClosed, stream.canGoOn { park() } else { evict() }
+        park()
+        if !hasScreen || paneClosed || !stream.canGoOn { onKeepsNothing?() }
     }
 
     /// The pane is on screen for the first time: from here on it is a pane like any other.
@@ -2759,6 +2763,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func startStream() {
         started = true
         showLoader()
+        // The pool may have let it go while it was off screen (`TerminalHostPool.enters`).
+        term.restoreDrawables()
         stream.start()
     }
 

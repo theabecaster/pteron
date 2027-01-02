@@ -270,6 +270,7 @@ final class TabsAhead {
 
     /// The load of a pane ends, and with it all that came.
     private func drop(_ key: Key) {
+        guard !pool.isTaken(key) else { return }
         if loads[key] != nil {
             loads[key] = nil
             if pool.expensiveNetwork() { spend(limits.cut) }
@@ -379,7 +380,7 @@ final class TabsAhead {
     private func state(_ key: Key) -> AheadPolicy.State {
         guard let host = pool.hostToShow(for: key) else { return .absent }
         // One that writes too much stays as it is until somebody opens it.
-        if !host.isAhead || host.writesTooMuch { return .opened }
+        if !host.isAhead || host.writesTooMuch || pool.isTaken(key) { return .opened }
         if host.isParked { return .parked(goesOn: host.stream.canGoOn) }
         return loads[key] == nil ? .live : .loading
     }
@@ -456,7 +457,7 @@ final class TabsAhead {
             if host.hasScreen {
                 loads[key] = nil
                 sizes[key] = (bytes, host.keptBytes)
-            } else if host.isParked {
+            } else if host.isParked, !pool.isTaken(key) {
                 fails(key)
                 drop(key)
             }

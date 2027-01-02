@@ -563,7 +563,7 @@ public final class TerminalStream {
     public func startUnseen() {
         wasShown = false
         isOnScreen = false
-        start()
+        begin()
     }
 
     /// The pane is on screen for the first time, or again before that first showing was over (`isFirstShowing`). Nobody
@@ -985,6 +985,12 @@ public final class TerminalStream {
     }
 
     public func start() {
+        // Also one that was stopped before anybody had seen it.
+        wasShown = true
+        begin()
+    }
+
+    private func begin() {
         stopped = false
         isParked = false
         failedStarts = 0

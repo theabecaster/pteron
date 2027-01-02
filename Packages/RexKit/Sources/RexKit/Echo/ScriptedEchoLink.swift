@@ -52,6 +52,10 @@ public final class ScriptedEchoLink {
     }
     /// The stream has opened its data socket: what `deliver` is given now arrives.
     public var isOpen: Bool { link.socket != nil }
+    /// How many data sockets the stream opened.
+    public var sockets: Int { link.sockets }
+    /// The newest socket goes on with the stream where the last one ended, and owes no snapshot from its start.
+    public var goesOn: Bool { link.socket?.goesOn ?? false }
 
     /// A stream on this link. `control` is never connected: the stream only keeps its books on
     /// it (pending input, the path's cost).
@@ -74,6 +78,7 @@ public final class ScriptedEchoLink {
         var inputModeReads = 0
         var pong: @MainActor () async -> Void = {}
         var socket: Socket?
+        var sockets = 0
 
         init(writeDelay: Duration, opening: [UInt8], nonce: UInt64, sleep: @escaping @MainActor (Duration) async -> Void) {
             self.writeDelay = writeDelay
@@ -122,6 +127,7 @@ public final class ScriptedEchoLink {
             socket?.close()
             let s = Socket(opening: opening, nonce: nonce) { [weak self] in await self?.pong() }
             socket = s
+            sockets += 1
             return s
         }
 
@@ -134,6 +140,7 @@ public final class ScriptedEchoLink {
         private let nonce: UInt64
         private let pong: @MainActor () async -> Void
         private var handshaken = false
+        private(set) var goesOn = false
 
         init(opening: [UInt8], nonce: UInt64, pong: @escaping @MainActor () async -> Void) {
             self.opening = opening
@@ -149,6 +156,7 @@ public final class ScriptedEchoLink {
             // the opening.
             guard !handshaken else { return }
             handshaken = true
+            goesOn = data.first == 0x02
             var b: [UInt8] = [0x81] + [UInt8](repeating: 0xAB, count: 16) + [0, 0, 0]
             let keepMs: UInt32 = 60_000
             for k in 0..<4 { b.append(UInt8((keepMs >> (8 * UInt32(k))) & 0xff)) }

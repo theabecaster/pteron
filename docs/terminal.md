@@ -707,10 +707,20 @@ is not a cold start.
   once its 0.5 s are over, so a fold, a move between windows or a quick way back loses nothing.
   - A stream parked inside a snapshot on such a link starts fresh when it comes back: what the cut left on its way
     makes its byte count no basis for a RESUME. A socket that drops by itself inside one still tries it.
+- **A terminal that a view has is never let go** (`TerminalHostPool.isTaken`), and its load is never cut. A view has it
+  from the moment it asks the pool until the view is gone, so also before it is in a window: a tab is opened in one turn,
+  its view is made in another and comes into the window in a third, and what runs in between no longer counts the pane
+  among those nobody has opened. The same under a full-screen cover, which takes the view out of its window.
+  The loads ahead, a memory warning, the limits, a stream that ended and the end of a left load all ask there. It may
+  park meanwhile. When the last view goes, what was put off is done if it still holds (`isFree`): a pane whose view never
+  came into a window is ahead again, or goes if there is nothing in it.
+  - Undo Close gives up the ended stream of a pane also where a view under a cover has it. Such a terminal is the pane's again
+    as its view comes into the window (`enters`): back in the pool, drawn, and started as a pane that is opened. If
+    the pane got another terminal meanwhile, the view shows that one.
 - **All of them go** on a memory warning, on return after 10 minutes in the background, when
   their server is left or removed, and when their session closes (`ParkWatcher`). A pane on screen
   as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
-  being kept. A pane let go
+  being kept. One that a view has stays. A pane let go
   stops: status 1000, claim released.
 
 ## Saved text

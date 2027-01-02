@@ -270,6 +270,195 @@ final class PaneAheadTests: XCTestCase {
         XCTAssertFalse(pane.host.isParked)
     }
 
+    // MARK: Between the view and the window
+
+    /// One whose stream has brought `part` of its snapshot, 1 for all of it, or no byte yet (nil). `finish` brings what its
+    /// socket of that moment owes: all of it where the stream began anew.
+    private func partly(_ part: Double?) async throws -> (pane: Pane, finish: @MainActor () async -> Void) {
+        let text = (0..<400).map { "row \($0) of the history\r\n" }.joined() + "$ "
+        let whole = try opening(text), cut = part.map { $0 == 1 ? whole.count : max(1, Int(Double(whole.count) * $0)) } ?? 0
+        let link = ScriptedEchoLink(writeDelay: .zero, opening: []) { _ in await Task.yield() }
+        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b1")
+        let stream = link.stream(control: control, sessionID: key.session, blockID: key.block, echoGate: nil)
+        var made: Pane?
+        pool.openAhead(key) {
+            let fit = FakeFitTransport()
+            let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback, claim: FitClaim(transport: fit, settle: {}))
+            host.hardwareKeyboard = { false }
+            host.leaveTiming = .init(settle: 0.02, claimGrace: 0.4, backgroundGrace: 0)
+            made = Pane(key: key, host: host, link: link, fit: fit, copied: Copied())
+            return host
+        }
+        let pane = try XCTUnwrap(made)
+        await wait("its socket") { link.isOpen && stream.isLive }
+        if cut > 0 { link.deliver(Array(whole.prefix(cut))) }
+        if cut == whole.count { await wait("its screen") { pane.host.hasScreen } } else { await pause(0.05) }
+        let sockets = link.sockets
+        return (pane, { [unowned self] in
+            await wait("a socket") { link.isOpen && stream.isLive }
+            let has = link.sockets == sockets || link.goesOn ? cut : 0
+            if has < whole.count { link.deliver(Array(whole.dropFirst(has))) }
+        })
+    }
+
+    /// The view SwiftUI makes for the pane, in no window yet.
+    private func view(_ pane: Pane) -> PaneHostView.Container {
+        let c = PaneHostView.Container(pool.hostToShow(for: pane.key) ?? pane.host, key: pane.key, pool: pool)
+        c.frame = window.bounds
+        pool.attach(c)
+        return c
+    }
+
+    private func enter(_ c: PaneHostView.Container) {
+        window.addSubview(c)
+        c.layoutIfNeeded()
+        c.host.appActiveChanged(true)
+        c.host.isActive = true
+        c.host.layoutIfNeeded()
+    }
+
+    /// Its screen is drawn, the app finds it, and a key reaches its program once.
+    private func assertWhole(_ pane: Pane, _ what: String) async {
+        await wait("\(what): the pane to be current") { pane.host.stream.isCurrent && pane.host.hasScreen }
+        XCTAssertTrue(pool.host(for: pane.key) === pane.host, what)
+        XCTAssertGreaterThan(pane.host.term.metalLayerDrawableSize.width, 1, "\(what): it is drawn")
+        XCTAssertFalse(pane.host.showsPicture, what)
+        let before = pane.link.written.count
+        pane.host.term.insertText("y")
+        await wait("\(what): the key") { pane.link.written.count > before && !pane.host.stream.hasPendingInput }
+        XCTAssertEqual(Array(pane.link.written.dropFirst(before)), ["y"], what)
+    }
+
+    private func leave(_ pane: Pane, _ c: PaneHostView.Container) {
+        c.removeFromSuperview()
+        pool.detach(c)
+        pane.host.evict()
+    }
+
+    /// Whatever there is of a pane as the person opens it, and whoever wants its room or its share of the link in the
+    /// moment before its view is in the window: it ends with its screen and takes keys.
+    func testAPaneTakenByAViewIsNeverLetGo() async throws {
+        let ways: [(String, @MainActor (Pane) -> Void)] = [
+            ("nobody", { _ in }),
+            ("the one who loads", { self.pool.dropAhead($0.key) }),
+            ("memory", { _ in NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil) }),
+            ("the phone's state", { _ in
+                self.pool.power = { (lowPower: true, hot: false) }
+                self.pool.settleWarm()
+                self.pool.power = { (lowPower: false, hot: false) }
+            }),
+            ("the limit", { pane in
+                self.pool.limits.count = 0
+                self.pool.limits.bytes = 0
+                pane.host.parkAhead()
+                self.pool.limits = ParkLimits()
+            }),
+            ("its stream", { $0.host.stream.moved(to: "other") }),
+        ]
+        for (way, lets) in ways {
+            for (state, part) in [("no byte", nil), ("its first byte", 0), ("half", 0.5), ("all but the end", 0.999), ("whole", 1)] as [(String, Double?)] {
+                let what = "\(way), \(state)", (pane, finish) = try await partly(part)
+                let c = view(pane)
+                lets(pane)
+                // The end of a stream is told in a turn of its own.
+                if way == "its stream" { await pause(0.02) }
+                XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host, what)
+                enter(c)
+                await finish()
+                await assertWhole(pane, what)
+                leave(pane, c)
+            }
+        }
+    }
+
+    /// The view of a tab that was left again at once never comes into a window.
+    func testAPaneWhoseViewNeverCameIsFreeAgain() async throws {
+        for part in [nil, 0.5, 1] as [Double?] {
+            let (pane, _) = try await partly(part), c = view(pane)
+            var news = 0
+            pool.onNews = { news += 1 }
+            pool.dropAhead(pane.key)
+            XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host)
+            XCTAssertEqual(pool.ahead, [], "a view has it")
+            pool.detach(c)
+            XCTAssertGreaterThan(news, 0, "whoever loads panes looks again")
+            XCTAssertEqual(pool.ahead, [pane.key])
+            XCTAssertFalse(pane.host.stream.wasShown)
+            pool.dropAhead(pane.key)
+            XCTAssertNil(pool.hostToShow(for: pane.key))
+            XCTAssertFalse(pane.host.stream.isLive, "its socket is gone")
+            XCTAssertEqual(pane.fit.calls, [])
+            pool.onNews = nil
+        }
+        // It ended meanwhile, with nothing to come back to.
+        let (pane, _) = try await partly(0.5), c = view(pane)
+        pane.host.parkAhead()
+        XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host)
+        pool.detach(c)
+        XCTAssertNil(pool.hostToShow(for: pane.key))
+        XCTAssertEqual(pool.parked, [])
+    }
+
+    /// As with a screen that Undo Close gives up while a cover hides its tab.
+    func testOneThatWasLetGoAndComesIntoTheWindowIsAPaneAgain() async throws {
+        for part in [nil, 0.5, 1] as [Double?] {
+            let (pane, finish) = try await partly(part), c = view(pane)
+            pane.host.evict()
+            XCTAssertNil(pool.hostToShow(for: pane.key))
+            enter(c)
+            XCTAssertTrue(pool.host(for: pane.key) === pane.host)
+            await finish()
+            await assertWhole(pane, "\(part ?? 0)")
+            leave(pane, c)
+        }
+    }
+
+    /// The pane got another terminal meanwhile: both views are about that one.
+    func testAViewWhoseTerminalWasReplacedShowsTheNewOne() async throws {
+        let (old, _) = try await partly(1), c = view(old)
+        old.host.evict()
+        let (pane, _) = try await partly(1)
+        c.key = pane.key
+        enter(c)
+        XCTAssertTrue(c.host === pane.host && c.owns)
+        XCTAssertNil(old.host.superview)
+        await assertWhole(pane, "the new one")
+        leave(pane, c)
+    }
+
+    /// Two windows open the same tab. The pane stays with one of them, and whole.
+    func testTwoViewsOfOnePane() async throws {
+        for part in [nil, 0.5, 1] as [Double?] {
+            let (pane, finish) = try await partly(part)
+            let a = view(pane), b = view(pane)
+            pool.dropAhead(pane.key)
+            enter(a)
+            XCTAssertTrue(a.owns)
+            pool.detach(b)
+            XCTAssertTrue(a.owns && pool.host(for: pane.key) === pane.host)
+            await finish()
+            await assertWhole(pane, "\(part ?? 0)")
+            leave(pane, a)
+        }
+    }
+
+    /// A full-screen cover takes the tab out of its window and leaves its view. What the system wants back meanwhile is not this.
+    func testAPaneUnderACoverOutlastsAMemoryWarning() async throws {
+        let (pane, finish) = try await partly(1), c = view(pane)
+        enter(c)
+        await assertWhole(pane, "before")
+        pool.power = { (lowPower: true, hot: false) }
+        c.removeFromSuperview()
+        await wait("it to park") { pane.host.isParked }
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertTrue(pool.host(for: pane.key) === pane.host)
+        enter(c)
+        await finish()
+        await assertWhole(pane, "after")
+        leave(pane, c)
+    }
+
     /// Its stream ends, and the person opens the tab before anybody has heard of that.
     func testOneWhoseStreamEndsAsItIsShownStartsAgain() async throws {
         for sizing in [SizingMode.fit, .mirror] {
