@@ -413,11 +413,24 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The launch's splash hides the pane (`setUnderSplash`).
     private(set) var underSplash = false
     /// What came of the frame that the fence's fall draws, for those who wait to see the live screen
-    /// (`WindowPanes.awaitsLiveFrame`): nobody asked, it is due, or it has been on the display.
-    enum LiveFrame { case none, due, shown }
-    private(set) var liveFrame = LiveFrame.none
-    /// Ends the catch-up's hold and calls back once the live screen is on the display. Tests put their own here.
-    lazy var drawLive: @MainActor (@escaping @MainActor () -> Void) -> Void = { [unowned self] in
+    /// (`WindowPanes.awaitsLiveFrame`): nobody asked, it is due, it was drawn and the display didn't say that it showed
+    /// it, or it has been on the display.
+    enum LiveFrame { case none, due, drawn, shown }
+    /// None too once the stream's fence moved since, also one that nobody sees, or the pane did: that frame was of
+    /// another screen, or in another place.
+    var liveFrame: LiveFrame { frameFor == frameNow ? lastFrame : .none }
+    private var lastFrame = LiveFrame.none
+    /// What a live frame was asked for in, and counts in alone.
+    private struct FrameFor: Equatable { let fence: Int, moves: Int }
+    private var frameFor: FrameFor?
+    private var frameNow: FrameFor { FrameFor(fence: stream.fenceCount, moves: moves) }
+    /// Counts the frames asked for: only the newest is waited for.
+    private var framesAsked = 0
+    /// How often the pane came into a window or left one, or became another window's.
+    private var moves = 0
+    /// Ends the catch-up's hold and calls back once the live screen was on the display (true), or must have been
+    /// (`GhosttyTerminalView.setCatchingUp`). Tests put their own here.
+    lazy var drawLive: @MainActor (@escaping @MainActor (Bool) -> Void) -> Void = { [unowned self] in
         self.term.setCatchingUp(false, hold: false, shown: $0)
     }
     /// The grid the pane keeps while the saved text takes the keyboard from it, and the width it is for.
@@ -446,7 +459,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The relayout due `uncoverSettle` after the board left, dropped if it comes back sooner.
     private var uncoverRelayout: DispatchWorkItem?
     /// The window that shows the pane, or showed it last (`WindowPanes.take`). Nil outside the app's layout.
-    weak var windowPanes: WindowPanes?
+    weak var windowPanes: WindowPanes? { didSet { moves += 1 } }
     /// The pane's window is off the screen while another window of the app is on it. The app stays in
     /// the foreground, so its own notifications don't come (`setWindowAway`).
     private(set) var windowAway = false
@@ -2104,8 +2117,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The kept frame stays while the stream catches up behind its fence, and goes now if
         // there is nothing to catch up.
         if away.returned(catchingUp: holdsForCatchUp) { endAway() }
-        // The one from before may never have come to the display.
-        if liveFrame == .due { askForLiveFrame() }
+        // The one from before may never have come to the display, and the screen may be behind by now.
+        if lastFrame == .due { askForLiveFrame(onceCurrent: true) }
         // A "Reconnecting…" from while the app was away waits out the grace like a new one.
         if let s = transientStatus {
             statusWork?.cancel()
@@ -2297,6 +2310,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         super.didMoveToWindow()
         guard !changingTraits else { return }
         composeSlot.onScreen = isFrontPane
+        moves += 1
         if window == nil {
             stopKeyRepeats()
             // Off screen: no new size is claimed for a pane nobody sees. A fold brings it back
@@ -3229,8 +3243,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // away: a report that fits is our resize's echo, with the program's redraw behind it.
         otherSizeUnderHold = up && fitted && away.grid.map { localGrid != ($0.cols, $0.rows) } ?? false
         // Not of a frame that is kept from before the app left.
-        liveFrame = !up && !stoppingStream && !term.awayHold && windowPanes?.awaitsLiveFrame == true ? .due : .none
-        if liveFrame == .due { drawLive(liveFrameShown()) } else { term.setCatchingUp(up, hold: up) }
+        if !up, !stoppingStream, !term.awayHold, windowPanes?.awaitsLiveFrame == true {
+            drawLive(liveFrameComes(framesAsked + 1))
+        } else {
+            lastFrame = .none
+            term.setCatchingUp(up, hold: up)
+        }
         if !up, hasScreen { endLoader() }
         if !up, away.caughtUp(inBackground: backgroundedAt != nil) { endAway() }
         if up {
@@ -3254,12 +3272,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
-    /// Tells the window when a frame of the live screen was on the display, if no fence went up meanwhile.
-    private func liveFrameShown() -> @MainActor () -> Void {
-        return { [weak self, fences = fencesRaised] in
-            guard let self, self.liveFrame == .due, self.fencesRaised == fences else { return }
-            self.liveFrame = .shown
-            LinkMarks.mark("shown", self.stream.blockID)  // PERF
+    /// A frame of the live screen is about to be drawn, the `asked`th. What this returns tells the window when it was on
+    /// the display; whether it still counts is `liveFrame`'s to say.
+    private func liveFrameComes(_ asked: Int) -> @MainActor (Bool) -> Void {
+        (framesAsked, lastFrame, frameFor) = (asked, .due, frameNow)
+        return { [weak self] shown in
+            guard let self, self.framesAsked == asked, self.lastFrame == .due || self.lastFrame == .drawn else { return }
+            self.lastFrame = shown ? .shown : .drawn
+            if shown { LinkMarks.mark("shown", self.stream.blockID) }  // PERF
             self.windowPanes?.screenNews()
         }
     }
@@ -3267,10 +3287,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Draws the live screen once more for somebody who waits to see it: now, or `onceCurrent`, which a fence that
     /// nobody sees may put off.
     func askForLiveFrame(onceCurrent: Bool = false) {
-        liveFrame = .due
-        let draw: @MainActor () -> Void = { [weak self, fences = fencesRaised] in
-            guard let self, self.liveFrame == .due, self.fencesRaised == fences, !self.stream.isFenced else { return }
-            self.drawLive(self.liveFrameShown())
+        (framesAsked, lastFrame, frameFor) = (framesAsked + 1, .due, frameNow)
+        let draw: @MainActor () -> Void = { [weak self, asked = framesAsked] in
+            guard let self, self.framesAsked == asked, self.lastFrame == .due, !self.stream.isFenced else { return }
+            self.drawLive(self.liveFrameComes(asked))
         }
         if onceCurrent { stream.whenCurrent(draw) } else { draw() }
     }

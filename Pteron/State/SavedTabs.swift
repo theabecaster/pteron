@@ -130,14 +130,17 @@ final class SavedTabs {
         app.pool.host(for: .init(server: tab.selection.serverID, session: tab.selection.sessionID, block: tab.active))
     }
 
-    /// The live pane is current: the view goes once that pane was on the display, which is news of its own
-    /// (`TerminalHost.liveFrame`). An early picture is laid out already, and the terminal under it may have nothing
+    /// The live pane is current: the view goes once that pane was on the display, or must have been, which is news of
+    /// its own (`TerminalHost.liveFrame`). An early picture is laid out already, and the terminal under it may have nothing
     /// to draw: the view goes in this turn.
     private func swap(_ saved: WindowModel.SavedView) {
         guard let host = host(saved.tab) else { return }
-        if !host.showsPicture, host.liveFrame != .shown {
-            if host.liveFrame == .none { host.askForLiveFrame() }
-            return
+        if !host.showsPicture {
+            switch host.liveFrame {
+            case .none: return host.askForLiveFrame()
+            case .due: return
+            case .drawn, .shown: break
+            }
         }
         behindPicture = host.hasScreen ? nil : saved.tab
         appWindow.saved = nil

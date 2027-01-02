@@ -1,4 +1,5 @@
 import GlanceModel
+import os
 import XCTest
 @testable import Pteron
 @testable import RexKit
@@ -88,7 +89,7 @@ final class LaunchLiveTests: XCTestCase {
     /// The frames a pane is asked for, on the display when the test says so.
     @MainActor
     private final class Display {
-        private(set) var due: [@MainActor () -> Void] = []
+        private(set) var due: [@MainActor (Bool) -> Void] = []
         private(set) var asked = 0
 
         init(_ host: TerminalHost) {
@@ -99,10 +100,11 @@ final class LaunchLiveTests: XCTestCase {
             }
         }
 
-        func show() {
+        /// `really`: the display said so. False: the frame must have been there by now.
+        func show(really: Bool = true) {
             let now = due
             due = []
-            for shown in now { shown() }
+            for shown in now { shown(really) }
         }
     }
 
@@ -187,6 +189,141 @@ final class LaunchLiveTests: XCTestCase {
         XCTAssertEqual(Word(r.w).told, 0)
     }
 
+    private func quietlyBehindAndBack(_ host: TerminalHost) async {
+        host.stream.fence.raise(exact: true, quietly: true)
+        XCTAssertFalse(host.isCurrent())
+        host.stream.fence.arrived()
+        await wait("the quiet fence down") { host.isCurrent() }
+    }
+
+    /// That frame is from before the fence, and the pane is current again by the time it is seen.
+    func testAFrameFromBeforeAQuietFenceDoesNotCount() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        await quietlyBehindAndBack(host)
+        display.show()
+        await pause()
+        XCTAssertEqual(word.told, 0)
+        XCTAssertEqual(host.liveFrame, .due, "another one is asked for")
+    }
+
+    /// The same where it was seen before the fence, and the splash asks after it.
+    func testAFrameSeenBeforeAQuietFenceDoesNotCountAfterIt() async throws {
+        let r = try rig(), host = try await pane(r)
+        await isCurrent(host)
+        await wait("the frame") { host.liveFrame == .shown }
+        await quietlyBehindAndBack(host)
+        XCTAssertEqual(Word(r.w).told, 0)
+    }
+
+    func testAFrameFromBeforeThePaneMovedDoesNotCount() async throws {
+        let moves: [(Rig, TerminalHost) -> Void] = [
+            { _, host in
+                let place = host.superview
+                host.removeFromSuperview()
+                place?.addSubview(host)
+            },
+            { r, host in
+                let key = TerminalHostPool.Key(server: r.server.id, session: "work", block: "bw1"), other = WindowPanes()
+                other.take(host, key: key)
+                r.panes.take(host, key: key)
+                r.panes.screenNews()
+            },
+        ]
+        for (n, move) in moves.enumerated() {
+            let r = try rig(), (host, display, word) = try await drawn(r)
+            move(r, host)
+            XCTAssertTrue(host.isCurrent())
+            XCTAssertNotEqual(host.liveFrame, .shown)
+            let asked = display.asked
+            display.show()
+            await pause()
+            XCTAssertEqual(word.told, 0, "\(n)")
+            XCTAssertEqual(asked, 1, "\(n)")
+        }
+    }
+
+    /// The app, or its window, was away: the screen may be behind, which nobody sees yet.
+    func testOnTheReturnToTheFrontTheFrameIsAskedForOnceThePaneIsCurrent() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        host.setWindowAway(true)
+        host.setWindowAway(false)
+        XCTAssertFalse(host.stream.isCurrent)
+        XCTAssertEqual(display.asked, 1)
+        display.show()
+        await pause()
+        XCTAssertEqual(word.told, 0)
+    }
+
+    // MARK: On the display
+
+    /// The GPU is done with the frame, and the display says nothing: enough for the saved text, not for the splash.
+    func testAFrameTheDisplayDoesNotSpeakOfHurriesNothing() async throws {
+        let r = try rig(), (host, display, word) = try await drawn(r)
+        display.show(really: false)
+        await pause()
+        XCTAssertEqual(word.told, 0)
+        XCTAssertEqual(host.liveFrame, .due, "another one is asked for")
+    }
+
+    func testTheSavedTextDoesNotWaitForTheDisplaysWord() async throws {
+        let r = try rig()
+        r.w.saved = saved(r)
+        let host = try await pane(r), display = Display(host), word = Word(r.w)
+        await isCurrent(host)
+        display.show(really: false)
+        await wait("the saved text to go") { r.w.saved == nil }
+        await pause()
+        XCTAssertEqual(word.told, 0)
+    }
+
+    /// A display that says nothing at all, or never that it showed a frame: the opening is the plain one, to its end.
+    func testADisplayThatNeverSpeaksLeavesThePlainOpening() async throws {
+        for givesUp in [false, true] {
+            let r = try rig(), host = try await pane(r), display = Display(host)
+            r.w.launchLive.look()
+            let splash = LaunchSplashView(frame: window.bounds)
+            window.addSubview(splash)
+            splash.layoutIfNeeded()
+            let kit = try StickerPeelKit(), scale = window.traitCollection.displayScale
+            try XCTSkipUnless(kit.artScale == scale, "the art isn't at this screen's scale")
+            let timeline = StickerPeelTimeline(art: splash.artRect, size: splash.bounds.size, outline: LaunchArt.silhouette)
+            let t0 = CACurrentMediaTime() + 0.3
+            let renderer = try StickerPeelRenderer.make(kit: kit, timeline: timeline, scale: scale, t0: t0, slow: 1) { _ in }
+            var opened: CFTimeInterval?, ended: CFTimeInterval?
+            splash.hold(opens: { opened = CACurrentMediaTime() }, completion: { ended = CACurrentMediaTime() })
+            splash.animate(t0: t0, renderer: renderer, content: nil, live: r.w.launchLive)
+            await isCurrent(host)
+            while ended == nil, CACurrentMediaTime() < t0 + 3 {
+                XCTAssertNil(splash.running?.pace.hurried)
+                if givesUp {
+                    display.show(really: false)
+                    try? await Task.sleep(for: .milliseconds(50))
+                    // With a connection the splash's own question would be answered like this.
+                    host.askForLiveFrame()
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertGreaterThan(display.asked, givesUp ? 3 : 0)
+            let start = StickerPeelTimeline.flightStart, end = start + LaunchSplashView.metalIris
+            XCTAssertEqual(opened ?? 0, t0 + start, accuracy: 0.25)
+            XCTAssertEqual(ended ?? 0, t0 + end, accuracy: 0.25)
+            XCTAssertNil(splash.superview)
+        }
+    }
+
+    /// The word may come after it was given up, and each is told once.
+    func testTheWordOfAFrame() {
+        let told = OSAllocatedUnfairLock(initialState: [Bool]())
+        func word(_ body: (FrameWord) -> Void) -> [Bool] {
+            told.withLock { $0 = [] }
+            body(FrameWord { really in told.withLock { $0.append(really) } })
+            return told.withLock { $0 }
+        }
+        XCTAssertEqual(word { $0.shown(); $0.shown(); $0.givenUp() }, [true])
+        XCTAssertEqual(word { $0.givenUp(); $0.givenUp() }, [false])
+        XCTAssertEqual(word { $0.givenUp(); $0.shown(); $0.givenUp() }, [false, true])
+    }
+
     func testAPaneInAnotherWindowIsNotThisOnes() async throws {
         let r = try rig(), (host, display, word) = try await drawn(r), other = UIWindow(frame: window.bounds)
         other.windowScene = window.windowScene
@@ -212,12 +349,29 @@ final class LaunchLiveTests: XCTestCase {
         await wait("the word") { word.told == 1 }
     }
 
+    private func saved(_ r: Rig) -> WindowModel.SavedView {
+        .init(tab: SavedTab(selection: r.sel("w1"), address: r.server.config.url, active: "bw1", title: "zsh", canvas: .zero,
+                            reach: 0, look: .init(font: "", size: 12), date: Date(),
+                            panes: [.init(block: "bw1", rect: nil, text: "old", cols: 40, rows: 10)]))
+    }
+
+    /// The pane has been seen, and the text lies over it as the splash asks: a finger can hold it there.
+    func testASavedTextThatStaysIsWaitedFor() async throws {
+        let r = try rig(), host = try await pane(r)
+        await isCurrent(host)
+        await wait("the frame") { host.liveFrame == .shown }
+        r.w.saved = saved(r)
+        let word = Word(r.w)
+        XCTAssertEqual(host.liveFrame, .shown)
+        XCTAssertEqual(word.told, 0)
+        r.w.saved = nil
+        XCTAssertEqual(word.told, 1)
+    }
+
     /// The saved text goes by the same frame, and only then is the live screen seen.
     func testUnderTheSavedTextItWaitsForThatToGo() async throws {
         let r = try rig()
-        r.w.saved = .init(tab: SavedTab(selection: r.sel("w1"), address: r.server.config.url, active: "bw1", title: "zsh", canvas: .zero,
-                                        reach: 0, look: .init(font: "", size: 12), date: Date(),
-                                        panes: [.init(block: "bw1", rect: nil, text: "old", cols: 40, rows: 10)]))
+        r.w.saved = saved(r)
         let host = try await pane(r), display = Display(host)
         var told: [Bool] = []
         r.w.launchLive.whenLive { told.append(r.w.saved == nil) }

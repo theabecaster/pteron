@@ -152,7 +152,7 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// Told of the next whole frame (`afterNextFrame`), in the order they asked.
     private var frameWaiters: [FrameWaiter] = []
     private struct FrameWaiter {
-        let done: @Sendable () -> Void
+        let done: @Sendable (Bool) -> Void
         /// Told when that frame is on the display (`setFenced`), not as the GPU gets it.
         var onDisplay = false
         /// When the first frame drawn for it still lacked glyphs. Nil: none has.
@@ -288,9 +288,9 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// While the pane's stream catches up its cursor is hollow, as an unfocused pane's: what is
     /// typed now is not sent yet (`CatchUpFence`). Nothing else on the pane changes.
     ///
-    /// `shown`: called once, on any thread, when the whole frame that is drawn for this is on the display
-    /// (`whenOnDisplay`).
-    func setFenced(_ f: Bool, shown: (@Sendable () -> Void)? = nil) {
+    /// `shown`: called on any thread when the whole frame that is drawn for this is on the display, or must have been
+    /// (`FrameWord`).
+    func setFenced(_ f: Bool, shown: (@Sendable (Bool) -> Void)? = nil) {
         configLock.lock()
         let same = fenced == f
         configLock.unlock()
@@ -320,7 +320,7 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// Calls `done` once, on the render thread, when a frame that was begun after this call has
     /// been handed to the GPU with every glyph in place, or with some missing once frames have lacked
     /// glyphs for `wholeFrameWait`. A pane that isn't drawn answers once it is.
-    func afterNextFrame(_ done: @escaping @Sendable () -> Void) { configure { frameWaiters.append(FrameWaiter(done: done)) } }
+    func afterNextFrame(_ done: @escaping @Sendable () -> Void) { configure { frameWaiters.append(FrameWaiter(done: { _ in done() })) } }
 
     // MARK: Cursor blink (render thread)
 
@@ -416,39 +416,34 @@ final class GhosttyRenderer: @unchecked Sendable {
         commands.addCompletedHandler { [inFlight] _ in inFlight.signal() }
         let told = waiting > 0 ? takeFrameWaiters(waiting, whole: frame.rowsAwaitingGlyphs == 0, now: start) : []
         let onDisplay = told.filter(\.onDisplay)
-        if !onDisplay.isEmpty { whenOnDisplay(drawable, commands) { for waiter in onDisplay { waiter.done() } } }
+        if !onDisplay.isEmpty { whenOnDisplay(drawable, commands) { shown in for waiter in onDisplay { waiter.done(shown) } } }
         commands.present(drawable)
         commands.commit()
         advanceBuffers()
         lastPresent = CACurrentMediaTime()
         lastEncodeSeconds = lastPresent - start
         frameCount.add(1, ordering: .relaxed)
-        for waiter in told where !waiter.onDisplay { waiter.done() }
+        for waiter in told where !waiter.onDisplay { waiter.done(true) }
         PerfProbe.active?.ghosttyPass(self, built: built, presented: true)  // PERF: frame handed to the GPU
         EchoProbe.active?.pass(core: core, built: built, presented: true)  // PERF
         return .presented
     }
 
-    /// Calls `done` once, when the display has shown `drawable`, or passed it over for a newer one. Nobody waits for
-    /// good: one that isn't told of by `displayWait` after the GPU has drawn it counts too.
-    private func whenOnDisplay(_ drawable: any CAMetalDrawable, _ commands: any MTLCommandBuffer, _ done: @escaping @Sendable () -> Void) {
-        let isTold = OSAllocatedUnfairLock(initialState: false)
-        let tell: @Sendable () -> Void = {
-            let first = isTold.withLock { told in
-                defer { told = true }
-                return !told
-            }
-            if first { done() }
+    /// Tells when the display has shown `drawable`. Nobody waits for good: one that the display passed over for a newer
+    /// one, or says nothing of by `displayWait` after the GPU is done with it, is given up.
+    private func whenOnDisplay(_ drawable: any CAMetalDrawable, _ commands: any MTLCommandBuffer, _ tell: @escaping @Sendable (Bool) -> Void) {
+        let word = FrameWord(tell)
+        #if targetEnvironment(simulator)
+        // Its drawables don't say when they were shown: the GPU's word is all there is.
+        commands.addCompletedHandler { _ in word.shown() }
+        #else
+        drawable.addPresentedHandler { $0.presentedTime > 0 ? word.shown() : word.givenUp() }
+        commands.addCompletedHandler { _ in
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Self.displayWait) { word.givenUp() }
         }
-        #if !targetEnvironment(simulator)
-        drawable.addPresentedHandler { _ in tell() }
         #endif
-        commands.addCompletedHandler { _ in DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Self.displayWait, execute: tell) }
     }
-    #if targetEnvironment(simulator)
-    /// Its drawables don't say when they were shown.
-    private static let displayWait: TimeInterval = 0
-    #else
+    #if !targetEnvironment(simulator)
     private static let displayWait: TimeInterval = 0.25
     #endif
 
@@ -1141,5 +1136,32 @@ final class GhosttyRenderThread: Sendable {
             }
             if any { pass(tick: nil, blink: true) } else { updateBlinkTimer() }
         }
+    }
+}
+
+/// What is told of one frame: true, once, when it was on the display. False, once, where it was given up before that; true
+/// may still follow. Any thread.
+final class FrameWord: Sendable {
+    private enum State { case waiting, givenUp, shown }
+    private let state = OSAllocatedUnfairLock(initialState: State.waiting)
+    private let tell: @Sendable (Bool) -> Void
+
+    init(_ tell: @escaping @Sendable (Bool) -> Void) { self.tell = tell }
+
+    func shown() {
+        let isNews = state.withLock { state in
+            defer { state = .shown }
+            return state != .shown
+        }
+        if isNews { tell(true) }
+    }
+
+    func givenUp() {
+        let isNews = state.withLock { state in
+            guard state == .waiting else { return false }
+            state = .givenUp
+            return true
+        }
+        if isNews { tell(false) }
     }
 }

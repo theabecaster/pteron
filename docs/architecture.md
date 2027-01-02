@@ -291,9 +291,11 @@ process at the soonest. On a good link the tab is live while that runs, and the 
   picture, also one that fades, and the saved text are not: where the saved text shows, it goes first, by the same frame.
   It is asked anew each time there is news, and said once.
 - **On the display** is what the drawable's presented handler says (`GhosttyRenderer.whenOnDisplay`), of the frame that the
-  fence's fall draws anyway; a handler that stays away is not waited for longer than 0.25 s. The simulator has none: there
-  it is when the GPU has drawn the frame. Only panes that somebody waits to see are asked (`WindowPanes.awaitsLiveFrame`). If the stream
-  fell behind meanwhile, or the app was away, another frame is asked for.
+  fence's fall draws anyway. Where the display passed the frame over, or says nothing for 0.25 s after the GPU is done, the saved
+  text goes all the same, and the splash waits for another frame (`FrameWord`). The simulator's display says nothing: there
+  it is when the GPU has drawn the frame. Only panes that somebody waits to see are asked (`WindowPanes.awaitsLiveFrame`). A frame counts
+  only for the fence and the place it was asked for in: if the stream fell behind meanwhile, also behind a fence nobody sees, if the
+  pane moved, or the app was away, another one is asked for once the pane is current.
 - **As before, in 1.42 s and with the same animations:** with nothing live in time, with no computer, in a launch that
   starts locked (Require Face ID), once another tab or pane was chosen, if only for a moment, and with a link, a
   notification or a request still to be opened (`AppModel.leavesLaunchTab`). The Core Animation fold, which stands in when

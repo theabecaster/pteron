@@ -56,8 +56,8 @@ final class LaunchLive {
               host.hasLiveScreen, host.early.view == nil, host.early.leaving == nil else { return false }
         switch host.liveFrame {
         case .shown where host.isCurrent(): return true
-        // It fell behind since, or nobody waited as it came.
-        case .shown, .none: host.askForLiveFrame(onceCurrent: true)
+        // It fell behind since, nobody waited as it came, or the display never said that it showed it.
+        case .shown, .drawn, .none: host.askForLiveFrame(onceCurrent: true)
         case .due: break
         }
         return false
