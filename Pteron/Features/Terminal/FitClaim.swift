@@ -30,12 +30,15 @@ protocol FitClaimTransport: AnyObject {
     func resize(cols: Int, rows: Int) async -> FitClaimAnswer
     /// `session.disown_block`: the Mac gets its size back.
     func disown() async
+    /// Which of its clients the connection is on the server (`RexControl.clientGeneration`).
+    var client: Int { get }
     /// Calls `body` once, the next time the control connection is connected.
     func whenConnected(_ body: @escaping @MainActor () -> Void)
 }
 
 extension FitClaimTransport {
     func ready() async -> Bool { true }
+    var client: Int { 0 }
 }
 
 /// Whether fit mode's resize has to be sent. Pure: `FitClaim` asks.
@@ -98,8 +101,8 @@ enum FitResize {
 /// claim (`onRefused`).
 ///
 /// The server tells the clients apart, not the claims of one client. So the claim of a pane
-/// that is opened again takes its first step only once the last call of the one before has
-/// ended (`follows`).
+/// that is opened again takes its first step only once the one before is through (`isReleasing`,
+/// `follows`).
 @MainActor
 final class FitClaim {
     /// Layout settles (fold, rotation, keyboard animation) before a size is claimed.
@@ -145,8 +148,8 @@ final class FitClaim {
     private var ownMissing = false
     /// A call is to be asked again later (the connection is back, or after `notYetPause`).
     private var waiting = false
-    /// The claim of the host the pane had before this one. Its worker keeps it until its last call has ended.
-    private weak var before: FitClaim?
+    /// The claim of the host the pane had before this one, until it is through.
+    private var before: FitClaim?
     /// Run once no call is out (`whenIdle`).
     private var idleWaiters: [@MainActor () -> Void] = []
     /// `notYet` answers in a row.
@@ -171,7 +174,10 @@ final class FitClaim {
     /// True between the first call for a size and the release.
     var isClaiming: Bool { goal != .nothing }
 
-    /// The pane had another host, whose claim still has a call out.
+    /// A call is out, or what it may own is given back later: the pane's next claim waits (`follows`).
+    var isReleasing: Bool { working || waiting && owned }
+
+    /// The pane had another host, whose claim is not through (`isReleasing`).
     func follows(_ claim: FitClaim) {
         before = claim
         guard owned else { return }
@@ -229,11 +235,11 @@ final class FitClaim {
         work()
     }
 
-    /// The pane's host goes for good, and the next one's claim can't know what this one still has to ask. So nothing
-    /// waits to be asked again: what may be owned is given back now, and the next claim waits for that (`follows`).
-    /// Only the claim before this one is still waited for.
+    /// The pane's host goes for good. The pause before a call is asked again is cut short: what may be owned is given
+    /// back now. Without a connection it can't be, and the server keeps it for a client that returns: that waits for
+    /// the connection. The next claim waits for either (`follows`).
     func end() {
-        if before?.working != true { waiting = false }
+        if notYetCount > 0, before?.isReleasing != true { waiting = false }
         release()
     }
 
@@ -323,11 +329,12 @@ final class FitClaim {
             case .size(let cols, let rows):
                 let takes = !owned || needsOwn
                 if takes {
-                    if let before, before.working {
+                    if let before, before.isReleasing {
                         waiting = true
                         before.whenIdle { [weak self] in self?.resume() }
                         return
                     }
+                    before = nil
                     applied = nil
                 } else if let a = applied, a == (cols, rows) {
                     // Already this size: nothing to send, but a request still gets its answer.
@@ -395,7 +402,13 @@ final class FitClaim {
             applied = nil
             guard goal != .nothing else { return true }
             waiting = true
-            transport.whenConnected { [weak self] in self?.resume() }
+            let client = transport.client
+            transport.whenConnected { [weak self] in
+                guard let self else { return }
+                // A new client owns nothing.
+                if self.transport.client != client { self.owned = false }
+                self.resume()
+            }
             return false
         case .notYet:
             notYetCount += 1
@@ -500,6 +513,8 @@ final class AttachGatedFitTransport: FitClaimTransport {
         await inner.disown()
     }
 
+    var client: Int { inner.client }
+
     func whenConnected(_ body: @escaping @MainActor () -> Void) { inner.whenConnected(body) }
 }
 
@@ -534,6 +549,8 @@ final class StreamFitTransport: FitClaimTransport {
     }
 
     func disown() async { await stream.release() }
+
+    var client: Int { stream.control.clientGeneration }
 
     func whenConnected(_ body: @escaping @MainActor () -> Void) {
         stream.control.observeConnected { body(); return false }

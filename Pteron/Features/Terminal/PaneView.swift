@@ -346,8 +346,9 @@ final class TerminalHostPool {
     }
 
     @ObservationIgnored private var hosts: [Key: TerminalHost] = [:]
-    /// The claims of panes that were let go with a call still out, by pane in whichever session.
-    @ObservationIgnored private var releasing: [Key: FitClaim] = [:]
+    /// The claims of panes that were let go and are not through (`FitClaim.isReleasing`), by pane in whichever session,
+    /// and the connection each is on.
+    @ObservationIgnored private var releasing: [Key: (claim: FitClaim, control: RexControl)] = [:]
     /// Each pane's compose, open or not, and its draft, whether or not the pane has a host
     /// (`ComposeIntake`'s).
     @ObservationIgnored let composeSlots: ComposeSlots
@@ -532,6 +533,8 @@ final class TerminalHostPool {
     /// gone, and of a session that closed are let go (`ParkPolicy.isStale`).
     func keep(selected: Set<UUID>, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
         known = (servers, sessions)
+        // A connection that was ended doesn't come back, and its client is gone with it.
+        releasing = releasing.filter { servers.contains($0.key.server) && $0.value.control.state != .idle }
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
         }
@@ -605,7 +608,8 @@ final class TerminalHostPool {
         host.onBarHidesKeyboard = { [weak host] shown in host?.windowPanes?.hideKeyboard.set(key, shown: shown) }
         host.canPark = true
         let pane = Key(server: key.server, session: "", block: key.block)
-        if let before = releasing[pane] { host.claim.follows(before) }
+        // On another connection this phone is another client, which no release of the old one's touches.
+        if let before = releasing[pane], before.control === host.stream.control { host.claim.follows(before.claim) }
         host.onParked = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
             self.didPark(key)
@@ -631,10 +635,10 @@ final class TerminalHostPool {
             guard let self, let host, self.hosts[key] === host else { return }
             self.hosts[key] = nil
             self.hostsChanged &+= 1
-            if host.claim.working {
-                self.releasing[pane] = host.claim
+            if host.claim.isReleasing {
+                self.releasing[pane] = (host.claim, host.stream.control)
                 host.claim.whenIdle { [weak self, weak claim = host.claim] in
-                    if let self, self.releasing[pane] === claim { self.releasing[pane] = nil }
+                    if let self, self.releasing[pane]?.claim === claim { self.releasing[pane] = nil }
                 }
             }
             self.containers[key] = nil

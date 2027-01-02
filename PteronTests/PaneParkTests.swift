@@ -109,9 +109,14 @@ final class PaneParkTests: XCTestCase {
         TerminalHostPool.Key(server: server, session: session, block: "b\(n)")
     }
 
+    private func offlineControl() -> RexControl {
+        RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+    }
+
     private func pooledHost(_ pool: TerminalHostPool, _ key: TerminalHostPool.Key, transport: FakeFitTransport? = nil,
-                            sizing: SizingMode = .mirror, trip: Double? = nil, link: ScriptedEchoLink? = nil) -> TerminalHost {
-        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+                            sizing: SizingMode = .mirror, trip: Double? = nil, link: ScriptedEchoLink? = nil,
+                            control: RexControl? = nil) -> TerminalHost {
+        let control = control ?? offlineControl()
         if let trip { control.measureForTesting(trip) }
         let stream = link?.stream(control: control, sessionID: key.session, blockID: key.block, echoGate: nil)
             ?? TerminalStream(control: control, sessionID: key.session, blockID: key.block)
@@ -314,8 +319,8 @@ final class PaneParkTests: XCTestCase {
     // MARK: Hazard 7: the claim grace
 
     /// A fitted host that has claimed its size.
-    private func claimedHost(_ pool: TerminalHostPool, _ transport: FakeFitTransport) -> TerminalHost {
-        let host = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+    private func claimedHost(_ pool: TerminalHostPool, _ transport: FakeFitTransport, control: RexControl? = nil) -> TerminalHost {
+        let host = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
@@ -1049,13 +1054,13 @@ final class PaneParkTests: XCTestCase {
     // MARK: A pane that is opened again while its old claim is out
 
     func testAPaneOpenedAgainTakesItOnceTheOldHostGaveItBack() {
-        let pool = warmPool(), transport = FakeFitTransport()
-        let old = claimedHost(pool, transport)
+        let pool = warmPool(), transport = FakeFitTransport(), control = offlineControl()
+        let old = claimedHost(pool, transport, control: control)
         transport.held = ["disown"]
         old.removeFromSuperview()
         old.evict()
         XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
-        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
         show(new)
         pause(0.1)
         XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "the server tells no claim of this phone from another")
@@ -1070,19 +1075,19 @@ final class PaneParkTests: XCTestCase {
     /// A host in between that is gone before its first call, or while it waits for the first one's release.
     func testTheThirdHostOfAPaneWaitsForTheReleaseOfTheFirst() {
         for waits in [false, true] {
-            let pool = warmPool(), transport = FakeFitTransport()
-            let first = claimedHost(pool, transport)
+            let pool = warmPool(), transport = FakeFitTransport(), control = offlineControl()
+            let first = claimedHost(pool, transport, control: control)
             transport.held = ["disown"]
             first.removeFromSuperview()
             first.evict()
             XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
-            let second = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+            let second = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
             show(second)
             if waits { pause(0.1) }
             second.removeFromSuperview()
             second.evict()
             pause(0.05)
-            let third = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+            let third = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
             show(third)
             pause(0.1)
             XCTAssertEqual(transport.calls.filter { $0 == "own" }.count, 1, "second waits: \(waits)")
@@ -1094,44 +1099,58 @@ final class PaneParkTests: XCTestCase {
         }
     }
 
-    /// SwiftUI doesn't always tear down a container it made, and that one keeps a host that was let go, with a claim whose
-    /// call the connection lost. Connected again, the old claim must not give back what the next host's has taken.
-    func testAClaimThatWaitsToAskAgainIsSettledAsItsHostIsLetGo() {
-        let pool = warmPool(), transport = FakeFitTransport()
+    /// A pane that fits its tab, with a resize the connection lost, let go before that is back.
+    private func lostAndLetGo(_ pool: TerminalHostPool, _ transport: FakeFitTransport, _ control: RexControl) -> FitClaim {
         transport.answers = ["resize": [.offline]]
-        func container(_ host: TerminalHost) -> PaneHostView.Container {
-            PaneHostView.Container(host, key: key(1), pool: pool)
-        }
-        var old: TerminalHost? = pooledHost(pool, key(1), transport: transport, sizing: .fit)
-        let shown = container(old!), unused = container(old!)
-        weak let kept = old
-        old = nil
-        shown.frame = window.bounds
-        window.addSubview(shown)
-        for c in [shown, unused] { pool.attach(c) }
-        shown.layoutIfNeeded()
-        kept?.layoutIfNeeded()
+        let host = pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control)
+        show(host)
         XCTAssertTrue(eventuallyOnRunLoop { transport.waitsForConnection })
-        transport.held = ["disown"]
-        shown.removeFromSuperview()
-        pool.detach(shown)
-        XCTAssertTrue(eventuallyOnRunLoop { kept?.isSettling == false })
-        pool.evictParked()
+        host.removeFromSuperview()
+        host.evict()
         XCTAssertNil(pool.host(for: key(1)))
-        XCTAssertTrue(kept != nil && unused.owns, "the container keeps it")
+        return host.claim
+    }
 
-        let new = pooledHost(pool, key(1), transport: transport, sizing: .fit)
+    /// The computer may have the pane at the phone's size, and gives a client that returns its panes back.
+    func testAPaneLetGoWithoutAConnectionIsGivenBackBeforeItsNextHostTakesIt() {
+        for (opensAgain, sameClient) in [(true, true), (true, false), (false, true), (false, false)] {
+            let pool = warmPool(), transport = FakeFitTransport(), control = offlineControl()
+            weak var old: FitClaim?
+            autoreleasepool { old = lostAndLetGo(pool, transport, control) }
+            let new = opensAgain ? pooledHost(pool, key(1), transport: transport, sizing: .fit, control: control) : nil
+            if let new { show(new) }
+            pause(0.1)
+            func calls() -> [String] { transport.calls.map { String($0.prefix(6)) } }
+            XCTAssertEqual(calls(), ["own", "resize"], "nothing can leave yet")
+            if !sameClient { transport.client += 1 }
+            transport.held = ["disown"]
+            transport.connect()
+            pause(0.1)
+            if sameClient {
+                XCTAssertEqual(calls(), ["own", "resize", "disown"], "the next take waits for the release")
+                transport.finish("disown")
+            }
+            if let new { XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending }) }
+            XCTAssertTrue(eventuallyOnRunLoop { old == nil }, "nothing keeps it")
+            XCTAssertEqual(calls(), ["own", "resize"] + (sameClient ? ["disown"] : []) + (opensAgain ? ["own", "resize"] : []))
+            XCTAssertEqual(transport.mostInFlight, 1)
+            transport.held = []
+            new?.evict()
+        }
+    }
+
+    /// The computer's connection was replaced or removed: the release it waited for never comes.
+    func testAReleaseWhoseConnectionIsGoneHoldsNobodyAndIsNotKept() {
+        let pool = warmPool(), transport = FakeFitTransport(), other = FakeFitTransport()
+        weak var old: FitClaim?
+        autoreleasepool { old = lostAndLetGo(pool, transport, offlineControl()) }
+        XCTAssertNotNil(old, "it waits")
+        let new = pooledHost(pool, key(1), transport: other, sizing: .fit, control: offlineControl())
         show(new)
-        pause(0.1)
-        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown"], "the next take waits for the release")
-        transport.finish("disown")
-        XCTAssertTrue(eventuallyOnRunLoop { !new.stream.isClaimPending })
-        transport.connect()
-        pause(0.1)
-        XCTAssertEqual(transport.calls.map { String($0.prefix(6)) }, ["own", "resize", "disown", "own", "resize"])
-        XCTAssertEqual(transport.mostInFlight, 1)
-        transport.held = []
-        transport.finishAll()
+        XCTAssertTrue(eventuallyOnRunLoop { other.calls.count == 2 }, "another client's pane waits for no release")
+        pool.keep(selected: [key(1).server], servers: [key(1).server], sessions: [:])
+        XCTAssertTrue(eventuallyOnRunLoop { old == nil })
+        XCTAssertEqual(transport.calls.count, 2)
         new.evict()
     }
 
