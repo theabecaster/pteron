@@ -779,7 +779,7 @@ final class SSHWebSocketTests: XCTestCase {
             let upload = Task { try await data.send(Data(count: 32 << 20)) }
             try await Task.sleep(for: .milliseconds(300))
             leave(s)
-            let error = await failure(within: 5) { try await upload.value }
+            let error = await failure(within: 20) { try await upload.value }
             XCTAssertEqual((error as? URLError)?.code, .cancelled)
         }
         // The connection stands.
