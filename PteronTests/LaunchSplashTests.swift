@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Pteron
 
@@ -52,8 +53,8 @@ final class LaunchSplashTests: XCTestCase {
     }
 
     private func animate(_ t0: CFTimeInterval, _ renderer: StickerPeelRenderer?) {
-        splash.animate(t0: t0, renderer: renderer, content: nil, live: live, opens: { self.opened.append(CACurrentMediaTime()) },
-                       completion: { self.ended.append(CACurrentMediaTime()) })
+        splash.hold(opens: { self.opened.append(CACurrentMediaTime()) }, completion: { self.ended.append(CACurrentMediaTime()) })
+        splash.animate(t0: t0, renderer: renderer, content: nil, live: live)
     }
 
     /// Tells the splash that its sticker's renderer is done, as the splash's own does.
@@ -147,7 +148,7 @@ final class LaunchSplashTests: XCTestCase {
         let content = UIView(frame: window.bounds), t0 = CACurrentMediaTime() + 0.1
         window.addSubview(content)
         defer { content.removeFromSuperview() }
-        splash.animate(t0: t0, renderer: nil, content: content, live: nil, opens: {}, completion: {})
+        splash.animate(t0: t0, renderer: nil, content: content, live: nil)
         XCTAssertTrue(content.layer.animation(forKey: "launchZoom") is CASpringAnimation)
         let iris = splash.layer.sublayers?.compactMap { $0.animation(forKey: "iris") as? CAKeyframeAnimation }.first
         XCTAssertEqual(iris?.values?.count, 49)
@@ -169,7 +170,7 @@ final class LaunchSplashTests: XCTestCase {
 
     /// Its view has no opacity of its own from the start of the fade on, and would let touches through.
     func testTheFadeOfReduceMotionTakesTouchesToo() async {
-        splash.run(content: nil, live: live, reduceMotion: true, opens: { self.opened.append(CACurrentMediaTime()) }, completion: {})
+        splash.run(live: live, reduceMotion: true, opens: { self.opened.append(CACurrentMediaTime()) }, completion: {})
         XCTAssertTrue(window.hitTest(CGPoint(x: 200, y: 400), with: nil) === splash)
         await wait("the opening") { !opened.isEmpty }
         XCTAssertFalse(window.hitTest(CGPoint(x: 200, y: 400), with: nil) === splash)
@@ -177,7 +178,7 @@ final class LaunchSplashTests: XCTestCase {
 
     /// Also where the end comes before the time to open.
     func testReduceMotionOpensBeforeItEndsAlsoWhenItsFadeIsTakenAway() async {
-        splash.run(content: nil, live: nil, reduceMotion: true, opens: { self.steps.append("opens") }, completion: { self.steps.append("done") })
+        splash.run(live: nil, reduceMotion: true, opens: { self.steps.append("opens") }, completion: { self.steps.append("done") })
         try? await Task.sleep(for: .milliseconds(50))
         splash.layer.removeAllAnimations()
         await wait("the end") { steps.contains("done") }
@@ -193,17 +194,64 @@ final class LaunchSplashTests: XCTestCase {
         XCTAssertEqual([opened.count, ended.count], [1, 1])
     }
 
-    /// Its opening is due half a second later and holds on to nothing.
+    private func aTurn() async { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
+
+    /// Before its clock starts, which is a turn after it hides the app, and while it still waits for Metal.
+    func testTakenOffItsWindowBeforeItMovesItOpensAndEndsToo() async {
+        for turns in [0, 1] {
+            for reduceMotion in [false, true] {
+                steps = []
+                let view = LaunchSplashView(frame: window.bounds)
+                window.addSubview(view)
+                view.run(live: live, reduceMotion: reduceMotion, opens: { self.steps.append("opens") }, completion: { self.steps.append("done") })
+                for _ in 0..<turns { await aTurn() }
+                view.removeFromSuperview()
+                XCTAssertEqual(steps, ["opens", "done"], "\(turns) \(reduceMotion)")
+                try? await Task.sleep(for: .seconds(1))
+                XCTAssertEqual(steps, ["opens", "done"], "\(turns) \(reduceMotion)")
+                XCTAssertNil(view.running)
+            }
+        }
+    }
+
+    /// Nobody takes the splash off it: it goes with it.
+    func testAWindowThatGoesWithItsSplashOpensAndEndsToo() async {
+        autoreleasepool {
+            let gone = UIWindow(frame: window.bounds), view = LaunchSplashView(frame: window.bounds)
+            gone.addSubview(view)
+            view.run(live: nil, reduceMotion: false, opens: { self.steps.append("opens") }, completion: { self.steps.append("done") })
+        }
+        let isOver = await within(3) { steps.count == 2 }
+        XCTAssertTrue(isOver)
+        XCTAssertEqual(steps, ["opens", "done"])
+    }
+
+    /// The app's own, from its root: the window model outlives the scene, and the next root finds it open.
+    func testTheAppsWindowIsNotLeftWithoutInput() async throws {
+        let model = app.front, root = UIHostingController(rootView: Color.clear.launchTransition(of: model))
+        window.rootViewController = root
+        window.layoutIfNeeded()
+        await wait("the splash") { model.underSplash }
+        let shown = window.subviews.compactMap { $0 as? LaunchSplashView }.filter { $0 !== splash }
+        try XCTUnwrap(shown.first).removeFromSuperview()
+        let isOpen = await within(3) { !model.underSplash }
+        XCTAssertTrue(isOpen)
+        XCTAssertFalse(model.launchLive.isWaiting)
+        window.rootViewController = nil
+    }
+
+    /// Its opening is due half a second later and holds on to nothing. What it held back is let go of all the same.
     func testASplashThatHasGoneIsFreed() async {
         weak var gone: LaunchSplashView?
         var opens = 0
         autoreleasepool {
             let view = LaunchSplashView(frame: window.bounds)
             gone = view
-            view.animate(t0: CACurrentMediaTime() + 30, renderer: nil, content: nil, live: nil, opens: { opens += 1 }, completion: {})
+            view.hold(opens: { opens += 1 }, completion: {})
+            view.animate(t0: CACurrentMediaTime() + 30, renderer: nil, content: nil, live: nil)
         }
         await wait("the splash to go") { gone == nil }
-        XCTAssertEqual(opens, 0)
+        await wait("the opening") { opens == 1 }
     }
 
     /// The link of a layer that is in no window never calls.
@@ -259,7 +307,7 @@ final class LaunchSplashTests: XCTestCase {
             self.isLive = isLive
             let view = LaunchSplashView(frame: window.bounds), now = CACurrentMediaTime()
             window.addSubview(view)
-            view.run(content: nil, live: isLive ? live : nil, reduceMotion: true, opens: { self.opened.append(CACurrentMediaTime()) },
+            view.run(live: isLive ? live : nil, reduceMotion: true, opens: { self.opened.append(CACurrentMediaTime()) },
                      completion: { self.ended.append(CACurrentMediaTime()) })
             await wait("the end") { !ended.isEmpty }
             XCTAssertGreaterThan(opened[0], now + LaunchSplashView.handoff - 0.01)

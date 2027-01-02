@@ -60,17 +60,14 @@ private struct LaunchSplashAnchor: UIViewRepresentable {
             window.addSubview(splash)
             splash.layoutIfNeeded()
             let finish = onFinish
-            // Schedule once the first frame is committed, so the clock starts from what is on screen.
-            DispatchQueue.main.async { [weak window] in
-                splash.run(content: window?.rootViewController?.view, live: appWindow.launchLive, opens: {
-                    // The saved text first: a pane it covers doesn't come to the front in between.
-                    appWindow.savedTabs.splashOpens()
-                    appWindow.underSplash = false
-                }, completion: {
-                    appWindow.launchLive.end()
-                    finish?()
-                })
-            }
+            splash.run(live: appWindow.launchLive, opens: {
+                // The saved text first: a pane it covers doesn't come to the front in between.
+                appWindow.savedTabs.splashOpens()
+                appWindow.underSplash = false
+            }, completion: {
+                appWindow.launchLive.end()
+                finish?()
+            })
         }
     }
 }
@@ -135,20 +132,50 @@ final class LaunchSplashView: UIView {
     private struct Pending {
         let content: UIView?
         let live: LaunchLive?
-        let opens: @MainActor () -> Void
-        let completion: () -> Void
         let t0: CFTimeInterval
     }
 
-    /// The transition while it runs: what it is drawn from, and its one end.
+    /// What the splash holds back from the moment it hides the app. It opens once and then ends once, whatever ends the
+    /// splash, also where that is its view going away with the window.
+    @MainActor
+    private final class Held {
+        private var opens: (@MainActor () -> Void)?
+        private var ends: (@MainActor () -> Void)?
+        var hasOpened: Bool { opens == nil }
+
+        init(opens: @escaping @MainActor () -> Void, ends: @escaping @MainActor () -> Void) {
+            self.opens = opens
+            self.ends = ends
+        }
+
+        deinit {
+            if opens == nil, ends == nil { return }
+            DispatchQueue.main.async { [opens, ends] in
+                opens?()
+                ends?()
+            }
+        }
+
+        func open() {
+            let body = opens
+            opens = nil
+            body?()
+        }
+
+        func end() {
+            open()
+            let body = ends
+            ends = nil
+            body?()
+        }
+    }
+
+    /// The transition while it runs: what it is drawn from.
     struct Run {
         let t0: CFTimeInterval
         /// Nil for the fade of Reduce Motion.
         var hole: LaunchHole?
         weak var content: UIView?
-        /// Nil once the app has started to show.
-        var opens: (@MainActor () -> Void)?
-        let completion: () -> Void
         var pace = LaunchPace()
         /// Counts the times the hole's animations were put on. A change of pace replaces them, and the end of replaced
         /// ones says nothing.
@@ -162,6 +189,8 @@ final class LaunchSplashView: UIView {
         init(_ value: Value) { self.value = value }
     }
 
+    /// Nil once it has ended.
+    private var held: Held?
     /// Set between `run` and the choice of peel.
     private var pending: Pending?
     /// The Metal peel while it runs.
@@ -240,7 +269,7 @@ final class LaunchSplashView: UIView {
     /// Its window went away: what is under it must not stay shut off for the next one.
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil, let run = running { ended(run.serial) }
+        if window == nil { end() }
     }
 
     /// Also while it fades: a view whose opacity is on its way to none gets no touch by itself.
@@ -333,12 +362,26 @@ final class LaunchSplashView: UIView {
         }.cgImage
     }
 
+    /// Hides the app from now on, until the transition opens it. `opens` runs as the app starts to show, through the hole
+    /// or the fade, `completion` as the splash has gone.
+    func run(live: LaunchLive?, reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled,
+             opens: @escaping @MainActor () -> Void, completion: @escaping @MainActor () -> Void) {
+        hold(opens: opens, completion: completion)
+        // Schedule once the first frame is committed, so the clock starts from what is on screen.
+        DispatchQueue.main.async { [weak self] in self?.schedule(live: live, reduceMotion: reduceMotion) }
+    }
+
+    /// (Internal for tests.)
+    func hold(opens: @escaping @MainActor () -> Void, completion: @escaping @MainActor () -> Void) {
+        held = Held(opens: opens, ends: completion)
+    }
+
     /// Schedules the whole transition up front, then removes itself. The sticker peel draws with
     /// Metal when its kit is ready a little before the start; otherwise Core Animation folds the
-    /// cutout. Everything else (iris, app zoom) runs on Core Animation's clock either way. `opens` runs
-    /// as the app starts to show, through the hole or the fade.
-    func run(content: UIView?, live: LaunchLive?, reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled,
-             opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
+    /// cutout. Everything else (iris, app zoom) runs on Core Animation's clock either way.
+    private func schedule(live: LaunchLive?, reduceMotion: Bool) {
+        // Its window went before this turn.
+        guard held != nil else { return }
         let elapsed = Self.processUptime() ?? 0
         let delay = max(Self.minimumSplash - elapsed, Self.handoff) + Debug.hold
         let t0 = CACurrentMediaTime() + delay
@@ -346,7 +389,7 @@ final class LaunchSplashView: UIView {
 
         if reduceMotion {
             live?.end()
-            running = Run(t0: t0, opens: opens, completion: completion)
+            running = Run(t0: t0)
             open(at: t0)
             CATransaction.begin()
             CATransaction.setCompletionBlock { [weak self] in self?.ended(0) }
@@ -356,7 +399,7 @@ final class LaunchSplashView: UIView {
             return
         }
 
-        pending = Pending(content: content, live: live, opens: opens, completion: completion, t0: t0)
+        pending = Pending(content: window?.rootViewController?.view, live: live, t0: t0)
         if Debug.foldOnly {
             begin(with: nil)
             return
@@ -408,7 +451,7 @@ final class LaunchSplashView: UIView {
         }
         PerfProbe.active?.launchStep("decided", at: now)  // PERF
         // A main thread blocked past the start would skip the beginning: start a beat later instead.
-        animate(t0: max(p.t0, now + 0.03), renderer: renderer, content: p.content, live: p.live, opens: p.opens, completion: p.completion)
+        animate(t0: max(p.t0, now + 0.03), renderer: renderer, content: p.content, live: p.live)
     }
 
     /// (Internal for tests.)
@@ -421,8 +464,7 @@ final class LaunchSplashView: UIView {
     }
 
     /// Starts the transition at `t0`. (Internal for tests.)
-    func animate(t0: CFTimeInterval, renderer: StickerPeelRenderer?, content: UIView?, live: LaunchLive?,
-                 opens: @escaping @MainActor () -> Void, completion: @escaping () -> Void) {
+    func animate(t0: CFTimeInterval, renderer: StickerPeelRenderer?, content: UIView?, live: LaunchLive?) {
         PerfProbe.active?.launchStep("start", at: t0)  // PERF
         // Timeline (seconds after t0):
         //   Metal peel (StickerPeelTimeline), at the plain pace:
@@ -438,7 +480,7 @@ final class LaunchSplashView: UIView {
                                          extent: LaunchArt.extent.map { $0 * LaunchArt.pointsPerUnit })
         let hole = LaunchHole(start: renderer == nil ? 0.45 : StickerPeelTimeline.flightStart,
                               duration: renderer == nil ? Self.foldIris : Self.metalIris, clear: clear)
-        running = Run(t0: t0, hole: hole, content: content, opens: opens, completion: completion)
+        running = Run(t0: t0, hole: hole, content: content)
         peel = renderer
         // A pane that is live by now sets the pace before anything is on its clock.
         if renderer == nil { live?.end() } else { live?.whenLive { [weak self] in self?.hurry() } }
@@ -538,7 +580,7 @@ final class LaunchSplashView: UIView {
             }
             CATransaction.commit()
         }
-        if run.opens != nil { open(at: time(hole.start)) }
+        if held?.hasOpened == false { open(at: time(hole.start)) }
     }
 
     /// Opens at `time`, and no more at the one asked for before.
@@ -553,21 +595,26 @@ final class LaunchSplashView: UIView {
     private func open() {
         opening?.cancel()
         opening = nil
-        guard let opens = running?.opens else { return }
-        running?.opens = nil
         isUserInteractionEnabled = false
-        opens()
+        held?.open()
     }
 
-    /// The one end of every transition, however it comes.
+    /// The animations of that turn are over, or were taken away.
     private func ended(_ serial: Int) {
-        guard let run = running, run.serial == serial else { return }
+        if running?.serial == serial { end() }
+    }
+
+    /// The one end, in every phase and however it comes.
+    private func end() {
+        guard let held else { return }
         open()
+        self.held = nil
+        pending = nil
         running = nil
         PerfProbe.active?.launchStep("done"); LinkMarks.mark("opened")  // PERF
         peel?.cancel()
         removeFromSuperview()
-        run.completion()
+        held.end()
     }
 
     /// The fallback peel: the flat cutout folds forward on its bottom edge like a hinged flap (top

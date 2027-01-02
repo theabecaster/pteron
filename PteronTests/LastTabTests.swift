@@ -343,7 +343,7 @@ final class LastTabTests: XCTestCase {
         window.addSubview(splash)
         splash.layoutIfNeeded()
         var steps: [String] = []
-        splash.run(content: nil, live: nil, opens: { steps.append("opens") }) { steps.append("done") }
+        splash.run(live: nil, opens: { steps.append("opens") }) { steps.append("done") }
         XCTAssertEqual(steps, [])
         let done = await eventually { steps.contains("done") }
         XCTAssertTrue(done)

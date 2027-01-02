@@ -298,8 +298,9 @@ process at the soonest. On a good link the tab is live while that runs, and the 
   starts locked (Require Face ID), once another tab or pane was chosen, if only for a moment, and with a link, a
   notification or a request still to be opened (`AppModel.leavesLaunchTab`). The Core Animation fold, which stands in when
   Metal isn't ready, and the fade of Reduce Motion have one pace. A tab chosen after the hurry has begun changes nothing.
-- **One end**, on every path. A change of pace puts new keyframes in the place of the old, whose transaction then ends
-  at once; `Run.serial` tells that end from the last one. `opens` runs once, as the hole begins to open, and always before the end.
+- **One end**, on every path. What the splash holds back has one owner from the moment the splash hides the app
+  (`LaunchSplashView.Held`): it opens once and then ends once, also where the window goes before anything has moved. A change of pace puts new keyframes in the place of the old, whose transaction then ends
+  at once; `Run.serial` tells that end from the last one. `opens` runs as the hole begins to open, and always before the end.
 - **Until the hole begins to open nothing reaches a terminal** (`WindowModel.underSplash`). The splash takes every touch. The
   panes take no key, text or paste, none of it is kept (one notice says so as the hole opens, if a key would have typed something), and their programs hear nothing of the focus; the app's own
   shortcuts don't run. With a hardware keyboard the pane holds the keyboard all the same, with its key bar unseen: the
