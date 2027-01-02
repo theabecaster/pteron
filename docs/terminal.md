@@ -443,7 +443,8 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     again.
   - **A socket that stays silent** is dropped, and a RESUME follows. At a return that is after the short
     waits above. Any other boundary shows that the socket has just worked, and there it is after twice the
-    connect deadline (20 s, 30 s on cellular). Only a socket that was typed at has that
+    connect deadline (20 s, 30 s on cellular). Only a socket that was typed at, or whose
+    RESUME has brought nothing but the WELCOME, has that
     for every two live streams of the connection: panes that share a slow link can each have a message of
     65,536 bytes under way, 8 s at 8 KB/s, of which nothing shows before it is whole. Streams that go live later
     count too, from the start of that time (each tells the others: `RexControl.streamWentLive`), and it gets no shorter as they end. Over SSH the pong waits behind

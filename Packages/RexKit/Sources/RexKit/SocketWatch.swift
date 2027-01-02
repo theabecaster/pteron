@@ -29,7 +29,8 @@ struct SocketWatch {
         /// Its end however alive the socket is. Not that of one after typed text: its pong can be behind minutes of
         /// output. Time in which nobody reads doesn't count.
         var ends: Instant
-        /// It was asked after typed text: nothing makes its time shorter, and it lasts while the socket's bytes come.
+        /// It was asked after typed text: nothing makes its time shorter, and it lasts while the socket's bytes come. The
+        /// one behind a WELCOME counts as such until something comes: what a RESUME owes can be one long message.
         var isTyped: Bool
         /// How often it was asked again because the pong was old.
         var repeats = 0
@@ -116,7 +117,7 @@ struct SocketWatch {
         // A socket that nobody typed at has the whole time of the new question.
         if !isTyped { deadline = nil }
         question = Question(reason: reason, after: sent, began: old?.began ?? now, messages: old?.messages ?? messages,
-                            ends: old?.ends ?? now + Self.life, isTyped: isTyped)
+                            ends: old?.ends ?? now + Self.life, isTyped: isTyped || reason == .stream && messages == 1)
         (answered, counts) = (nil, sent + 1)
     }
 
@@ -144,6 +145,7 @@ struct SocketWatch {
 
     /// A message or a WELCOME came. A fence that is up still waits for the pong behind it.
     mutating func came(_ now: Instant) {
+        if messages == 1, question?.reason == .stream { question?.isTyped = false }
         messages += 1
         (lastSign, quiet, answered) = (now, now, nil)
         if question == nil { forget() }

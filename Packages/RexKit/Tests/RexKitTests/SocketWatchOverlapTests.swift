@@ -333,6 +333,25 @@ final class SocketWatchOverlapTests: XCTestCase {
         await rig.stop()
     }
 
+    /// Four panes come back at once, and what each missed is one message: 32 s for all four, and nothing shows before.
+    func testSeveralReplaysAtOnceAreNotCut() async {
+        let rig = WeakRig(.sockets, Self.thin)
+        await rig.measured(panes: 4)
+        rig.server.messageBytes = WeakRexServer.mostInAMessage
+        for p in rig.panes { p.stream.park() }
+        await rig.clock.advance(by: 1)
+        for i in 1...4 { rig.server.write(65_536, in: "block:\(i)") }
+        await rig.clock.advance(by: 1)
+        for p in rig.panes { p.stream.unpark() }
+        await rig.clock.advance(by: 45)
+        for (i, p) in rig.panes.enumerated() {
+            XCTAssertEqual(rig.sockets(of: p).count, 2, "pane \(i): its first and its RESUME's")
+            XCTAssertEqual(p.fed, 65_536, "pane \(i)")
+            XCTAssertTrue(p.stream.isCurrent, "pane \(i)")
+        }
+        await rig.stop()
+    }
+
     /// They come after the fence went up and are gone again before the socket's first time is over: what they took of
     /// the link counts all the same.
     func testPanesThatComeAndGoDoNotCutTheMessageUnderWay() async {
