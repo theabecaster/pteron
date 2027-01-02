@@ -5,25 +5,30 @@ import UIKit
 /// The rules alone: `TabsAhead` asks and acts.
 enum AheadPolicy {
     enum Limits {
-        /// Loads at the same time. On a slow link one: the next key and the next visit wait for what is under way, longer
-        /// behind two, and a load that is cut is lost whole.
-        static let atOnce = 6, atOnceSlow = 1
-        /// How often the load of a pane may fail by itself in an hour.
+        /// Loads at the same time on a link measured fast. On any other, on a paid network and over SSH, where one connection
+        /// carries everything, it is one: the next key and the next visit wait for what is under way, and a load that is
+        /// cut is lost whole.
+        static let atOnce = 6
+        /// Over SSH a pane that is opened needs a channel too.
+        static let liveOverSSH = 4
+        /// How often a pane's stream may end by itself in an hour.
         static let tries = 2
         /// The person did nothing for this long, and on a slow link the tab they went to has been current for it.
         static let rest: TimeInterval = 1
-        /// On a slow link, no key, paste or message for so long.
+        /// No key, paste or message for so long where typing ends a load.
         static let typing: TimeInterval = 3
         /// The same after typing, or the pane on screen that fell behind, cut a load: longer each time.
         static let cooldowns: [TimeInterval] = [10, 30, 60]
-        /// All loads together bring less than this a second: the link is too slow for any.
+        /// A load that brings less than this a second over `judged`, from its first byte on: the link is too slow for any.
         static let least = 15 * 1024
         static let judged: TimeInterval = 10
-        /// What all panes off screen may bring in `spell` on a paid network, as it is once unpacked: nobody tells the app
+        /// A load that brought nothing for so long ends.
+        static let silent: TimeInterval = 20
+        /// What the panes ahead may bring in `spell` on a paid network, as it is once unpacked: nobody tells the app
         /// how well a connection compresses. A cut load costs what was under way too.
         static let paid = 10 << 20, spell: TimeInterval = 3600, cut = 64 << 10
-        /// On a paid network a pane that writes more than this is busy, and one busy pane may go on.
-        static let busy = 1024, busyWindow: CFTimeInterval = 30
+        /// What their programs may write together in `outputSpell` on a slow link or a paid network.
+        static let output = 30 << 10, outputSpell: TimeInterval = 30
         /// A snapshot this long is a large one. They are held whole beside the terminal they become.
         static let large = 4 << 20, largeAtOnce = 2
         /// Room kept for a pane whose size isn't known: a history of 10,000 rows takes 6 to 10 MB.
@@ -33,7 +38,8 @@ enum AheadPolicy {
     }
 
     struct Facts: Equatable {
-        /// The computer is connected and its Rex sends snapshots; the sample computer never is.
+        /// The computer is connected and has answered since the app came back, and its Rex sends snapshots; the sample
+        /// computer never is.
         var connected = true
         /// In the foreground, and not locked.
         var inFront = true
@@ -41,20 +47,21 @@ enum AheadPolicy {
         var hot = false
         /// Low Data Mode.
         var lowData = false
-        /// Cellular or a hotspot.
-        var paid = false
-        /// What is paid for is used up.
-        var spent = false
+        /// Cellular or a hotspot, and whether what is paid for is used up.
+        var paid = false, spent = false
         /// Not known to be fast.
         var slow = false
-        /// The loads brought too little here (`Limits.least`).
+        var ssh = false
+        /// What loads stands in front of the next key and the next tab.
+        var oneLine: Bool { slow || ssh }
+        /// The last load brought too little here (`Limits.least`).
         var tooSlow = false
         /// The system wanted memory back.
         var strained = false
-        /// Every pane on screen is current, there is one, and nothing typed is on its way.
-        var shownIsReady = true
-        /// Another pane off screen, one that was open, is busy.
-        var othersBusy = false
+        /// A pane is on screen, each of them is current, and nothing typed is on its way.
+        var ready = true
+        /// A pane on screen isn't current.
+        var behind = false
         var now: TimeInterval = 0
         var usedAt = -TimeInterval.infinity
         /// When the tab the person went to became current.
@@ -70,9 +77,11 @@ enum AheadPolicy {
         case absent
         case loading
         case live
-        /// Set aside. `goesOn`: its computer still has the stream.
-        case parked(goesOn: Bool)
-        /// It is or was on screen: no business of this.
+        /// Set aside until it is opened.
+        case parked
+        /// The same, and its computer has let go of its stream.
+        case stale
+        /// It is or was on screen, or somebody is on the way to it: no business of this.
         case opened
     }
 
@@ -80,7 +89,6 @@ enum AheadPolicy {
         var key: Key
         var state = State.absent
         var tries = 0
-        var busy = false
         /// Its snapshot and its terminal as they were last time, or the snapshot as far as it has come.
         var snapshot: Int?
         var memory: Int?
@@ -88,13 +96,13 @@ enum AheadPolicy {
 
     struct Plan<Key: Hashable>: Equatable {
         var load: [Key] = []
-        /// Go on with the stream of one that was set aside.
-        var resume: [Key] = []
         /// End the load of these, which are lost with it, or let go of what can't go on.
         var drop: [Key] = []
         /// Set aside, with their screens.
         var park: [Key] = []
-        /// Ask again after this long.
+        /// There is something to load, now or later.
+        var waits = false
+        /// It may begin after this long.
         var again: TimeInterval?
     }
 
@@ -102,56 +110,43 @@ enum AheadPolicy {
     static func plan<Key: Hashable>(_ f: Facts, _ panes: [Pane<Key>]) -> Plan<Key> {
         var plan = Plan<Key>()
         let loading = panes.filter { $0.state == .loading }, live = panes.filter { $0.state == .live }
-        guard f.connected, f.inFront, !f.lowPower, !f.hot, !f.lowData, !(f.paid && f.spent) else {
+        guard f.connected, f.inFront, !f.lowPower, !f.hot, !f.lowData, !f.spent else {
             plan.drop = loading.map(\.key)
             plan.park = live.map(\.key)
             return plan
         }
-        if f.paid { plan.park = live.filter(\.busy).dropFirst(f.othersBusy ? 0 : 1).map(\.key) }
-        if f.slow && !f.shownIsReady || f.tooSlow || f.strained {
+        if f.oneLine && f.behind || f.tooSlow || f.strained {
             plan.drop = loading.map(\.key)
             return plan
         }
-        guard f.shownIsReady else { return plan }
-
-        var free = (f.slow ? Limits.atOnceSlow : Limits.atOnce) - loading.count
+        var free = (f.oneLine || f.paid ? 1 : Limits.atOnce) - loading.count
+        if f.ssh { free = min(free, Limits.liveOverSSH - loading.count - live.count) }
         var places = f.places, bytes = f.bytes
         var large = loading.count { ($0.snapshot ?? 0) > Limits.large }
         // A small one is whole before anything needs the link, and a cut one brought nothing.
         let small = { (p: Pane<Key>) in f.slow && p.snapshot.map { $0 <= Limits.cut } ?? false }
-        for p in panes.filter(small) + panes.filter({ !small($0) }) where free > 0 && !(f.paid && p.busy) {
+        for p in panes.filter(small) + panes.filter({ !small($0) }) where free > 0 && (p.state == .absent || p.state == .stale) {
             let isLarge = (p.snapshot ?? 0) > Limits.large
-            switch p.state {
-            case .parked(goesOn: true):
-                plan.resume.append(p.key)
-            case .absent, .parked(goesOn: false):
-                guard p.tries < Limits.tries, !(isLarge && large >= Limits.largeAtOnce) else { continue }
-                let isNew = p.state == .absent
-                if isNew {
-                    let needs = max(p.memory ?? Limits.reserve, p.snapshot ?? 0)
-                    guard places > 0, bytes >= needs else { continue }
-                    places -= 1
-                    bytes -= needs
-                } else {
-                    plan.drop.append(p.key)
-                }
-                if isLarge { large += 1 }
-                plan.load.append(p.key)
-            case .loading, .live, .opened: continue
+            guard p.tries < Limits.tries, !(isLarge && large >= Limits.largeAtOnce) else { continue }
+            if p.state == .absent {
+                let needs = max(p.memory ?? Limits.reserve, p.snapshot ?? 0)
+                guard places > 0, bytes >= needs else { continue }
+                places -= 1
+                bytes -= needs
+            } else {
+                plan.drop.append(p.key)
             }
+            if isLarge { large += 1 }
+            plan.load.append(p.key)
             free -= 1
         }
-        guard !plan.load.isEmpty || !plan.resume.isEmpty else {
-            if !loading.isEmpty { plan.again = Limits.judged }
-            return plan
-        }
+        guard !plan.load.isEmpty else { return plan }
+        plan.waits = true
         var start = f.usedAt + Limits.rest
-        if f.slow { start = max(start, f.settledAt + Limits.rest, f.quietUntil) }
-        if f.now < start {
-            (plan.load, plan.resume, plan.drop) = ([], [], [])
-            plan.again = start - f.now
-        } else {
-            plan.again = Limits.judged
+        if f.oneLine { start = max(start, f.settledAt + Limits.rest, f.quietUntil) }
+        if !f.ready || f.now < start {
+            (plan.load, plan.drop) = ([], [])
+            if f.ready { plan.again = start - f.now }
         }
         return plan
     }
@@ -192,46 +187,56 @@ struct SlidingMeter {
 final class TabsAhead {
     typealias Key = TerminalHostPool.Key
 
+    /// One try to load a pane, until its outcome is known: its screen came, somebody here ended it, or it ended by itself.
+    private struct Load {
+        let began: TimeInterval
+        var firstByte: TimeInterval?
+        var bytes = 0
+        /// It ended by itself, or its stream did later. Nobody can tell yet whether the connection did.
+        var ended = false
+    }
+    /// What is known of a pane from before.
+    private struct Known {
+        var snapshot, memory: Int?
+        var failures: [TimeInterval] = []
+    }
+    /// What one connection to a computer has shown.
+    private struct Line {
+        let serial: Int
+        /// The last key, or the last cut that was no switch, and how many cuts there were.
+        var quietFrom = -TimeInterval.infinity, cuts = 0
+        /// It was too slow for a load, on the route of this many reports (`RexControl.pathReports`).
+        var tooSlow: Int?
+    }
+    /// The tab on screen: the launch's, which was never waited for, one the person went to, or one that was current since.
+    private enum Tab: Equatable { case first, next, current(since: TimeInterval) }
+
     private unowned let model: AppModel
     private var pool: TerminalHostPool { model.pool }
     private let limits = AheadPolicy.Limits.self
     /// Tests put their own here.
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
-    /// The loads under way, and what each brought.
-    private var loads: [Key: Int] = [:]
-    /// When loads of a pane failed by themselves.
-    private var failed: [Key: [TimeInterval]] = [:]
-    /// What a pane took last time.
-    private var sizes: [Key: (snapshot: Int, memory: Int?)] = [:]
-    private var rates: [Key: WarmRate] = [:]
-    private var busy: Set<Key> = []
+    private var loads: [Key: Load] = [:]
+    private var known: [Key: Known] = [:]
+    private var lines: [UUID: Line] = [:]
     private var paid = SlidingMeter()
-
-    /// The connection all of these are about: another one begins anew.
-    private var connection: (server: UUID, serial: Int)?
-    private var cuts = 0
-    /// The last key, or the last cut that was no switch.
-    private var quietFrom = -TimeInterval.infinity
-    private var tooSlow = false
-    /// Since when loads are judged, what had come by then, and which were under way.
-    private var judged: (at: TimeInterval, loads: Set<Key>)?
-    private var brought = 0
-
+    /// Since when the output of the panes ahead is counted (`TerminalHost.unseenOutput`).
+    private var outputFrom = -TimeInterval.infinity
     private var usedAt = -TimeInterval.infinity
-    private var settledAt = -TimeInterval.infinity
-    /// The person went to a tab that isn't current yet.
-    private var goes = false
-    private var hasShown = false
+    private var tab = Tab.first
     private var strainedUntil = -TimeInterval.infinity
+    /// There is something to load, and whether that is due in a moment.
+    private var waits = false, due = false
     private var looks = false
-    /// The next look by itself, and when.
-    private var timer: (work: DispatchWorkItem, at: TimeInterval)?
+    /// The one look by itself: at the next moment that changes anything.
+    private var wake: DispatchWorkItem?
 
     init(model: AppModel) {
         self.model = model
         pool.onNews = { [weak self] in self?.lookSoon() }
-        pool.onShows = { [weak self] in self?.shows($0) }
+        pool.onShows = { [weak self] in self?.opens() }
+        pool.onEndedAhead = { [weak self] in self?.ended($0) }
         pool.onPressure = { [weak self] in
             guard let self else { return }
             self.strainedUntil = self.now() + self.limits.strained
@@ -241,67 +246,94 @@ final class TabsAhead {
 
     // MARK: What the person does
 
-    /// A touch or a key. What it changed is looked at once nothing has been done for a while, never in its own turn.
-    func touched() {
-        usedAt = now()
-        look(after: limits.rest)
-    }
+    /// A touch or a key. What is due then waits until nothing was done for a while.
+    func touched() { usedAt = now() }
 
-    /// A key, a paste or a message: on a slow link it would wait behind whatever loads.
+    /// A key, a paste or a message: it would wait behind whatever loads on the same line.
     func typed(on computer: ServerConnection) {
         guard computer === server else { return }
         touched()
-        quietFrom = usedAt
-        guard computer.control.linkIsSlow, !loads.isEmpty else { return }
-        for key in loads.keys { drop(key) }
-        cuts += 1
-    }
-
-    /// A pane comes on screen. If it loads it goes on, and on a slow link nothing else does.
-    private func shows(_ key: Key) {
-        loads[key] = nil
-        goes = hasShown
-        hasShown = true
-        if let server, server.control.linkIsSlow {
-            for key in loads.keys { drop(key) }
-        }
+        change(computer) { $0.quietFrom = usedAt }
+        guard isOneLine(computer), cutLoads() else { return }
+        change(computer) { $0.cuts += 1 }
         lookSoon()
     }
 
-    /// The load of a pane ends, and with it all that came.
-    private func drop(_ key: Key) {
-        guard !pool.isTaken(key) else { return }
-        if loads[key] != nil {
-            loads[key] = nil
-            if pool.expensiveNetwork() { spend(limits.cut) }
-        }
-        pool.dropAhead(key)
+    /// What was typed is answered.
+    func typedIsOver() { if waits, wake == nil { lookSoon() } }
+
+    /// Somebody goes to a tab, or a pane comes on screen. If it loads it goes on, and on the same line nothing else does.
+    private func opens() {
+        if tab != .first { tab = .next }
+        if let server, isOneLine(server) { cutLoads() }
+        lookSoon()
     }
 
-    private func fails(_ key: Key) { failed[key, default: []].append(now()) }
+    private func isOneLine(_ server: ServerConnection) -> Bool { server.control.linkIsSlow || server.config.ssh != nil }
+
+    // MARK: The end of a load
+
+    @discardableResult
+    private func cutLoads() -> Bool {
+        let running = loads.filter { !$0.value.ended }.keys
+        for key in running { drop(key) }
+        return !running.isEmpty
+    }
+
+    /// Nobody waits for the pane any more: no try of it, but data.
+    private func drop(_ key: Key) {
+        guard loads[key]?.ended != true else { return }
+        if pool.dropAhead(key), loads.removeValue(forKey: key) != nil, pool.expensiveNetwork() { spend(limits.cut) }
+    }
+
+    /// The stream of a pane ended, and nobody here ended it. That is a try of the pane only if the same connection answers
+    /// after it: the phone may lose every socket before it hears that it lost the connection. Nothing else loads meanwhile.
+    private func ended(_ key: Key) {
+        guard let server, server.id == key.server else { return loads[key] = nil }
+        loads[key, default: Load(began: now())].ended = true
+        let serial = server.connectionSerial
+        Task { [weak self] in
+            let answered = (try? await server.control.ping()) != nil
+            guard let self else { return }
+            self.loads[key] = nil
+            if answered, server.connectionSerial == serial { self.known[key, default: Known()].failures.append(self.now()) }
+            self.lookSoon()
+        }
+    }
+
+    /// The loads that are over, whoever ended them.
+    private func settleLoads() {
+        let ahead = Set(pool.ahead)
+        for (key, load) in loads where !load.ended {
+            if let host = pool.hostToShow(for: key), host.hasScreen {
+                loads[key] = nil
+                (known[key, default: Known()].snapshot, known[key, default: Known()].memory) = (load.bytes, host.keptBytes)
+            } else if !ahead.contains(key) {
+                loads[key] = nil
+            } else if load.firstByte == nil, now() - load.began >= limits.silent {
+                ended(key)
+                pool.dropAhead(key)
+            }
+        }
+    }
 
     // MARK: What comes
 
     private func came(_ count: Int, for key: Key, output: Bool) {
-        if pool.expensiveNetwork() {
-            spend(count)
-            if output {
-                var rate = rates[key] ?? {
-                    var fresh = WarmRate(limit: limits.busy, window: limits.busyWindow)
-                    fresh.reset(at: now())
-                    return fresh
-                }()
-                if rate.add(count, at: now()), busy.insert(key).inserted { lookSoon() }
-                rates[key] = rate
-            }
+        if pool.expensiveNetwork() { spend(count) }
+        guard !output else { return wrote(count, key) }
+        guard var load = loads[key] else { return }
+        let time = now(), first = load.firstByte ?? time
+        let grew = load.bytes <= limits.large && load.bytes + count > limits.large
+        (load.firstByte, load.bytes) = (first, load.bytes + count)
+        loads[key] = load
+        if time - first >= limits.judged, Double(load.bytes) < Double(limits.least) * (time - first), let server {
+            change(server) { $0.tooSlow = server.control.pathReports }
+            lookSoon()
         }
-        guard !output, let had = loads[key] else { return }
-        brought += count
-        loads[key] = had + count
-        let large = loads.values.count { $0 > limits.large }
         // Nobody could know its size before. The next one begins when another is whole.
-        guard had <= limits.large, had + count > limits.large, large > limits.largeAtOnce else { return }
-        sizes[key] = (had + count, sizes[key]?.memory)
+        guard grew, loads.values.count(where: { $0.bytes > limits.large }) > limits.largeAtOnce else { return }
+        known[key, default: Known()].snapshot = load.bytes
         // Not inside the stream's own work.
         DispatchQueue.main.async { [weak self] in
             self?.drop(key)
@@ -311,10 +343,24 @@ final class TabsAhead {
 
     private func spend(_ count: Int) {
         paid.add(count, at: now())
-        if !pool.unseenSpent, paid.total(at: now()) >= limits.paid {
-            pool.unseenSpent = true
-            DispatchQueue.main.async { [weak self] in self?.look() }
+        if isSpent { lookSoon() }
+    }
+
+    private var isSpent: Bool { pool.expensiveNetwork() && paid.total(at: now()) >= limits.paid }
+
+    /// What the programs ahead write together has a bound where it costs the person something. The loudest is set aside.
+    private func wrote(_ count: Int, _ key: Key) {
+        guard server?.control.linkIsSlow == true || pool.expensiveNetwork() else { return }
+        let hosts = pool.ahead.compactMap(pool.hostToShow)
+        if now() - outputFrom >= limits.outputSpell {
+            outputFrom = now()
+            for host in hosts { host.unseenOutput = 0 }
         }
+        pool.hostToShow(for: key)?.unseenOutput += count
+        guard hosts.reduce(0, { $0 + $1.unseenOutput }) > limits.output else { return }
+        outputFrom = -.infinity
+        let loudest = hosts.max { $0.unseenOutput < $1.unseenOutput }
+        DispatchQueue.main.async { if let loudest, loudest.isAhead { loudest.park() } }
     }
 
     // MARK: Looking
@@ -322,16 +368,20 @@ final class TabsAhead {
     /// The server of the tab on screen.
     private var server: ServerConnection? { model.front.selection.flatMap { model.server($0.serverID) } }
 
-    /// The panes on screen that take part: one of a computer that is away says nothing of the link.
-    private var shown: [TerminalHost] { pool.shown.filter { !$0.paneClosed && $0.stream.control.state == .connected } }
+    private func line(_ server: ServerConnection) -> Line {
+        lines[server.id].flatMap { $0.serial == server.connectionSerial ? $0 : nil } ?? Line(serial: server.connectionSerial)
+    }
+
+    private func change(_ server: ServerConnection, _ body: (inout Line) -> Void) {
+        var line = line(server)
+        body(&line)
+        lines[server.id] = line
+    }
 
     func lookSoon() {
         guard !looks else { return }
         looks = true
-        DispatchQueue.main.async { [weak self] in
-            self?.looks = false
-            self?.look()
-        }
+        DispatchQueue.main.async { [weak self] in if self?.looks == true { self?.look() } }
     }
 
     /// The active pane of each tab of the open session. What the watcher in the root follows (`ParkWatcher`): it reads no
@@ -345,138 +395,87 @@ final class TabsAhead {
     /// Those of them that may be loaded, the likeliest to be opened first.
     private func panes() -> [Key] {
         guard let sel = model.front.selection, let server = model.server(sel.serverID), let view = server.views[sel.sessionID] else { return [] }
-        let active = tabs()
+        var panes: [String: Key] = [:]
+        for w in view.windows {
+            guard let pane = ActivePane.of(w, phone: model.focusedPane[w.id]), let block = w.block(pane), server.drawsAsTerminal(block),
+                  !server.transferring.contains(pane), server.currentMeta(pane)?.exited != true else { continue }
+            panes[w.id] = Key(server: server.id, session: sel.sessionID, block: pane)
+        }
         let agents = NextAgent.stops(model.front).filter { $0.server.id == server.id && $0.key.sessionID == sel.sessionID }.map(\.key.windowID)
         let recent = model.recentTabs.filter { $0.serverID == server.id && $0.sessionID == sel.sessionID }.map(\.windowID)
-        return AheadPolicy.order(view.windows.map(\.id), shown: sel.windowID, agents: agents, recent: recent).compactMap { id in
-            guard let pane = active[id], let block = view.window(id)?.block(pane),
-                  server.drawsAsTerminal(block), !server.transferring.contains(pane), server.currentMeta(pane)?.exited != true else { return nil }
-            return Key(server: server.id, session: sel.sessionID, block: pane)
-        }
+        return AheadPolicy.order(view.windows.map(\.id), shown: sel.windowID, agents: agents, recent: recent).compactMap { panes[$0] }
     }
 
-    private func facts(_ server: ServerConnection) -> AheadPolicy.Facts {
-        let time = now(), power = pool.power(), room = pool.room
+    private func facts(_ server: ServerConnection, _ shown: [TerminalHost]) -> AheadPolicy.Facts {
+        let time = now(), room = pool.room, line = line(server), control = server.control
         var f = AheadPolicy.Facts()
-        f.connected = server.control.state == .connected && !server.isSample && server.control.serverRevision >= RexAPI.snapshotAtHello
+        f.connected = control.state == .connected && !control.holdsData && !server.isSample && control.serverRevision >= RexAPI.snapshotAtHello
         f.inFront = pool.inFront && !model.lock.hides
-        (f.lowPower, f.hot) = power
+        (f.lowPower, f.hot) = pool.power()
         f.lowData = model.network?.snapshot.constrained ?? false
-        f.paid = pool.expensiveNetwork()
-        f.spent = paid.total(at: time) >= limits.paid
-        f.slow = server.control.linkIsSlow
-        f.tooSlow = tooSlow
+        (f.paid, f.spent) = (pool.expensiveNetwork(), isSpent)
+        (f.slow, f.ssh) = (control.linkIsSlow, server.config.ssh != nil)
+        f.tooSlow = f.slow && line.tooSlow == control.pathReports
         f.strained = time < strainedUntil
-        let shown = self.shown
-        f.shownIsReady = !shown.isEmpty && shown.allSatisfy { $0.hasScreen && $0.stream.isCurrent } && !server.control.inputActivity.busy
-        f.othersBusy = pool.warm.contains(where: busy.contains)
-        (f.now, f.usedAt, f.settledAt) = (time, usedAt, settledAt)
-        f.quietUntil = quietFrom + (cuts > 0 ? limits.cooldowns[min(cuts, limits.cooldowns.count) - 1] : limits.typing)
+        f.behind = !shown.allSatisfy { $0.hasScreen && $0.stream.isCurrent }
+        f.ready = !shown.isEmpty && !f.behind && !control.inputActivity.busy
+        (f.now, f.usedAt) = (time, usedAt)
+        if case .current(let since) = tab { f.settledAt = since }
+        f.quietUntil = line.quietFrom + (line.cuts > 0 ? limits.cooldowns[min(line.cuts, limits.cooldowns.count) - 1] : limits.typing)
         f.places = room.panes
-        f.bytes = room.bytes - loads.reduce(0) { $0 + max(limits.reserve, $1.value) }
+        f.bytes = room.bytes - loads.values.reduce(0) { $0 + max(limits.reserve, $1.bytes) }
         return f
     }
 
-    private func state(_ key: Key) -> AheadPolicy.State {
+    private func state(_ key: Key, _ ahead: Set<Key>) -> AheadPolicy.State {
+        if loads[key] != nil { return .loading }
         guard let host = pool.hostToShow(for: key) else { return .absent }
-        // One that writes too much stays as it is until somebody opens it.
-        if !host.isAhead || host.writesTooMuch || pool.isTaken(key) { return .opened }
-        if host.isParked { return .parked(goesOn: host.stream.canGoOn) }
-        return loads[key] == nil ? .live : .loading
-    }
-
-    private func plan(_ facts: AheadPolicy.Facts, _ keys: [Key]) -> AheadPolicy.Plan<Key> {
-        let since = now() - limits.spell
-        return AheadPolicy.plan(facts, keys.map { key in
-            AheadPolicy.Pane(key: key, state: state(key), tries: failed[key]?.count { $0 > since } ?? 0, busy: busy.contains(key),
-                             snapshot: loads[key] ?? sizes[key]?.snapshot, memory: sizes[key]?.memory)
-        })
+        if !ahead.contains(key) { return .opened }
+        return host.isParked ? host.waitsAhead ? .parked : .stale : .live
     }
 
     func look() {
-        timer?.work.cancel()
-        timer = nil
-        let server = self.server
-        if let server, connection?.server != server.id || connection?.serial != server.connectionSerial {
-            connection = (server.id, server.connectionSerial)
-            (cuts, tooSlow, judged) = (0, false, nil)
-        }
-        if !pool.expensiveNetwork() { (rates, busy) = ([:], []) }
-        let spent = pool.expensiveNetwork() && paid.total(at: now()) >= limits.paid
-        if pool.unseenSpent != spent {
-            pool.unseenSpent = spent
-            pool.settleWarm()
-        }
+        looks = false
+        wake?.cancel()
+        wake = nil
         settleLoads()
-        if goes, shown.contains(where: { $0.stream.isCurrent }), shown.allSatisfy({ $0.stream.isCurrent }) {
-            goes = false
-            settledAt = now()
+        // One of a computer that is away says nothing of the link.
+        let shown = pool.shown.filter { !$0.paneClosed && $0.stream.control.state == .connected }
+        if !shown.isEmpty, shown.allSatisfy(\.stream.isCurrent) {
+            if tab == .first { tab = .current(since: -.infinity) } else if tab == .next { tab = .current(since: now()) }
         }
-        let keys = panes()
+        let keys = panes(), since = now() - limits.spell
         pool.aheadOrder = keys
         // A tab that closed or moved, another session, another computer.
-        for key in pool.ahead where !keys.contains(key) {
-            loads[key] = nil
-            pool.dropAhead(key)
-        }
-        guard let server else { return }
-        judge()
-        let facts = self.facts(server), plan = self.plan(facts, keys)
-        // The loads may be why it fell behind: they would be cut and start again in turn.
-        if facts.slow, !facts.shownIsReady, plan.drop.contains(where: { loads[$0] != nil }) {
-            quietFrom = now()
-            cuts += 1
-        }
-        for key in plan.drop { drop(key) }
-        for key in plan.park { pool.hostToShow(for: key)?.parkAhead() }
-        for key in plan.resume { pool.hostToShow(for: key)?.resumeAhead() }
-        for key in plan.load { load(key, on: server) }
-        // What was typed is answered, and the hour goes by, with no news of it.
-        let isUsed = now() - usedAt < limits.rest || server.control.inputActivity.busy
-        if let again = plan.again ?? (isUsed ? limits.rest : spent ? 60 : nil) { look(after: again) }
-    }
-
-    /// Looks in `wait` at the latest.
-    private func look(after wait: TimeInterval) {
-        let at = now() + wait
-        if let timer, timer.at <= at { return }
-        timer?.work.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.look() }
-        timer = (work, at)
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
-    }
-
-    /// The loads that are over: whole, or lost with their socket.
-    private func settleLoads() {
-        for (key, bytes) in loads {
-            guard let host = pool.hostToShow(for: key) else {
-                loads[key] = nil
-                fails(key)
-                continue
+        for key in pool.ahead where !keys.contains(key) { drop(key) }
+        known = known.filter { keys.contains($0.key) || $0.value.failures.contains { $0 > since } }
+        (waits, due) = (false, false)
+        if let server {
+            if !server.control.linkIsSlow, line(server).tooSlow != nil { change(server) { $0.tooSlow = nil } }
+            let facts = facts(server, shown), ahead = Set(pool.ahead)
+            let plan = AheadPolicy.plan(facts, keys.map { key in
+                let before = known[key]
+                return AheadPolicy.Pane(key: key, state: state(key, ahead), tries: before?.failures.count { $0 > since } ?? 0,
+                                        snapshot: loads[key]?.bytes ?? before?.snapshot, memory: before?.memory)
+            })
+            for key in plan.drop where loads[key] == nil { drop(key) }
+            // The loads may be why it fell behind: they would be cut and start again in turn. Not so for a tab that is new.
+            if !plan.drop.isEmpty, plan.load.isEmpty, cutLoads(), facts.behind, tab != .next {
+                change(server) { ($0.quietFrom, $0.cuts) = (now(), $0.cuts + 1) }
             }
-            if host.hasScreen {
-                loads[key] = nil
-                sizes[key] = (bytes, host.keptBytes)
-            } else if host.isParked, !pool.isTaken(key) {
-                fails(key)
-                drop(key)
+            for key in plan.park { pool.hostToShow(for: key)?.park() }
+            for key in plan.load { load(key, on: server) }
+            waits = plan.waits
+            due = waits && (plan.again ?? 0) <= limits.rest && !shown.isEmpty && shown.allSatisfy(\.hasScreen)
+            let silent = loads.values.filter { $0.firstByte == nil && !$0.ended }.map { $0.began + limits.silent - now() }.min()
+            if let next = [plan.again, silent].compactMap({ $0 }).min() {
+                let work = DispatchWorkItem { [weak self] in self?.look() }
+                wake = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + next, execute: work)
             }
         }
-    }
-
-    /// Only a load that ran all the time tells: small ones are over before the link has shown anything.
-    private func judge() {
-        guard !loads.isEmpty else { return judged = nil }
-        guard let since = judged, !since.loads.isDisjoint(with: loads.keys) else { return startJudging() }
-        let time = now() - since.at
-        guard time >= limits.judged else { return }
-        tooSlow = Double(brought) < Double(limits.least) * time
-        startJudging()
-    }
-
-    private func startJudging() {
-        judged = (now(), Set(loads.keys))
-        brought = 0
+        // With more news already, the next look says it.
+        for server in model.servers where !looks && !wantsLink(of: server) { server.looksAgain() }
     }
 
     private func load(_ key: Key, on server: ServerConnection) {
@@ -484,20 +483,15 @@ final class TabsAhead {
             HostFactory(server: server, sessionID: key.session, blockID: key.block, model: model, pool: pool, prefs: model.prefs,
                         theme: model.prefs.theme, appWindow: nil).make(ahead: true)
         }
-        loads[key] = 0
-        if judged == nil { startJudging() }
+        loads[key] = Load(began: now())
     }
 
     // MARK: Who waits for it
 
     /// On a slow link the computer's own reads wait while this is true: the open session's tabs load, or will in a moment.
+    /// Its end is told (`ServerConnection.looksAgain`).
     func wantsLink(of server: ServerConnection) -> Bool {
-        guard server === self.server, server.control.linkIsSlow else { return false }
-        if !loads.isEmpty { return true }
-        var ready = facts(server)
-        // The pong is still out, or the second is running.
-        let soon = max(usedAt, settledAt) + limits.rest
-        (ready.shownIsReady, ready.now) = (true, max(ready.now, min(soon, ready.now + limits.rest)))
-        return !plan(ready, panes()).load.isEmpty
+        if looks { look() }
+        return server === self.server && server.control.linkIsSlow && (due || !loads.isEmpty)
     }
 }

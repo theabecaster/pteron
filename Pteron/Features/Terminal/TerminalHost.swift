@@ -405,16 +405,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private(set) var keptBytes = 0
     /// What came since it was read, while the pane streams unseen.
     private var grown = 0
-    /// It parked because its program writes more than a pane nobody sees may (`WarmPolicy.rateLimit`).
-    private(set) var writesTooMuch = false
     /// Its memory was read again, off screen.
     var onMeasured: (() -> Void)?
-    /// Bytes came for a pane nobody sees: output, or a part of its history.
+    /// Bytes came for a pane loaded ahead: output, or a part of its history.
     var onUnseenBytes: ((Int, _ output: Bool) -> Void)?
-    /// It became current, or its loading ended.
+    /// What its program wrote while nobody had seen it, in the spell its loader measures (`TabsAhead`).
+    var unseenOutput = 0
+    /// It became current or fell behind, or its loading is over.
     var onNews: (() -> Void)?
-    /// It was loaded ahead, and there is nothing in it to come back to. The pool lets it go, unless a view has it.
-    var onKeepsNothing: (() -> Void)?
+    /// It was loaded ahead, and its stream ended without anybody here ending it.
+    var onEndedAhead: (() -> Void)?
+    /// It left the screen with its tab selected, as under a cover: nobody is on the way to it.
+    var leftCovered = false
     /// Off screen for `leaveTiming.settle`. The pool answers with `warm()` or `park()`; without
     /// a pool the pane parks.
     var onLeft: (() -> Void)?
@@ -673,6 +675,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             self.controlCameBack()
             return true
         }
+        stream.onCurrencyChanged = { [weak self] in self?.onNews?() }
         term.engineDelegate = self
         keyBar.terminal = term
         keyBar.onPaste = { [weak self] in self?.pasteFromClipboard() }
@@ -2532,7 +2535,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Nobody has seen it yet, or it was left before it could be seen.
         guard stream.wasShown, !stream.isFirstShowing else {
             stream.firstShown()
-            // It ended unseen in this very moment, and nobody has said so yet (`endedAhead`).
+            // It ended unseen in this very moment, and nobody has said so yet (`TerminalStream.onUnseenEnded`).
             return stream.unpark()
         }
         stream.returnedWarm()
@@ -2551,7 +2554,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// The network's and the memory's share of a pane nobody sees.
     private func cameUnseen(_ count: Int, output: Bool) {
-        onUnseenBytes?(count, output)
+        if isAhead { onUnseenBytes?(count, output) }
         guard output else { return }
         grown += count
         // Plain text takes eight times its size as rows.
@@ -2561,15 +2564,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             guard let self, self.isWarm else { return }
             self.measure()
         }
-    }
-
-    /// Goes on with the stream of one that was set aside, for as long as the server has it (`TerminalStream.canGoOn`).
-    func resumeAhead() {
-        guard isAhead, isParked else { return }
-        isParked = false
-        onUnparked?()
-        isWarm = true
-        stream.unpark()
     }
 
     /// Starts the stream of a pane that no window has shown: its screen and its history are here when one does.
@@ -2582,23 +2576,17 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.releaseDrawables()
         isWarm = true
         warmRate.reset(at: CACurrentMediaTime())
-        stream.onUnseenEnded = { [weak self] in self?.endedAhead() }
+        // Nothing goes on by itself. What the server can go on with waits like a parked pane, until it is opened.
+        stream.onUnseenEnded = { [weak self] in
+            guard let self, self.isAhead, !self.isParked else { return }
+            self.onEndedAhead?()
+            self.park()
+        }
         stream.startUnseen()
     }
 
-    /// Nothing may run for it now. Without its first screen there is nothing to keep.
-    func parkAhead() {
-        guard isAhead, !isParked else { return }
-        park()
-        if !hasScreen { onKeepsNothing?() }
-    }
-
-    /// Its stream is over, and nothing goes on by itself. What the server can go on with waits like a parked pane.
-    private func endedAhead() {
-        guard isAhead, !isParked else { return }
-        park()
-        if !hasScreen || paneClosed || !stream.canGoOn { onKeepsNothing?() }
-    }
+    /// Loaded ahead and parked, with something to come back to.
+    var waitsAhead: Bool { hasScreen && !paneClosed && stream.canGoOn }
 
     /// The pane is on screen for the first time: from here on it is a pane like any other.
     private func shownFirst() {
@@ -2840,7 +2828,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func startStream() {
         started = true
         showLoader()
-        // The pool may have let it go while it was off screen (`TerminalHostPool.enters`).
+        // The pool may have let it go while it was off screen (`TerminalHostPool.show`).
         term.restoreDrawables()
         stream.start()
         visitWaits()
@@ -2917,7 +2905,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         lastCurrent = nil
         changedSinceCurrent = false
         windowPanes?.screenNews()
-        onNews?()
     }
 
     private func endLoader() {
@@ -3281,8 +3268,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if isWarm, warmRate.add(bytes.count, at: CACurrentMediaTime()) {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isWarm, self.window == nil else { return }
-                self.writesTooMuch = true
-                if self.isAhead { self.parkAhead() } else { self.park() }
+                // A load that is lost with it.
+                if self.isAhead, !self.hasScreen { self.onEndedAhead?() }
+                self.park()
             }
         }
     }

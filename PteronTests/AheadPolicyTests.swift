@@ -7,9 +7,8 @@ final class AheadPolicyTests: XCTestCase {
     private typealias Pane = AheadPolicy.Pane<String>
     private typealias Plan = AheadPolicy.Plan<String>
 
-    private func pane(_ key: String, _ state: P.State = .absent, tries: Int = 0, busy: Bool = false, snapshot: Int? = nil,
-                      memory: Int? = nil) -> Pane {
-        Pane(key: key, state: state, tries: tries, busy: busy, snapshot: snapshot, memory: memory)
+    private func pane(_ key: String, _ state: P.State = .absent, tries: Int = 0, snapshot: Int? = nil, memory: Int? = nil) -> Pane {
+        Pane(key: key, state: state, tries: tries, snapshot: snapshot, memory: memory)
     }
 
     private func facts(_ change: (inout P.Facts) -> Void = { _ in }) -> P.Facts {
@@ -27,6 +26,16 @@ final class AheadPolicyTests: XCTestCase {
         XCTAssertEqual(P.plan(facts(), absent(8)).load, ["1", "2", "3", "4", "5", "6"])
         let under = (1...5).map { pane("\($0)", .loading) } + [pane("6", .live), pane("7"), pane("8")]
         XCTAssertEqual(P.plan(facts(), under).load, ["7"])
+    }
+
+    /// One connection carries everything over SSH, and a pane that is opened needs a channel of it too.
+    func testAPaidNetworkAndSSHTakeOneHoweverFast() {
+        XCTAssertEqual(P.plan(facts { $0.paid = true }, absent(4)).load, ["1"])
+        let ssh = facts { $0.ssh = true }, live = (1...3).map { pane("\($0)", .live) }
+        XCTAssertEqual(P.plan(ssh, absent(4)).load, ["1"])
+        XCTAssertEqual(P.plan(ssh, live + [pane("4"), pane("5")]).load, ["4"])
+        XCTAssertEqual(P.plan(ssh, live + [pane("4", .loading), pane("5")]).load, [])
+        XCTAssertEqual(P.plan(ssh, live + [pane("4", .live), pane("5")]).load, [], "four of them stay live")
     }
 
     func testASlowLinkTakesOneAfterTheOtherTheSmallOnesFirst() {
@@ -48,20 +57,20 @@ final class AheadPolicyTests: XCTestCase {
             ("Low Power Mode", { $0.lowPower = true }),
             ("a hot phone", { $0.hot = true }),
             ("Low Data Mode", { $0.lowData = true }),
-            ("the hour's data is used up", { ($0.paid, $0.spent) = (true, true) }),
+            ("the hour's data is used up", { $0.spent = true }),
         ]
         for (why, change) in reasons {
-            let plan = P.plan(facts(change), [pane("new"), pane("loads", .loading), pane("lives", .live), pane("waits", .parked(goesOn: true))])
-            XCTAssertEqual(plan, Plan(drop: ["loads"], park: ["lives"]), why)
+            let plan = P.plan(facts(change), [pane("new"), pane("loads", .loading), pane("lives", .live), pane("waits", .parked)])
+            XCTAssertEqual(plan, Plan(drop: ["loads"], park: ["lives"]), "\(why), and no look is due")
         }
-        XCTAssertFalse(P.plan(facts { $0.spent = true }, absent(1)).load.isEmpty, "only a paid network has an end")
     }
 
     func testWhatOnlyKeepsLoadsAway() {
         let reasons: [(String, (inout P.Facts) -> Void)] = [
             ("the link is too slow for any", { $0.tooSlow = true }),
             ("the system wanted memory back", { $0.strained = true }),
-            ("a pane on screen isn't current on a slow link", { ($0.slow, $0.shownIsReady) = (true, false) }),
+            ("a pane on screen isn't current on a slow link", { ($0.slow, $0.ready, $0.behind) = (true, false, true) }),
+            ("nor over SSH", { ($0.ssh, $0.ready, $0.behind) = (true, false, true) }),
         ]
         for (why, change) in reasons {
             let plan = P.plan(facts(change), [pane("new"), pane("loads", .loading), pane("lives", .live)])
@@ -71,7 +80,16 @@ final class AheadPolicyTests: XCTestCase {
 
     func testAFastLinkEndsNoLoadForASwitch() {
         let panes = [pane("new"), pane("loads", .loading)]
-        XCTAssertEqual(P.plan(facts { $0.shownIsReady = false }, panes), Plan(), "nothing new before the pane on screen is current")
+        let plan = P.plan(facts { ($0.ready, $0.behind) = (false, true) }, panes)
+        XCTAssertEqual(plan, Plan(waits: true), "nothing new before the pane on screen is current")
+    }
+
+    /// A full-screen cover, say.
+    func testWithNoPaneOnScreenNothingBeginsAndNothingEnds() {
+        for slow in [false, true] {
+            let plan = P.plan(facts { ($0.slow, $0.ready) = (slow, false) }, [pane("loads", .loading), pane("lives", .live), pane("new")])
+            XCTAssertTrue(plan.load.isEmpty && plan.drop.isEmpty && plan.park.isEmpty, "slow \(slow)")
+        }
     }
 
     // MARK: When it begins
@@ -87,14 +105,16 @@ final class AheadPolicyTests: XCTestCase {
 
     func testOnASlowLinkTheTabThePersonWentToHasASecondToo() {
         XCTAssertEqual(P.plan(facts { ($0.slow, $0.settledAt) = (true, 999.5) }, absent(1)).load, [])
+        XCTAssertEqual(P.plan(facts { ($0.ssh, $0.settledAt) = (true, 999.5) }, absent(1)).load, [])
         XCTAssertEqual(P.plan(facts { $0.settledAt = 999.5 }, absent(1)).load, ["1"])
     }
 
     /// A switch after typing cut the loads makes the wait no shorter.
     func testASwitchDoesNotShortenTheWaitAfterTyping() {
         let plan = P.plan(facts { ($0.slow, $0.settledAt, $0.quietUntil) = (true, 998, 1009) }, absent(1))
-        XCTAssertEqual(plan, Plan(again: 9))
+        XCTAssertEqual(plan, Plan(waits: true, again: 9))
         XCTAssertEqual(P.plan(facts { $0.quietUntil = 1009 }, absent(1)).load, ["1"], "a link that is fast now waits for nothing")
+        XCTAssertEqual(P.plan(facts { ($0.ssh, $0.quietUntil) = (true, 1009) }, absent(1)).load, [], "over SSH a key cuts loads too")
     }
 
     // MARK: Which of them
@@ -103,10 +123,11 @@ final class AheadPolicyTests: XCTestCase {
         XCTAssertEqual(P.plan(facts(), [pane("a", tries: 2), pane("b", tries: 1)]).load, ["b"])
     }
 
-    func testAPaneSetAsideGoesOnWhereItsComputerStillHasItAndElseBeginsAnew() {
-        let plan = P.plan(facts(), [pane("a", .parked(goesOn: true)), pane("b", .parked(goesOn: false)), pane("c", .parked(goesOn: false), tries: 2)])
-        XCTAssertEqual(plan, Plan(load: ["b"], resume: ["a"], drop: ["b"], again: P.Limits.judged))
-        XCTAssertEqual(P.plan(facts { $0.shownIsReady = false }, [pane("a", .parked(goesOn: true))]), Plan(), "the pane on screen comes first")
+    /// What its computer still has waits for the person. What it has not is loaded anew.
+    func testAPaneSetAsideStaysSoUntilItIsOpened() {
+        let plan = P.plan(facts(), [pane("a", .parked), pane("b", .stale), pane("c", .stale, tries: 2)])
+        XCTAssertEqual(plan, Plan(load: ["b"], drop: ["b"], waits: true))
+        XCTAssertEqual(P.plan(facts(), [pane("a", .parked)]), Plan(), "nothing is due for it")
     }
 
     func testAPaneThatWasOpenedIsNoBusinessOfThis() {
@@ -115,14 +136,6 @@ final class AheadPolicyTests: XCTestCase {
     }
 
     // MARK: Data
-
-    func testOnAPaidNetworkOneBusyPaneStaysLive() {
-        let panes = [pane("a", .live, busy: true), pane("b", .live), pane("c", .live, busy: true), pane("d", .parked(goesOn: true), busy: true)]
-        let paid = P.plan(facts { $0.paid = true }, panes)
-        XCTAssertEqual(paid, Plan(park: ["c"]), "the likeliest of them, and a parked one stays so")
-        XCTAssertEqual(P.plan(facts { ($0.paid, $0.othersBusy) = (true, true) }, panes).park, ["a", "c"])
-        XCTAssertEqual(P.plan(facts(), panes).park, [])
-    }
 
     func testTheMeterCountsTheLastHour() {
         var meter = SlidingMeter()

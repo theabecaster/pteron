@@ -463,6 +463,7 @@ final class AppModel {
     /// launch (`-autoOpen`), whose throwaway session must not replace the tab the owner had open.
     func showed(_ selection: Selection, in window: WindowModel) {
         recentTabs = TabHistory.visiting(selection, recentTabs)
+        pool.goesToTab()
         shareListMayHaveChanged()
         if !window.later { launchLeads(to: selection.serverID) }
         guard !Self.isTestLaunch else { return }
@@ -681,8 +682,7 @@ final class AppModel {
         }
         compose.pool = pool
         pool.isSelected = { [weak self] key in
-            // Where nobody can say which tab the pane is in, it was not left.
-            guard let self, let tab = self.server(key.server)?.views[key.session]?.windowContaining(block: key.block)?.id else { return true }
+            guard let self, let tab = self.server(key.server)?.views[key.session]?.windowContaining(block: key.block)?.id else { return nil }
             return self.windows.contains { $0.selection == Selection(serverID: key.server, sessionID: key.session, windowID: tab) }
         }
         compose.owe = { [weak self] key in
@@ -888,6 +888,7 @@ final class AppModel {
         s.control.inputActivity.onTyped = { [weak self, weak s] in
             if let s { self?.ahead?.typed(on: s) }
         }
+        s.control.inputActivity.onIdle = { [weak self] in self?.ahead?.typedIsOver() }
         s.savedSessions = { [weak self, weak s] in s.flatMap { self?.lastTab.sessions(of: $0).map(\.id) } ?? [] }
         s.keymap.actionsRead = { [weak self] in self?.actionList.changed() }
         questions.attach(s)

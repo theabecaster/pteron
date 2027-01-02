@@ -32,6 +32,8 @@ public final class InputActivity {
     }
     /// Something was given to a stream to type or run, in the turn in which it was.
     public var onTyped: (() -> Void)?
+    /// Nothing is on its way any more.
+    public var onIdle: (() -> Void)?
 
     public init() {}
 
@@ -128,6 +130,7 @@ public final class InputActivity {
         let w = waiters
         waiters = [:]
         for (_, c) in w { c.resume() }
+        if !busy { onIdle?() }
     }
 
     /// Returns once no stream has input on its way, at once if none has. It also returns when

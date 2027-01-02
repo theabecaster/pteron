@@ -238,7 +238,7 @@ public final class RexControl {
     /// The shortest round trip measured on the route the phone is on now.
     var shortestTrip: Duration? { link.shortestTrip.map { .seconds($0) } }
     /// Counts the path's reports after the first. Each may be another route, long before `RouteWatch` is sure of it.
-    private(set) var pathReports = 0
+    public private(set) var pathReports = 0
     /// How many reads of a sync this connection takes at once (`CallGate.limit`). On a slow link it doubles each time
     /// as many came back together without waiting for each other, and halves when one did, so a thin one stays narrow
     /// and 3G is at its most after two round trips.
@@ -1343,7 +1343,7 @@ public final class RexControl {
     /// In the background the wait ends with nothing dropped, as every other wait does there.
     /// For a stream that asked the connection to check itself (`checkLiveness`); an upload
     /// paces itself with `paceProbe`, which drops nothing.
-    func ping() async throws {
+    public func ping() async throws {
         guard task != nil, state == .connected else { throw RexError.unsent("not connected") }
         guard !suspended || policy.worksInBackground else { throw RexError.unsent("in the background") }
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in

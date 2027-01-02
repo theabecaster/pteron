@@ -150,7 +150,7 @@ final class PaneAheadTests: XCTestCase {
         XCTAssertEqual(pool.ahead, [pane.key])
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         await pause(0.05)
-        XCTAssertTrue(pane.host.stream.isParked, "nothing starts it but the one who loads panes ahead")
+        XCTAssertTrue(pane.host.stream.isParked, "nothing starts it but the person")
     }
 
     func testAMemoryWarningLetsPanesAheadGo() async throws {
@@ -223,7 +223,7 @@ final class PaneAheadTests: XCTestCase {
         let a = try await ahead(2), b = try await ahead(3)
         pool.aheadOrder = [a.key, b.key]
         pool.limits.count = 2
-        for pane in [a, b] where pool.hostToShow(for: pane.key) != nil { pane.host.parkAhead() }
+        for pane in [a, b] where pool.hostToShow(for: pane.key) != nil { pane.host.park() }
         XCTAssertTrue(pool.host(for: visited.key) === visited.host)
         XCTAssertEqual(pool.ahead, [a.key])
     }
@@ -245,14 +245,6 @@ final class PaneAheadTests: XCTestCase {
         await wait("an end") { host.isParked || self.pool.hostToShow(for: key) == nil }
         XCTAssertFalse(host.hasScreen)
         XCTAssertNil(pool.hostToShow(for: key))
-    }
-
-    func testWithNothingLeftToSpendNoPaneOffScreenStreams() async throws {
-        let pane = try await ahead()
-        pool.unseenSpent = true
-        pool.settleWarm()
-        XCTAssertTrue(pane.host.isParked)
-        XCTAssertEqual(pool.ahead, [pane.key], "its screen is still here")
     }
 
     /// SwiftUI makes views it never puts on screen.
@@ -336,9 +328,9 @@ final class PaneAheadTests: XCTestCase {
         pane.host.evict()
     }
 
-    /// Whatever there is of a pane as the person opens it, and whoever wants its room or its share of the link in the
-    /// moment before its view is in the window: it ends with its screen and takes keys.
-    func testAPaneTakenByAViewIsNeverLetGo() async throws {
+    /// Whatever there is of a pane as the person opens it, and whoever took its room or its share of the link in the
+    /// moment before its view is in the window: it ends with its screen and takes keys, in the terminal the view has.
+    func testAPaneIsWholeWhateverEndedItBeforeItsViewCame() async throws {
         let ways: [(String, @MainActor (Pane) -> Void)] = [
             ("nobody", { _ in }),
             ("the one who loads", { self.pool.dropAhead($0.key) }),
@@ -351,7 +343,7 @@ final class PaneAheadTests: XCTestCase {
             ("the limit", { pane in
                 self.pool.limits.count = 0
                 self.pool.limits.bytes = 0
-                pane.host.parkAhead()
+                pane.host.park()
                 self.pool.limits = ParkLimits()
             }),
             ("its stream", { $0.host.stream.moved(to: "other") }),
@@ -363,7 +355,6 @@ final class PaneAheadTests: XCTestCase {
                 lets(pane)
                 // The end of a stream is told in a turn of its own.
                 if way == "its stream" { await pause(0.02) }
-                XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host, what)
                 enter(c)
                 await finish()
                 await assertWhole(pane, what)
@@ -388,31 +379,48 @@ final class PaneAheadTests: XCTestCase {
     }
 
     /// The view of a tab that was left again at once never comes into a window.
-    func testAPaneWhoseViewNeverCameIsFreeAgain() async throws {
+    func testAPaneWhoseViewNeverCameIsFreeAllAlong() async throws {
         for part in [nil, 0.5, 1] as [Double?] {
             let (pane, _) = try await partly(part), c = view(pane)
-            var news = 0
-            pool.onNews = { news += 1 }
-            pool.dropAhead(pane.key)
-            XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host)
-            XCTAssertEqual(pool.ahead, [], "a view has it")
-            pool.detach(c)
-            XCTAssertGreaterThan(news, 0, "whoever loads panes looks again")
             XCTAssertEqual(pool.ahead, [pane.key])
+            XCTAssertNil(pane.host.superview)
             XCTAssertFalse(pane.host.stream.wasShown)
             pool.dropAhead(pane.key)
             XCTAssertNil(pool.hostToShow(for: pane.key))
             XCTAssertFalse(pane.host.stream.isLive, "its socket is gone")
             XCTAssertEqual(pane.fit.calls, [])
-            pool.onNews = nil
+            pool.detach(c)
+            XCTAssertNil(pool.hostToShow(for: pane.key))
         }
-        // It ended meanwhile, with nothing to come back to.
+        // It ended with nothing to come back to.
         let (pane, _) = try await partly(0.5), c = view(pane)
-        pane.host.parkAhead()
-        XCTAssertTrue(pool.hostToShow(for: pane.key) === pane.host)
-        pool.detach(c)
+        pane.host.park()
         XCTAssertNil(pool.hostToShow(for: pane.key))
         XCTAssertEqual(pool.parked, [])
+        pool.detach(c)
+    }
+
+    /// Somebody else sized it, and it closed, while a cover hid its tab. Undo Close brings it back.
+    func testAPaneThatClosedUnderACoverAfterItLostItsSizeIsWholeAgain() async throws {
+        let (pane, finish) = try await partly(1), c = view(pane)
+        enter(c)
+        await assertWhole(pane, "before")
+        pane.host.setSizing(.fit)
+        await wait("its claim") { !pane.fit.calls.isEmpty && !pane.host.stream.isClaimPending && pane.host.stream.isCurrent }
+        pane.host.streamResized(cols: 90, rows: 30, owner: "client:mac")
+        XCTAssertFalse(pane.host.fitted, "another client has it")
+        c.removeFromSuperview()
+        pane.host.streamStatus(.ended("pane closed"))
+        XCTAssertTrue(pane.host.paneClosed)
+        pool.dropClosedPanes(server: pane.key.server)
+        XCTAssertNil(pool.hostToShow(for: pane.key))
+        XCTAssertFalse(pane.host.paneClosed)
+        let sockets = pane.link.sockets
+        enter(c)
+        await wait("its stream") { pane.link.sockets > sockets }
+        await finish()
+        await assertWhole(pane, "after")
+        leave(pane, c)
     }
 
     /// As with a screen that Undo Close gives up while a cover hides its tab.
@@ -458,8 +466,9 @@ final class PaneAheadTests: XCTestCase {
         }
     }
 
-    /// A full-screen cover takes the tab out of its window and leaves its view. What the system wants back meanwhile is not this.
-    func testAPaneUnderACoverOutlastsAMemoryWarning() async throws {
+    /// A full-screen cover takes the tab out of its window and leaves its view. What the system wants back meanwhile it
+    /// gets, and the pane starts again in its view.
+    func testAPaneUnderACoverIsWholeAfterAMemoryWarning() async throws {
         let (pane, finish) = try await partly(1), c = view(pane)
         enter(c)
         await assertWhole(pane, "before")
@@ -467,7 +476,7 @@ final class PaneAheadTests: XCTestCase {
         c.removeFromSuperview()
         await wait("it to park") { pane.host.isParked }
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-        XCTAssertTrue(pool.host(for: pane.key) === pane.host)
+        XCTAssertNil(pool.host(for: pane.key))
         enter(c)
         await finish()
         await assertWhole(pane, "after")
@@ -531,6 +540,31 @@ final class PaneAheadTests: XCTestCase {
             pane.host.evict()
             pane.host.removeFromSuperview()
         }
+    }
+
+    /// The app leaves and comes back before the pane was seen. The frame kept from before isn't the one that counts.
+    func testAFrameFromBeforeTheBackgroundIsNotTheFirstShowing() async throws {
+        let pane = try await ahead(sizing: .mirror, "old\r\n$ "), fence = pane.host.stream.fence
+        var holds = true
+        pane.link.pong = { await eventually { !holds } }
+        show(pane)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(pane.host.term.awayHold)
+        pane.link.deliver(Array("\u{1b}[2Jnew".utf8))
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        XCTAssertTrue(pane.host.stream.isFirstShowing)
+        var held: [Bool] = []
+        let present = try XCTUnwrap(fence.present)
+        fence.present = { [weak term = pane.host.term] done in
+            present {
+                held.append(term?.core.isCatchUpHeld != false)
+                done()
+            }
+        }
+        holds = false
+        await wait("the pane to be current") { pane.host.stream.isCurrent }
+        XCTAssertFalse(held.isEmpty)
+        XCTAssertFalse(held.contains(true))
     }
 
     /// The program asked for focus reports a moment before the person opens the tab, and the app hears of that after.
