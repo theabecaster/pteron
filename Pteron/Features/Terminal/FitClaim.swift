@@ -20,6 +20,8 @@ enum FitClaimAnswer: Equatable {
 /// The three server calls of fit mode, one at a time.
 @MainActor
 protocol FitClaimTransport: AnyObject {
+    /// Waits until a take or a resize may leave. False: the wait ended without that.
+    func ready() async -> Bool
     /// `session.own_block` (take): this client decides the pane's size. Since block ownership a
     /// resize from a client that doesn't own the pane is kept for later and applies only once it
     /// becomes the owner, so a claim that skips this never changes the pane.
@@ -30,6 +32,10 @@ protocol FitClaimTransport: AnyObject {
     func disown() async
     /// Calls `body` once, the next time the control connection is connected.
     func whenConnected(_ body: @escaping @MainActor () -> Void)
+}
+
+extension FitClaimTransport {
+    func ready() async -> Bool { true }
 }
 
 /// Whether fit mode's resize has to be sent. Pure: `FitClaim` asks.
@@ -238,6 +244,8 @@ final class FitClaim {
         settling = nil
         reassertSettling = false
         goal = applied.map { .size($0.0, $0.1) } ?? .nothing
+        // A size that was asked for and has not left is not answered with the one in place.
+        unanswered = false
         work()
     }
 
@@ -313,36 +321,44 @@ final class FitClaim {
         while true {
             switch goal {
             case .size(let cols, let rows):
-                if !owned || needsOwn {
+                let takes = !owned || needsOwn
+                if takes {
                     if let before, before.working {
                         waiting = true
                         before.whenIdle { [weak self] in self?.resume() }
                         return
                     }
-                    // Owned from here on, whatever the answer: a request the connection lost may
-                    // still have made this client the owner, and then a release gives it back.
-                    owned = true
-                    needsOwn = false
                     applied = nil
-                    if ownMissing { continue }
-                    let answer = await transport.own()
-                    guard proceeds(after: answer, own: true) else { return }
-                    continue  // the goal may have changed during the call
-                }
-                if let a = applied, a == (cols, rows) {
+                } else if let a = applied, a == (cols, rows) {
                     // Already this size: nothing to send, but a request still gets its answer.
                     if unanswered {
                         unanswered = false
                         onClaimed?(cols, rows)
                     }
                     return
-                }
-                if !FitResize.sends(target: (cols, rows), reported: reported?().map { ($0.cols, $0.rows) }) {
+                } else if !FitResize.sends(target: (cols, rows), reported: reported?().map { ($0.cols, $0.rows) }) {
                     // The pane has this size on the server: nothing to send. The request gets
                     // its answer on the next turn of the loop.
                     applied = (cols, rows)
                     leftOut = true
                     continue
+                }
+                let ready = await transport.ready()
+                // The pane may have been left during the wait, or want another size: nothing has left yet.
+                guard goal == .size(cols, rows), takes == (!owned || needsOwn) else { continue }
+                guard ready else {
+                    guard proceeds(after: .notYet, own: takes) else { return }
+                    continue
+                }
+                if takes {
+                    // Owned from here on, whatever the answer: a request the connection lost may
+                    // still have made this client the owner, and then a release gives it back.
+                    owned = true
+                    needsOwn = false
+                    if ownMissing { continue }
+                    let answer = await transport.own()
+                    guard proceeds(after: answer, own: true) else { return }
+                    continue  // the goal may have changed during the call
                 }
                 applied = (cols, rows)
                 leftOut = false
@@ -447,10 +463,11 @@ enum FitCheck: Equatable {
 /// when it came before the app's `session.bootstrap`, and a plain `bad_request` when it came
 /// between that and the attach. The second reads as a real no: the claim ended, and the pane
 /// stayed at another client's size with the chip up, its last rows under the keyboard. So no
-/// call leaves before the attach is answered (`RexControl.mayCall`).
+/// call leaves before the attach is answered (`RexControl.mayCall`), and a take or a resize that the
+/// pane no longer wants by then doesn't leave at all (`FitClaim.run`).
 ///
 /// A wait that ends without the attach (the connection dropped, the app went to the
-/// background, or the cap passed) answers `notYet`: the claim asks again after its pause and
+/// background, or the cap passed) counts as `notYet`: the claim asks again after its pause and
 /// gives up at its limit, as for a `conflict`. A disown that can't leave is not sent: the
 /// server has nothing of this client's to give back until it takes the pane again.
 @MainActor
@@ -472,15 +489,11 @@ final class AttachGatedFitTransport: FitClaimTransport {
         }
     }
 
-    func own() async -> FitClaimAnswer {
-        guard await mayCall() else { return .notYet }
-        return await inner.own()
-    }
+    func ready() async -> Bool { await mayCall() }
 
-    func resize(cols: Int, rows: Int) async -> FitClaimAnswer {
-        guard await mayCall() else { return .notYet }
-        return await inner.resize(cols: cols, rows: rows)
-    }
+    func own() async -> FitClaimAnswer { await inner.own() }
+
+    func resize(cols: Int, rows: Int) async -> FitClaimAnswer { await inner.resize(cols: cols, rows: rows) }
 
     func disown() async {
         guard await mayCall() else { return }

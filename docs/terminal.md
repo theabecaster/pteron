@@ -757,7 +757,8 @@ While a tab's saved text shows over it (docs/architecture.md, Last tab), a pane 
     started a new client, the server answers an early take with `conflict` before the app's
     `session.bootstrap`, and with a plain `bad_request` between the bootstrap and the attach,
     which can't be told from a real no and would end the claim. So the call waits for the attach's
-    answer, 2 s at most (`TerminalStream.attachWaitCap`). A wait that ends without the attach
+    answer, 2 s at most (`TerminalStream.attachWaitCap`), and a take or resize that the pane no
+    longer wants by then doesn't leave at all. A wait that ends without the attach
     (connection dropped, background, cap) counts as `conflict`. After a wait that hit its cap the
     next call for that session is not held, so an attach the connection's calls don't show (an
     older server) still ends in a take. With no connection nothing waits: the call fails unsent.
