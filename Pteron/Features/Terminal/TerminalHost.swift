@@ -391,9 +391,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var warmRate = WarmRate()
     /// Back from warm, until the first layout has decided whether a claim follows.
     private var returnedWarm = false
-    /// The terminal's memory by the engine's figure, read once as the pane left the screen
-    /// (and again if a warm pane parks): the pool's bound adds these up without asking the
-    /// engine again.
+    /// The terminal's memory by the engine's figure, read as the pane left the screen or parked, and for a warm one,
+    /// which grows, whenever the pool adds them up (`measureKept`).
     private(set) var keptBytes = 0
     /// Off screen for `leaveTiming.settle`. The pool answers with `warm()` or `park()`; without
     /// a pool the pane parks.
@@ -401,6 +400,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The pane parked itself; and it is back on screen.
     var onParked: (() -> Void)?
     var onUnparked: (() -> Void)?
+    /// A warm pane was given so many bytes; and its stream was lost.
+    var onWarmOutput: ((Int) -> Void)?
+    var onWarmLost: (() -> Void)?
     private var graceWork: DispatchWorkItem?
     private var graceHold: LeaveHold?
     /// The end of the claim's grace in the background (`BackgroundGrace`), and the system's task
@@ -2469,7 +2471,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         stoppingStream = true
         stream.park()
         stoppingStream = false
-        keptBytes = term.core.memoryBytes
+        measureKept()
         term.core.dropFrameEcho()
         term.releaseDrawables()
         files?.close()
@@ -2477,9 +2479,20 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         onParked?()
     }
 
+    /// Parks a warm pane in the main queue's next turn, unless it is back by then: what its stream is in the middle
+    /// of is done first, so the resume's byte count is exact.
+    func parkUnseen() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isWarm, self.window == nil else { return }
+            self.park()
+        }
+    }
+
+    func measureKept() { keptBytes = term.core.memoryBytes }
+
     /// Keeps the pane's stream running off screen: parsed, never drawn. Everything a pane needs
     /// only on screen goes, as when it parks. A warm pane that writes more than
-    /// `WarmPolicy.rateLimit` parks itself (`streamFeed`).
+    /// `WarmPolicy.rateLimit` parks itself (`streamFeed`), and the pool parks others for less.
     func warm() {
         guard !isWarm, !isParked else { return }
         isWarm = true
@@ -2487,7 +2500,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         pictureFollowsUse()
         if away.end() { endAway() }
         term.core.dropFrameEcho()
-        keptBytes = term.core.memoryBytes
+        measureKept()
         stopKeyRepeats()
         closeFind(giveBack: false)
         term.releaseDrawables()
@@ -3153,13 +3166,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The terminal copies the bytes and parses them on its own queue, in stream order.
         term.feed(buffer: bytes)
         EchoProbe.active?.fed(bytes, core: term.core)  // PERF: after the bytes, so its mark follows them
-        // A pane nobody sees may not cost much: one that writes a lot parks. After this chunk
-        // has been passed on whole, so the resume's byte count is exact.
-        if isWarm, warmRate.add(bytes.count, at: CACurrentMediaTime()) {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.isWarm, self.window == nil else { return }
-                self.park()
-            }
+        // A pane nobody sees may not cost much: one that writes a lot parks.
+        if isWarm {
+            if warmRate.add(bytes.count, at: CACurrentMediaTime()) { parkUnseen() }
+            onWarmOutput?(bytes.count)
         }
     }
 
@@ -3408,7 +3418,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // A pane that opens has Glide; its words come later, and under it.
         case .connecting: showStatus("Connecting…", after: loader != nil ? connectingDelay : Self.statusDelay)
         // A failure retries on its own; to the user it is still reconnecting.
-        case .reconnecting, .failed: showStatus("Reconnecting…", after: Self.statusDelay)
+        case .reconnecting, .failed:
+            showStatus("Reconnecting…", after: Self.statusDelay)
+            // Not now: the stream is still in the middle of losing its connection.
+            if isWarm { DispatchQueue.main.async { [weak self] in self?.onWarmLost?() } }
         // RexKit's words are for logs; the pane on screen is the one that closed.
         case .ended: showStatus(Messages.thisPaneClosed)
         }

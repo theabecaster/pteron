@@ -2,18 +2,18 @@ import Foundation
 
 /// How many panes that left the screen are kept ready to come back, and for how long.
 struct ParkLimits: Equatable {
-    /// Parked panes at most; the panes on screen don't count.
-    var count = 4
+    /// Panes off screen at most, parked and warm; those on screen don't count.
+    var count = 6
     /// Their terminals' memory together, by the engine's own figure (`GhosttyCore.memoryBytes`).
     var bytes = 96 << 20
     /// Parked panes are let go when the app comes back after this long in the background.
     var backgroundLife: TimeInterval = 600
 }
 
-/// Which parked panes go. Pure: the pool (`TerminalHostPool`) asks and acts.
+/// Which panes off screen go. Pure: the pool (`TerminalHostPool`) asks and acts.
 enum ParkPolicy {
     /// The panes to let go so that the rest fit `limits`: the oldest first. `parked` is in the
-    /// order the panes were parked, oldest first, each with its terminal's memory.
+    /// order the panes left the screen, oldest first, each with its terminal's memory.
     static func evictions<Key>(_ parked: [(key: Key, bytes: Int)], limits: ParkLimits) -> [Key] {
         var keep = parked.count
         var total = parked.reduce(0) { $0 + $1.bytes }
@@ -46,7 +46,8 @@ enum ParkPolicy {
 
 /// How many panes that left the screen keep streaming, unseen, so that coming back to one is
 /// not even a resume: they parse and never draw. Built for a phone: few, quiet ones only, and
-/// none when the phone has reasons to save.
+/// none when the phone has reasons to save. The `first` of them, those left last, have the most
+/// room. The others stay while they cost next to nothing.
 enum WarmPolicy {
     /// What the limit depends on.
     struct Facts: Equatable {
@@ -59,15 +60,21 @@ enum WarmPolicy {
     }
 
     /// Warm panes at most.
-    static let most = 2
+    static let most = 6
     /// A warm pane that writes more than this, on average over `rateWindow`, parks.
     static let rateLimit = 64 * 1024
     static let rateWindow: CFTimeInterval = 2
+    /// On a link that is slow or paid for, one beyond the first parks once it wrote more than `otherLimit` a second
+    /// for `shareWindow`, and the loudest of them once they all wrote more than `othersLimit` (`WarmShare`).
+    static let otherLimit = 1024, othersLimit = 2048
+    static let shareWindow = 30
 
     static func limit(_ facts: Facts) -> Int {
-        guard facts.foreground, !facts.lowPower, !facts.hot else { return 0 }
-        return facts.expensive ? 1 : most
+        facts.foreground && !facts.lowPower && !facts.hot ? most : 0
     }
+
+    /// How many of them, those left last, have only the limit of `rateLimit`, and come back by themselves after a loss.
+    static func first(_ facts: Facts) -> Int { facts.expensive ? 1 : 2 }
 }
 
 /// The output of a warm pane, in windows of `WarmPolicy.rateWindow`: says when one passed the
@@ -94,6 +101,24 @@ struct WarmRate {
         bytes += count
         return false
     }
+}
+
+/// What the warm panes beyond the first write, each and all together, in windows of `WarmPolicy.shareWindow`. It is over
+/// as soon as a window's share is used up. What a pane wrote stays counted when it parks.
+struct WarmShare<Key: Hashable> {
+    private var start = -CFTimeInterval.infinity
+    private var all = 0
+    private var bytes: [Key: Int] = [:]
+
+    /// Counts `count` bytes of a pane that arrived at `now`. True when it, or all of them, had more than their share.
+    mutating func add(_ count: Int, of key: Key, at now: CFTimeInterval) -> Bool {
+        if now - start >= CFTimeInterval(WarmPolicy.shareWindow) { (start, all, bytes) = (now, 0, [:]) }
+        all += count
+        bytes[key, default: 0] += count
+        return bytes[key, default: 0] > WarmPolicy.otherLimit * WarmPolicy.shareWindow || all > WarmPolicy.othersLimit * WarmPolicy.shareWindow
+    }
+
+    func loudest(of keys: [Key]) -> Key? { keys.max { bytes[$0, default: 0] < bytes[$1, default: 0] } }
 }
 
 /// Whether a warm pane that comes back on screen needs the catch-up fence.

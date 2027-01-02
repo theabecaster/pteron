@@ -913,12 +913,12 @@ badge, no prompt, nothing made or sent until the tap.
 
 Two words say what a link is, and each has its own uses:
 
-- **The path: `RexControl.onExpensivePath`**, cellular or a hotspot. It decides what costs data or money (warm panes,
+- **The path: `RexControl.onExpensivePath`**, cellular or a hotspot. It decides what costs data or money (how many warm panes come first,
   the questions before a large transfer, New Task's look for agents), every deadline, and the order of a launch, which
   comes before anything was measured. The measure below never changes a deadline: quick answers now say nothing of a hole
   in the signal a moment later, and slow ones must not make a pane wait longer before it checks its own socket.
 - **The speed: `RexControl.linkIsSlow`**, for what is only held back so that the pane on screen comes first: the wait for
-  the first screens, the gate, the turns of unseen snapshots, the early picture. It is measured (`LinkSpeed`) by
+  the first screens, the gate, the turns of unseen snapshots, the early picture, and how much a warm pane may write. It is measured (`LinkSpeed`) by
   round trips on the control socket, which are there anyway: the hello's answer, every call's, every ping's.
   - Until a route was measured, cellular is slow and Wi-Fi is not. The first round trip on a connection or a route
     decides, slow from 150 ms, and that is the hello's: a fast 5G is known to be fast at the welcome, before the sync

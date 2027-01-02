@@ -355,10 +355,12 @@ final class TerminalHostPool {
     /// Whose turn it is to show an early picture.
     @ObservationIgnored private let pictureTurn = EarlyPictureTurn()
     @ObservationIgnored private var containers: [Key: [Weak]] = [:]
-    /// The parked panes, oldest first.
-    @ObservationIgnored private(set) var parked: [Key] = []
-    /// The warm panes, oldest first: off screen with their streams running (`WarmPolicy`).
-    @ObservationIgnored private(set) var warm: [Key] = []
+    /// The panes off screen that are kept, in the order they left it, oldest first.
+    @ObservationIgnored private var left: [Key] = []
+    var parked: [Key] { left.filter { hosts[$0]?.isParked == true } }
+    /// Those whose streams run on (`WarmPolicy`).
+    var warm: [Key] { left.filter { hosts[$0]?.isWarm == true } }
+    @ObservationIgnored private var share = WarmShare<Key>()
     /// The network is cellular or a hotspot. `ParkWatcher` says; tests put their own here.
     @ObservationIgnored var expensiveNetwork: () -> Bool = { false }
     /// Low Power Mode and the thermal state. Tests put their own here.
@@ -368,11 +370,10 @@ final class TerminalHostPool {
     }
     /// Whether a window of the app has the pane's tab selected, whether or not it shows now (`AppModel`).
     @ObservationIgnored var isSelected: (Key) -> Bool = { _ in false }
-    /// How many panes may be warm right now.
-    private var warmLimit: Int {
+    /// What decides how many panes may be warm right now.
+    private var facts: WarmPolicy.Facts {
         let p = power()
-        return WarmPolicy.limit(WarmPolicy.Facts(foreground: backgroundedAt == nil, lowPower: p.lowPower, hot: p.hot,
-                                                 expensive: expensiveNetwork()))
+        return WarmPolicy.Facts(foreground: backgroundedAt == nil, lowPower: p.lowPower, hot: p.hot, expensive: expensiveNetwork())
     }
     /// The computers of the app and the sessions of those online, as `keep` last heard them. Nil:
     /// not told yet.
@@ -415,7 +416,7 @@ final class TerminalHostPool {
     /// Lets the panes off screen go, parked and warm: all of them, or those `stale` says have
     /// nowhere to come back to.
     func evictParked(where stale: (Key) -> Bool = { _ in true }) {
-        for key in parked + warm where stale(key) { hosts[key]?.evict() }
+        for key in left where stale(key) { hosts[key]?.evict() }
     }
 
     /// Undo Close brought panes back on a server (`client.undo_close`): their blocks have their
@@ -441,7 +442,7 @@ final class TerminalHostPool {
     }
 
     /// A tab moved from session `from` to `to`, by this iPhone or another client. Each of its
-    /// panes keeps its host, screen, history, place in the parked and warm lists and compose
+    /// panes keeps its host, screen, history, place among those off screen and compose
     /// draft under the new session's key, so the tab shows in its new session with the same
     /// terminals, and its stream opens again through the new session once
     /// (`TerminalHost.moved(to:)`).
@@ -456,8 +457,7 @@ final class TerminalHostPool {
             let boxes = containers.removeValue(forKey: old) ?? []
             for w in boxes { w.c?.key = new }
             containers[new, default: []].append(contentsOf: boxes)
-            parked = parked.map { $0 == old ? new : $0 }
-            warm = warm.map { $0 == old ? new : $0 }
+            left = left.map { $0 == old ? new : $0 }
             // Its callbacks name its key: added again under the new one. The vertical bar's Hide
             // Keyboard goes to the new key too.
             host.windowPanes?.hideKeyboard.set(old, shown: false)
@@ -469,8 +469,8 @@ final class TerminalHostPool {
         }
     }
 
-    /// A pane has been off screen for its settle time: it stays warm if the limit allows one
-    /// more, and the warm panes over the limit park, oldest first.
+    /// A pane has been off screen for its settle time: it stays warm if the phone has no reason to
+    /// save, and the warm panes over the limit park.
     private func didLeave(_ key: Key) {
         guard let host = hosts[key] else { return }
         // Its computer was removed or its session closed before it settled: there is nothing to come
@@ -480,9 +480,9 @@ final class TerminalHostPool {
         // Its load ended as it left (`endLoad`).
         if host.isParked { return host.hasScreen ? trim() : host.evict() }
         if anotherWaits(besides: key), endLoad(host, key) { return }
-        guard warmLimit > 0 else { return host.park() }
-        warm.removeAll { $0 == key }
-        warm.append(key)
+        guard WarmPolicy.limit(facts) > 0 else { return host.park() }
+        left.removeAll { $0 == key }
+        left.append(key)
         host.warm()
         settleWarm()
         trim()
@@ -517,16 +517,23 @@ final class TerminalHostPool {
         return true
     }
 
-    /// Parks the warm panes over the limit, which may have fallen to none (the background, Low
-    /// Power Mode, a hot phone) or to one (a cellular network). Also called when a network
-    /// change may have lowered it.
+    /// Parks the warm panes over the limit, which may have fallen to none (the background, Low Power Mode, a hot phone),
+    /// and of those beyond the first the ones whose stream was lost, or would take one more channel of a computer's one
+    /// SSH connection. Also called when a network change may have left fewer first ones.
     func settleWarm() {
-        let limit = warmLimit
-        while warm.count > limit, let oldest = warm.first {
-            hosts[oldest]?.park()
-            // `park` takes it off the list (`didPark`); a pane that is gone is taken off here.
-            if warm.first == oldest { warm.removeFirst() }
+        let facts = facts
+        for (place, key) in warm.reversed().enumerated() where place >= WarmPolicy.first(facts) || WarmPolicy.limit(facts) == 0 {
+            guard let host = hosts[key] else { continue }
+            if place >= WarmPolicy.limit(facts) || !host.stream.isLive || SSHAddress.isSSH(host.stream.control.address) { host.park() }
         }
+    }
+
+    /// A warm pane wrote something. The first may; the others share what a slow or paid link has left for them.
+    private func wrote(_ count: Int, _ key: Key) {
+        guard let host = hosts[key], expensiveNetwork() || host.stream.control.linkIsSlow else { return }
+        let others = Array(warm.dropLast(WarmPolicy.first(facts)))
+        guard others.contains(key), share.add(count, of: key, at: now()), let loudest = share.loudest(of: others) else { return }
+        hosts[loudest]?.parkUnseen()
     }
 
     /// What the app shows changed: parked panes of a server the user left in every window, of a server that is
@@ -541,17 +548,15 @@ final class TerminalHostPool {
     }
 
     private func didPark(_ key: Key) {
-        warm.removeAll { $0 == key }
-        parked.removeAll { $0 == key }
-        parked.append(key)
+        if !left.contains(key) { left.append(key) }
         // One that may be back in a moment, or is let go then, takes no other pane's place (`didLeave`).
         if hosts[key]?.isSettling != true { trim() }
     }
 
-    /// Keeps the panes off screen within `limits`, parked and warm together: the parked ones
-    /// are the older.
+    /// Keeps the panes off screen within `limits`, parked and warm together.
     private func trim() {
-        let sized = (parked + warm).map { (key: $0, bytes: hosts[$0]?.keptBytes ?? 0) }
+        for key in warm { hosts[key]?.measureKept() }
+        let sized = left.map { (key: $0, bytes: hosts[$0]?.keptBytes ?? 0) }
         for old in ParkPolicy.evictions(sized, limits: limits) { hosts[old]?.evict() }
     }
 
@@ -627,9 +632,13 @@ final class TerminalHostPool {
         }
         host.onUnparked = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
-            self.parked.removeAll { $0 == key }
-            self.warm.removeAll { $0 == key }
+            self.left.removeAll { $0 == key }
         }
+        host.onWarmOutput = { [weak self, weak host] count in
+            guard let self, let host, self.hosts[key] === host else { return }
+            self.wrote(count, key)
+        }
+        host.onWarmLost = { [weak self] in self?.settleWarm() }
         host.onStopped = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
             self.hosts[key] = nil
@@ -643,8 +652,7 @@ final class TerminalHostPool {
             self.containers[key] = nil
             self.unshown.remove(key)
             host.windowPanes?.drop(host, key: key)
-            self.parked.removeAll { $0 == key }
-            self.warm.removeAll { $0 == key }
+            self.left.removeAll { $0 == key }
         }
     }
 
@@ -743,7 +751,7 @@ struct ParkWatcher: View {
                 model.compose.prune()
                 model.messages.tidy()
             }
-            // On a cellular network or a hotspot one pane less stays warm.
+            // On a cellular network or a hotspot one pane less is among the first.
             .onChange(of: model.network?.snapshot.expensive ?? false, initial: true) { _, expensive in
                 model.pool.expensiveNetwork = { expensive }
                 model.pool.settleWarm()

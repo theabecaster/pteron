@@ -31,19 +31,20 @@ final class PaneParkTests: XCTestCase {
 
     // MARK: The policy
 
-    private func evicted(_ sizes: [Int], count: Int = 4, bytes: Int = 96 << 20) -> [Int] {
+    private func evicted(_ sizes: [Int], count: Int = 6, bytes: Int = 96 << 20) -> [Int] {
         ParkPolicy.evictions(sizes.enumerated().map { (key: $0.offset, bytes: $0.element) },
                              limits: ParkLimits(count: count, bytes: bytes))
     }
 
-    func testFourPanesAreKept() {
-        XCTAssertEqual(evicted([1, 1, 1, 1]), [])
+    func testSixPanesAreKept() {
+        XCTAssertEqual(ParkLimits().count, 6)
+        XCTAssertEqual(evicted([1, 1, 1, 1, 1, 1]), [])
         XCTAssertEqual(evicted([]), [])
     }
 
     func testTheOldestGoesFirst() {
-        XCTAssertEqual(evicted([1, 1, 1, 1, 1]), [0])
-        XCTAssertEqual(evicted([1, 1, 1, 1, 1, 1, 1]), [0, 1, 2])
+        XCTAssertEqual(evicted([1, 1, 1, 1, 1, 1, 1]), [0])
+        XCTAssertEqual(evicted([1, 1, 1, 1, 1, 1, 1, 1, 1]), [0, 1, 2])
     }
 
     func testTheMemoryBoundLetsTheOldestGoUntilTheRestFit() {
@@ -57,7 +58,7 @@ final class PaneParkTests: XCTestCase {
 
     func testBothBoundsHold() {
         let mb = 1 << 20
-        XCTAssertEqual(evicted([1, 1, 50 * mb, 50 * mb, 1]), [0, 1, 2])
+        XCTAssertEqual(evicted([1, 1, 50 * mb, 50 * mb, 1, 1, 1]), [0, 1, 2])
     }
 
     func testAPaneIsStaleWhenItsServerWasLeftOrItsSessionClosed() {
@@ -182,11 +183,11 @@ final class PaneParkTests: XCTestCase {
         XCTAssertFalse(host.isParked)
     }
 
-    func testThePoolKeepsTheFourParkedLast() {
+    func testThePoolKeepsTheSixParkedLast() {
         let pool = parkingPool()
-        let hosts = (1...6).map { pooledHost(pool, key($0)) }
+        let hosts = (1...8).map { pooledHost(pool, key($0)) }
         for host in hosts { showAndLeave(host) }
-        XCTAssertEqual(pool.parked, [key(3), key(4), key(5), key(6)])
+        XCTAssertEqual(pool.parked, (3...8).map { key($0) })
         XCTAssertNil(pool.host(for: key(1)), "the oldest was let go")
         XCTAssertNil(pool.host(for: key(2)))
         XCTAssertFalse(hosts[0].isParked)
@@ -199,8 +200,8 @@ final class PaneParkTests: XCTestCase {
         visible.frame = window.bounds
         window.addSubview(visible)
         visible.layoutIfNeeded()
-        for n in 1...4 { showAndLeave(pooledHost(pool, key(n))) }
-        XCTAssertEqual(pool.parked.count, 4)
+        for n in 1...6 { showAndLeave(pooledHost(pool, key(n))) }
+        XCTAssertEqual(pool.parked.count, 6)
         XCTAssertNotNil(pool.host(for: key(0)))
         visible.removeFromSuperview()
     }
@@ -614,21 +615,145 @@ final class PaneParkTests: XCTestCase {
         let kept = host.keptBytes
         XCTAssertGreaterThan(kept, 0)
         XCTAssertEqual(kept, host.term.core.memoryBytes)
-        // What a warm pane takes in afterwards is counted when it parks, not on every leave.
+        // What a warm pane takes in afterwards is counted as the next pane leaves, and when it parks.
         let chunk = [UInt8](repeating: 0x61, count: 400_000)
         for _ in 0..<8 { chunk.withUnsafeBufferPointer { host.term.feed(buffer: $0) } }
         host.term.core.sync()
         XCTAssertEqual(host.keptBytes, kept)
+        showAndLeaveWarm(pooledHost(pool, key(2)))
+        XCTAssertGreaterThan(host.keptBytes, kept)
+        XCTAssertEqual(host.keptBytes, host.term.core.memoryBytes)
         host.park()
         XCTAssertEqual(host.keptBytes, host.term.core.memoryBytes)
     }
 
     // MARK: Warm panes
 
-    func testTheLimitIsTwoOneOnAnExpensiveNetworkAndNoneWhenThePhoneSaves() {
+    /// Panes with live streams that were each shown and left, in this order, and the links their streams run on.
+    private func livePanes(_ count: Int, _ pool: TerminalHostPool, trip: Double? = nil, address: String = "") -> [(host: TerminalHost, link: ScriptedEchoLink)] {
+        (1...count).map { n in
+            let link = ScriptedEchoLink(writeDelay: .zero) { _ in await Task.yield() }
+            let control = RexControl(address: address, client: ClientInfo(name: "test", version: "0", label: "test"))
+            let host = pooledHost(pool, key(n), trip: trip, link: link, control: control)
+            host.frame = window.bounds
+            window.addSubview(host)
+            host.layoutIfNeeded()
+            XCTAssertTrue(eventuallyOnRunLoop { host.stream.isLive && host.stream.isCurrent })
+            host.removeFromSuperview()
+            XCTAssertTrue(eventuallyOnRunLoop { host.isWarm || host.isParked })
+            return (host, link)
+        }
+    }
+
+    private func write(_ bytes: Int, to host: TerminalHost) {
+        [UInt8](repeating: 0x61, count: bytes).withUnsafeBufferPointer { host.streamFeed($0) }
+    }
+
+    /// The main queue's turn, in which a loud pane parks.
+    private func turn() { pause(0.05) }
+
+    func testTheSixPanesLeftLastStayWarmAndAReturnOpensNoSocket() {
+        let pool = warmPool()
+        let panes = livePanes(7, pool)
+        XCTAssertEqual(pool.warm, (2...7).map { key($0) })
+        XCTAssertEqual(pool.parked, [])
+        XCTAssertNil(pool.host(for: key(1)), "six at most are kept")
+        let (first, link) = panes[1], began = ContinuousClock.now
+        first.stream.now = { began + .seconds(42) }
+        window.addSubview(first)
+        first.layoutIfNeeded()
+        XCTAssertTrue(eventuallyOnRunLoop { first.stream.isCurrent })
+        XCTAssertTrue(first.stream.isLive)
+        XCTAssertEqual(link.sockets, 1)
+        XCTAssertEqual(pool.warm, (3...7).map { key($0) })
+        first.removeFromSuperview()
+    }
+
+    /// On a slow or a paid link a pane beyond the first ones may write 1 KB a second over 30 s, on a fast one as much
+    /// as the first.
+    func testALoudPaneAmongQuietOnesParksOnASlowOrPaidLink() {
+        for (name, trip, expensive, first) in [("slow", 0.4, false, 2), ("paid", 0.02, true, 1), ("fast", 0.02, false, 2)] {
+            let pool = warmPool(expensive: expensive)
+            var now = 1000.0
+            pool.now = { now }
+            let hosts = livePanes(4, pool, trip: trip).map(\.host)
+            XCTAssertEqual(pool.warm.count, 4, name)
+            for host in hosts { write(20 * 1024, to: host) }
+            turn()
+            XCTAssertEqual(pool.warm.count, 4, "\(name): 20 KB each in one window")
+            now += 31
+            for host in hosts.suffix(first) { write(40 * 1024, to: host) }
+            write(31 * 1024, to: hosts[0])
+            turn()
+            XCTAssertEqual(pool.parked, name == "fast" ? [] : [key(1)], name)
+            XCTAssertEqual(pool.warm.count, name == "fast" ? 4 : 3, "\(name): the quiet ones and the first stay")
+        }
+    }
+
+    /// Together they may write 2 KB a second. The loudest goes, and what it wrote stays counted.
+    func testOfSeveralPanesThatWriteALittleTheLoudestParks() {
+        let pool = warmPool()
+        pool.now = { 1000 }
+        let hosts = livePanes(6, pool, trip: 0.4).map(\.host)
+        XCTAssertEqual(pool.warm.count, 6)
+        for (host, kb) in zip(hosts, [14, 18, 16, 12]) { write(kb * 1024, to: host) }
+        turn()
+        XCTAssertEqual(pool.parked, [], "60 KB in the window")
+        write(1, to: hosts[3])
+        turn()
+        XCTAssertEqual(pool.parked, [key(2)])
+        XCTAssertEqual(pool.warm.count, 5)
+    }
+
+    func testAfterALossOnlyTheFirstPanesComeBackByThemselves() {
+        for (expensive, first) in [(false, 2), (true, 1)] {
+            let pool = warmPool(expensive: expensive)
+            let panes = livePanes(6, pool)
+            XCTAssertEqual(pool.warm.count, 6)
+            for pane in panes { pane.link.loseSocket() }
+            XCTAssertTrue(eventuallyOnRunLoop { pool.warm.count == first && panes.suffix(first).allSatisfy { $0.host.stream.isLive } })
+            XCTAssertEqual(pool.warm, (1...6).suffix(first).map { key($0) })
+            XCTAssertEqual(pool.parked, (1...6).dropLast(first).map { key($0) })
+            XCTAssertEqual(panes.map(\.link.sockets), (1...6).map { $0 > 6 - first ? 2 : 1 }, "those that parked dial nothing")
+        }
+    }
+
+    /// A computer over SSH has one connection for all, whose channels are few.
+    func testOverSSHTwoPanesStayWarm() {
+        let pool = warmPool()
+        _ = livePanes(4, pool, address: "ssh://me@box")
+        XCTAssertEqual(pool.warm, [key(3), key(4)])
+        XCTAssertEqual(pool.parked, [key(1), key(2)])
+    }
+
+    func testAWarmPaneThatClosesOrGoesToAnotherClientLeavesTheOthersWarm() {
+        let pool = warmPool()
+        let hosts = livePanes(6, pool).map(\.host)
+        XCTAssertEqual(pool.warm.count, 6)
+        hosts[1].streamResized(cols: 100, rows: 30, owner: "client:other")
+        XCTAssertEqual(pool.warm.count, 6)
+        pool.evictParked { $0 == self.key(1) }
+        XCTAssertEqual(pool.warm, (2...6).map { key($0) })
+        XCTAssertFalse(hosts[0].stream.isLive)
+    }
+
+    func testTheMemoryBoundLetsTheWarmPanesLeftFirstGo() {
+        let pool = warmPool()
+        let hosts = livePanes(5, pool).map(\.host)
+        XCTAssertEqual(pool.warm.count, 5)
+        // The bound as it is now, and one pane that grew unseen since.
+        pool.limits.bytes = hosts.reduce(0) { $0 + $1.keptBytes } + hosts[4].keptBytes
+        write(3_000_000, to: hosts[4])
+        hosts[4].term.core.sync()
+        showAndLeaveWarm(pooledHost(pool, key(6)))
+        XCTAssertNil(pool.host(for: key(1)))
+        XCTAssertEqual(pool.warm.last, key(6))
+    }
+
+    func testTheLimitIsSixAndNoneWhenThePhoneSaves() {
         typealias F = WarmPolicy.Facts
-        XCTAssertEqual(WarmPolicy.limit(F()), 2)
-        XCTAssertEqual(WarmPolicy.limit(F(expensive: true)), 1)
+        XCTAssertEqual(WarmPolicy.limit(F()), 6)
+        XCTAssertEqual(WarmPolicy.limit(F(expensive: true)), 6)
         XCTAssertEqual(WarmPolicy.limit(F(foreground: false)), 0)
         XCTAssertEqual(WarmPolicy.limit(F(lowPower: true)), 0)
         XCTAssertEqual(WarmPolicy.limit(F(hot: true)), 0)
@@ -658,7 +783,8 @@ final class PaneParkTests: XCTestCase {
         XCTAssertFalse(rate.add(1, at: 62.5))
     }
 
-    func testTheTwoPanesLeftLastStayWarmAndTheOlderOnesPark() {
+    /// Panes whose streams are not running, as while their computer is away.
+    func testOfPanesWithoutAConnectionTheTwoLeftLastStayWarm() {
         let pool = warmPool()
         let hosts = (1...4).map { pooledHost(pool, key($0)) }
         for host in hosts { showAndLeaveWarm(host) }
@@ -670,16 +796,16 @@ final class PaneParkTests: XCTestCase {
         XCTAssertTrue(hosts[0].stream.isParked)
     }
 
-    func testWarmAndParkedTogetherStayWithinFour() {
+    func testWarmAndParkedTogetherStayWithinSix() {
         let pool = warmPool()
-        let hosts = (1...6).map { pooledHost(pool, key($0)) }
+        let hosts = (1...8).map { pooledHost(pool, key($0)) }
         for host in hosts { showAndLeaveWarm(host) }
-        XCTAssertEqual(pool.warm, [key(5), key(6)])
-        XCTAssertEqual(pool.parked, [key(3), key(4)])
+        XCTAssertEqual(pool.warm, [key(7), key(8)])
+        XCTAssertEqual(pool.parked, (3...6).map { key($0) })
         XCTAssertNil(pool.host(for: key(1)))
     }
 
-    func testOnAnExpensiveNetworkOnePaneStaysWarm() {
+    func testOnAnExpensiveNetworkOneOfThemStaysWarm() {
         let pool = warmPool(expensive: true)
         let hosts = (1...3).map { pooledHost(pool, key($0)) }
         for host in hosts { showAndLeaveWarm(host) }
@@ -698,26 +824,27 @@ final class PaneParkTests: XCTestCase {
 
     func testTheBackgroundParksEveryWarmPane() {
         let pool = warmPool()
-        let hosts = (1...2).map { pooledHost(pool, key($0)) }
-        for host in hosts { showAndLeaveWarm(host) }
-        XCTAssertEqual(pool.warm.count, 2)
+        let panes = livePanes(6, pool), hosts = panes.map(\.host)
+        XCTAssertEqual(pool.warm.count, 6)
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         XCTAssertEqual(pool.warm, [])
-        XCTAssertEqual(pool.parked, [key(1), key(2)])
+        XCTAssertEqual(pool.parked, (1...6).map { key($0) })
         XCTAssertTrue(hosts.allSatisfy { $0.isParked && $0.stream.isParked })
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        turn()
+        XCTAssertEqual(pool.parked.count, 6, "none comes back before it is shown")
+        XCTAssertEqual(panes.map(\.link.sockets), Array(repeating: 1, count: 6))
     }
 
     func testLowPowerModeComingOnParksTheWarmPanes() {
         var low = false
-        let pool = TerminalHostPool()
+        let pool = warmPool()
         pool.power = { (lowPower: low, hot: false) }
-        let host = pooledHost(pool, key(1))
-        showAndLeaveWarm(host)
-        XCTAssertTrue(host.isWarm)
+        let hosts = livePanes(6, pool).map(\.host)
+        XCTAssertEqual(pool.warm.count, 6)
         low = true
         NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
-        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { hosts.allSatisfy(\.isParked) })
         XCTAssertEqual(pool.warm, [])
     }
 
@@ -1228,11 +1355,11 @@ final class PaneParkTests: XCTestCase {
 
     func testAMemoryWarningLetsTheWarmPanesGoToo() {
         let pool = warmPool()
-        for n in 1...2 { showAndLeaveWarm(pooledHost(pool, key(n))) }
+        _ = livePanes(6, pool)
+        XCTAssertEqual(pool.warm.count, 6)
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         XCTAssertEqual(pool.warm, [])
-        XCTAssertNil(pool.host(for: key(1)))
-        XCTAssertNil(pool.host(for: key(2)))
+        for n in 1...6 { XCTAssertNil(pool.host(for: key(n))) }
     }
 
     // MARK: A new width: a fold, a rotation, Split View

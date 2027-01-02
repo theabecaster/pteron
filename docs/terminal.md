@@ -699,19 +699,25 @@ is not a cold start.
   be exact. Then the Mac gets its size back, and a later return claims again beside its RESUME.
   Going to the background releases a parked pane's claim at once; a pane on screen keeps its own
   10 s (Back from the background).
-- **How many** (`TerminalHostPool`, `ParkPolicy`): the 4 panes parked last, within 96 MB of
-  terminal memory by the engine's own figure (`GhosttyCore.memoryBytes`, read when a pane leaves
-  the screen and again if a warm pane parks: `TerminalHost.keptBytes`). Oldest goes first. Panes
-  on screen don't count.
-- **Warm panes** (`WarmPolicy`, `TerminalHost.warm`): the 2 panes left last don't park. Their
-  streams go on off screen, parsed and never drawn (no drawables, find or timers), so the screen
-  is current the moment one is back: no RESUME, no round trip. They count toward the 4 and the
-  96 MB.
+- **How many** (`TerminalHostPool`, `ParkPolicy`): the 6 panes that left the screen last, parked and warm
+  together, within 96 MB of terminal memory by the engine's own figure (`GhosttyCore.memoryBytes`,
+  `TerminalHost.keptBytes`: read when a pane leaves the screen or parks, and for the warm ones, which grow,
+  whenever another leaves). The one that left first goes first. Panes on screen don't count.
+- **Warm panes** (`WarmPolicy`, `TerminalHost.warm`): those panes don't park while they cost next to nothing.
+  Their streams go on off screen, parsed and never drawn (no drawables, find or timers), so the screen
+  is current the moment one is back: no new data socket, no RESUME. An idle shell costs about 4 KB a minute.
   - Foreground only. The background, Low Power Mode and a thermal state of serious or worse park
-    every warm pane at once; on an expensive network (`NetworkSnapshot.expensive`) one stays warm, not
-    two.
+    every warm pane at once, and none comes back before it is shown.
   - A warm pane writing over 64 KB/s on average over 2 s parks (`WarmRate`, checked as bytes
     arrive, no timer): a build log is not followed unseen.
+  - The **first** of them are the 2 left last, 1 on an expensive network (`NetworkSnapshot.expensive`): that is the
+    only limit they have. The others give way sooner:
+    - On an expensive network or a link that is slow (`RexControl.linkIsSlow`) one that writes more than 1 KB a second
+      over 30 s parks, and so does the loudest of them once all of them together write more than 2 KB a second
+      (`WarmShare`, also as bytes arrive).
+    - One whose stream is lost parks, so that after a loss only the first ones dial by themselves beside the
+      panes on screen.
+    - One of a computer over SSH parks: all its streams are channels of one connection.
   - A warm pane comes back with no fence when nothing will change (`WarmReturn`): a mirror pane
     always, and a fitted pane still holding its claim at the size that fits, inside its 10 s
     grace. It streamed at that size throughout, so typing goes at once, even on a busy pane. If
@@ -724,7 +730,7 @@ is not a cold start.
     connection too: the pong of a return right after that connection's ping left counts as life, up to 12 s more. A
     fitted pane whose claim lapsed, or that fits another grid now, is fenced
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
-  - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
+  - One of the first whose stream drops reconnects as a pane on screen does, behind its fence and after it.
 - **On a link measured slow a left load goes** (`RexControl.linkIsMeasuredSlow`; cellular that isn't measured yet
   doesn't count). Loads share the link, so the history of a tab nobody sees would hold up the screen of the one on
   show. As a pane is about to dial for its first screen (`TerminalStream.onOpening`), every pane of the same

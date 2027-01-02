@@ -48,6 +48,12 @@ public final class ScriptedEchoLink {
     /// The stream has opened its data socket: what `deliver` is given now arrives.
     public var isOpen: Bool { link.socket != nil }
 
+    /// How many data sockets the stream opened.
+    public var sockets: Int { link.sockets }
+
+    /// The data socket breaks, as when the phone loses its network.
+    public func loseSocket() { link.socket?.abort() }
+
     /// A stream on this link. `control` is never connected: the stream only keeps its books on
     /// it (pending input, the path's cost).
     public func stream(control: RexControl, sessionID: String, blockID: String, echoGate: EchoGate?) -> TerminalStream {
@@ -68,6 +74,7 @@ public final class ScriptedEchoLink {
         var inputMode: (echo: Bool, canonical: Bool)?
         var inputModeReads = 0
         var socket: Socket?
+        var sockets = 0
 
         init(writeDelay: Duration, opening: [UInt8], nonce: UInt64, sleep: @escaping @MainActor (Duration) async -> Void) {
             self.writeDelay = writeDelay
@@ -116,6 +123,7 @@ public final class ScriptedEchoLink {
             socket?.close()
             let s = Socket(opening: opening, nonce: nonce)
             socket = s
+            sockets += 1
             return s
         }
 
