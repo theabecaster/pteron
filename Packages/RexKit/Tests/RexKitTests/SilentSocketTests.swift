@@ -378,6 +378,20 @@ final class SilentSocketTests: XCTestCase {
         }
     }
 
+    /// Only the control connection died, with a key out. The pane's socket is well, and no reason to wait longer.
+    func testAHealthyPaneKeepsNoDeadControlConnection() async {
+        for panes in [1, 2] {
+            let rig = WeakRig(.sockets, .good)
+            await rig.measured(panes: panes)
+            rig.transport.controls[0].flow.down.isStuck = true
+            let t0 = rig.time
+            rig.pane.stream.send(text: "a")
+            await rig.until(60) { !rig.drops.isEmpty }
+            XCTAssertEqual(rig.time - t0, 15, accuracy: 0.5, "\(panes) panes")
+            await rig.stop()
+        }
+    }
+
     /// Over SSH one link carries everything: it dies as a whole, and the control connection finds that.
     func testOverSSHTheControlConnectionEndsASilentLink() async {
         let rig = await dead(.channels)
@@ -438,6 +452,51 @@ final class SilentSocketTests: XCTestCase {
                 await rig.stop()
             }
         }
+    }
+
+    /// Over SSH the control connection's answer comes on the same connection, and is no sign of the pane's channel.
+    func testAReturnFindsADeadChannelAsSoon() async {
+        let rig = WeakRig(.channels, .threeG)
+        await rig.measured()
+        rig.sockets(of: rig.pane)[0].ignoresPings = true
+        rig.control.enteredBackground()
+        await rig.clock.advance(by: 5)
+        rig.pane.stream.wake()
+        rig.control.wake()
+        await rig.until(5, step: 0.02) { !rig.control.awaitsVerdict }
+        let t0 = rig.time
+        await rig.until(30, step: 0.02) { rig.sockets(of: rig.pane)[0].isOver }
+        XCTAssertEqual(rig.time - t0, 0.5, accuracy: 0.1)
+        await rig.until(10) { rig.pane.stream.isCurrent }
+        XCTAssertTrue(rig.pane.stream.isCurrent)
+        XCTAssertEqual(rig.server.resumes, 1)
+        XCTAssertEqual(rig.drops, [])
+        await rig.stop()
+    }
+
+    /// Alone dead on a connection that brings something for another pane all the time: the pong could be behind that,
+    /// so the channel is kept for as long as a check lasts, and no longer.
+    func testAReturnEndsADeadChannelBesideABusyOne() async {
+        let rig = WeakRig(.channels, .threeG)
+        await rig.measured(panes: 2)
+        let socket = rig.sockets(of: rig.pane)[0]
+        socket.ignoresPings = true
+        rig.control.enteredBackground()
+        await rig.clock.advance(by: 5)
+        for pane in rig.panes { pane.stream.wake() }
+        rig.control.wake()
+        await rig.until(5, step: 0.02) { !rig.control.awaitsVerdict }
+        let t0 = rig.time
+        while !socket.isOver, rig.time - t0 < 90 {
+            rig.server.write(100, in: "block:2")
+            await rig.clock.advance(by: 1)
+        }
+        XCTAssertEqual(rig.time - t0, 60, accuracy: 1.5)
+        await rig.until(10) { rig.pane.stream.isCurrent }
+        XCTAssertTrue(rig.pane.stream.isCurrent)
+        XCTAssertEqual(rig.sockets(of: rig.panes[1]).count, 1)
+        XCTAssertEqual(rig.drops, [])
+        await rig.stop()
     }
 
     // MARK: A pane that comes back warm

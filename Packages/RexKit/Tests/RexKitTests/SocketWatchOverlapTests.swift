@@ -102,6 +102,42 @@ final class SocketWatchOverlapTests: XCTestCase {
         await rig.stop()
     }
 
+    /// A key's ping has no pong yet and the next key is out as the pane's window comes back: the return asks at once.
+    func testAReturnAsksAtOnceWhateverIsOut() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        let start = s.now()
+        s.now = { start + .seconds(self.time) }
+        log.held.insert(.seconds(3))
+        let pings = link.sockets[0].pings
+        s.send(text: "a")
+        await settle()
+        time = 3
+        log.release(.seconds(3))
+        await settle()
+        link.held = [Self.write]
+        s.send(text: "b")
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings + 1)
+        s.leftFront()
+        s.wake()
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings + 2)
+        // The key that is out may still change the screen: only a ping from after its answer lowers the fence.
+        link.sockets[0].pong()
+        link.sockets[0].pong()
+        await settle()
+        XCTAssertTrue(s.isFenced)
+        link.release()
+        await settle()
+        XCTAssertEqual(link.sockets[0].pings, pings + 3)
+        link.sockets[0].pong()
+        let down = await eventually { !s.isFenced }
+        XCTAssertTrue(down)
+        log.held.remove(.seconds(3))
+        end(s, log)
+    }
+
     // MARK: A socket that was given up
 
     /// Its pong was on its way as a new client's welcome ended it, and nobody reads its failure yet: what is typed
@@ -292,6 +328,31 @@ final class SocketWatchOverlapTests: XCTestCase {
         await rig.clock.advance(by: 1)
         for p in rig.panes[1...] { p.stream.unpark() }
         await rig.clock.advance(by: 45)
+        XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
+        XCTAssertEqual(rig.pane.fed, 65_536)
+        await rig.stop()
+    }
+
+    /// They come after the fence went up and are gone again before the socket's first time is over: what they took of
+    /// the link counts all the same.
+    func testPanesThatComeAndGoDoNotCutTheMessageUnderWay() async {
+        let rig = WeakRig(.sockets, Self.thin)
+        await rig.measured(panes: 5)
+        rig.server.messageBytes = WeakRexServer.mostInAMessage
+        for p in rig.panes[1...] { p.stream.park() }
+        await rig.clock.advance(by: 1)
+        for i in 2...5 { rig.server.write(65_536, in: "block:\(i)") }
+        rig.pane.stream.send(text: "x")
+        let t0 = rig.time
+        await rig.clock.advance(by: 2.9)
+        rig.server.write(65_536, in: "block:1")
+        await rig.until(10) { !rig.pane.stream.isCurrent }
+        await rig.clock.advance(by: 0.2)
+        for p in rig.panes[1...] { p.stream.unpark() }
+        await rig.until(20) { rig.time - t0 > 22 }
+        XCTAssertEqual(rig.pane.fed, 0, "it is still under way")
+        for p in rig.panes[1...] { p.stream.park() }
+        await rig.clock.advance(by: 20)
         XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
         XCTAssertEqual(rig.pane.fed, 65_536)
         await rig.stop()

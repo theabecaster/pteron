@@ -708,7 +708,6 @@ public final class RexControl {
             guard self.state == .connected, !self.pending.isEmpty else { return }
             if self.quiet >= self.policy.activityTimeout(expensive: self.pathExpensive) {
                 self.ping(deadline: self.policy.pongDeadline(expensive: self.pathExpensive))
-                for s in self.streams.values { s.stream?.showLife() }
             } else {
                 self.armWatchdog()
             }
@@ -1519,6 +1518,9 @@ public final class RexControl {
 
     /// The data sockets that carry a stream now.
     var streamsLive: Int { streams.values.count { $0.stream?.isLive == true } }
+
+    /// One more does, and the link is shared from now on: each looks at the time its socket has.
+    func streamWentLive() { for s in streams.values { s.stream?.look() } }
 
     /// The running stream of a block, whose queue every input to that pane goes through. Nil
     /// when no pane of this connection shows the block.

@@ -824,6 +824,73 @@ final class StreamReturnTests: XCTestCase {
         }
     }
 
+    /// A message came before that connection was replaced, and its next one may take longer than the moment.
+    func testWhatCameBeforeAFreshWelcomeCountsForTheReturn() async {
+        let link = FakeLink()
+        let (s, _, log) = await current(link)
+        s.control.enteredBackground()
+        s.wake()
+        await settle()
+        link.sockets[0].push([0x61])
+        await settle()
+        s.control.wake()
+        link.connect()
+        await settle()
+        log.release(s.wakeGrace)
+        await settle()
+        XCTAssertFalse(link.sockets[0].aborted)
+        log.release(s.wakeTimeout)
+        let dropped = await eventually { link.sockets[0].aborted }
+        XCTAssertTrue(dropped, "silent since")
+    }
+
+    /// The screen is read on the control connection: that it came says nothing of the pane's socket.
+    func testAScreenReadGivesADeadSocketNoMoreTime() async {
+        for readFirst in [true, false] {
+            let link = FakeLink()
+            let (s, _, log) = await current(link)
+            link.replies["com.superlogical.terminal.size"] = ["columns": 80, "rows": 24]
+            link.replies["com.superlogical.terminal.format"] = ["content": "read"]
+            link.held = ["com.superlogical.terminal.format"]
+            s.snapshotRestoreFailed(of: s.snapshotSerial)
+            let asked = await eventually { link.waitingCount == 1 }
+            XCTAssertTrue(asked)
+            s.control.enteredBackground()
+            s.wake()
+            s.control.wake()
+            if readFirst { link.release() }
+            await settle()
+            link.connect()
+            await settle()
+            if !readFirst { link.release() }
+            await settle()
+            XCTAssertFalse(link.sockets[0].aborted, "read first: \(readFirst)")
+            log.release(s.wakeGrace)
+            let dropped = await eventually { link.sockets[0].aborted }
+            XCTAssertTrue(dropped, "read first: \(readFirst)")
+        }
+    }
+
+    /// It failed just before the app left. Nothing that socket says later counts, and the return drops it at once.
+    func testASocketWhosePingFailedIsStillGoneAfterTheBackground() async {
+        let link = FakeLink()
+        let (s, _, _) = await current(link)
+        link.sockets[0].pingPlan = .failAlone
+        s.wake()
+        await settle()
+        link.sockets[0].pingPlan = .held
+        s.control.enteredBackground()
+        pass(.seconds(5), s)
+        await settle()
+        XCTAssertFalse(link.sockets[0].aborted, "nothing is judged there")
+        let pings = link.sockets[0].pings
+        s.wake()
+        await settle()
+        XCTAssertTrue(link.sockets[0].aborted)
+        XCTAssertEqual(link.sockets[0].pings, pings)
+        XCTAssertTrue(s.isFenced)
+    }
+
     func testALateControlPongMakesThePaneProveItself() async {
         let link = FakeLink()
         let (s, _, log) = await current(link)
