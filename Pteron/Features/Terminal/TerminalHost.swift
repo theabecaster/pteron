@@ -643,6 +643,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             self.controlCameBack()
             return true
         }
+        stream.onDial = { [pane = stream.blockID] in LinkMarks.mark("socket", "\($0.rawValue) \(pane)") }  // PERF
         term.engineDelegate = self
         keyBar.terminal = term
         keyBar.onPaste = { [weak self] in self?.pasteFromClipboard() }
@@ -2509,6 +2510,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.releaseDrawables()
         isWarm = true
         warmRate.reset(at: CACurrentMediaTime())
+        #if DEBUG || BENCH
+        if UserDefaults.standard.string(forKey: "aheadClass") == SocketClass.normal.rawValue { stream.aheadClass = .normal }  // PERF
+        #endif
         stream.onUnseenEnded = { [weak self] in self?.endedAhead() }
         stream.startUnseen()
     }
