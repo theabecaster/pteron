@@ -889,6 +889,52 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, ["k"])
     }
 
+    /// A resize's size and the start of its redraw came behind a fence, and the pane parked before the resize was
+    /// answered. Nothing more comes on the return. A redraw for another size, or one that ended with its fence, was not
+    /// the answered resize's.
+    func testAResizeAnsweredInTheParkIsWaitedForUnlessItsRedrawHadBegun() async {
+        for (cols, rows, lowered) in [(60, 40, false), (100, 30, false), (60, 40, true)] {
+            let link = FakeLink(), what = "\(cols)x\(rows), lowered: \(lowered)"
+            let (s, sink, log) = await current(link)
+            sink.screenItHeld = true
+            let start = s.fence.timing.redrawStart
+            log.held.formUnion([start, s.fence.timing.redrawCap])
+            s.setClaimPending(true)
+            let first = await dropAndWaitForResume(link, s)
+            first.pingPlan = .held
+            first.push(FakeLink.welcome())
+            first.push(Wire.resize(cols: 60, rows: 40, owner: "client:test"))
+            first.push(Array("redrawn".utf8))
+            await settle()
+            s.setClaimPending(false)
+            if lowered {
+                while first.waitingPings > 0 { first.pong() }
+                let down = await eventually { !s.isFenced }
+                XCTAssertTrue(down, what)
+            }
+            XCTAssertEqual(s.isFenced, !lowered, what)
+            s.park()
+            s.resizedBehindFence(cols: cols, rows: rows)
+            link.plans = [.silent]
+            s.unpark()
+            let resumed = await eventually { link.sockets.count == 3 && link.sockets[2].isResume }
+            XCTAssertTrue(resumed, what)
+            let socket = link.sockets[2], begun = cols == 60 && !lowered
+            XCTAssertEqual(s.awaitsRedraw, !begun, what)
+            if !begun { socket.pingPlan = .held }
+            socket.push(FakeLink.welcome())
+            await settle()
+            if !begun {
+                XCTAssertTrue(s.isFenced, what)
+                log.release(start)
+                while socket.waitingPings > 0 { socket.pong() }
+            }
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down, what)
+            s.stop()
+        }
+    }
+
     /// A pane that opens holds nothing still, also where its resize was answered before it came back.
     func testAResizeAnsweredWithNoFenceIsWaitedForOnlyOverAScreen() {
         for screen in [false, true] {

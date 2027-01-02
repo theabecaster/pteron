@@ -212,9 +212,11 @@ final class CatchUpFence {
     /// Our resize was applied while the fence is up and may have changed the size, though the
     /// stream can't show it: a fresh stream's snapshot already has the new size, and the
     /// program's redraw comes after it. Waits for that redraw as for one the echo showed. Applied while the pane is
-    /// parked, with no fence: the next one waits for what is left of the time (`show`).
-    func expectRedraw() {
+    /// parked, with no fence: the next one waits for what is left of the time (`show`), unless the redraw had begun
+    /// before. `said`: the stream says that size, so what had begun is the redraw for it.
+    func expectRedraw(said: Bool = false) {
         guard isUp else {
+            if said, resized, redrawing { return }
             (resized, redrawing) = (true, false)
             return waitForRedraw()
         }
@@ -379,7 +381,9 @@ final class CatchUpFence {
                 return
             }
             self.onLowering?()
-            if self.epoch == mine { self.down() }
+            guard self.epoch == mine else { return }
+            self.resized = false
+            self.down()
         }
     }
 

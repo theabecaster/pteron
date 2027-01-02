@@ -525,7 +525,8 @@ are refused. Without a connection that holds for what is typed next, too (`Termi
     middle of one, or of a redraw: what may have changed counts until a fence comes down by itself.
   - A redraw still waited for as the pane parks is waited for after a quick return too, until the same moment: a
     pane that fits claims nothing then, and nothing else would say that a redraw is due. So is the redraw of a resize
-    that is answered only while the pane is parked: its 700 ms run from that answer.
+    that is answered only while the pane is parked: its 700 ms run from that answer, unless the stream had said that
+    size and the redraw had begun before the pane parked.
   - Not built: the output that follows one resize counts as the redraw of a later one that is answered behind the same
     fence, so a key may go before the later redraw begins.
   - Why: with only the 60 ms quiet wait the fence fell while the program was still laying out its

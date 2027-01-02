@@ -856,7 +856,7 @@ public final class TerminalStream {
     public func resizedBehindFence(cols: Int, rows: Int) {
         claimEnded = now()
         answered = (claims, cols, rows)
-        fence.expectRedraw()
+        fence.expectRedraw(said: (cols, rows) == (serverCols, serverRows))
     }
 
     /// The pane's size changed behind the fence, or may have where this stream can't show it: a fresh one begins with
