@@ -90,10 +90,6 @@ struct SocketWatch {
     private static let lateFirst: Duration = .milliseconds(300), mostRepeats = 2
     /// How long a question lasts at most (`Question.ends`).
     static let life: Duration = .seconds(60)
-    /// How often a socket is asked again whose bytes come and whose pong doesn't.
-    static let again: Duration = .seconds(10)
-    /// So many pings wait for their pong at most. The next one leaves once one of them has it.
-    static let mostOut = 4
 
     /// How long answered text, and then its ping, may go without an answer before the next step: a program answers
     /// a key within a round trip, or not at all.
@@ -105,7 +101,6 @@ struct SocketWatch {
     var isOpen: Bool { question != nil || answered != nil || gone != nil }
     /// The pings that ask about what is open now.
     private var asking: ArraySlice<(number: Int, left: Instant, messages: UInt64)> { pings.drop { $0.number < since } }
-    private var isFull: Bool { pings.count >= Self.mostOut }
     private var isTyped: Bool { answered != nil || question?.isTyped == true }
     /// A ping has left whose pong counts.
     private var isAsked: Bool { sent >= counts }
@@ -265,26 +260,22 @@ struct SocketWatch {
         guard !isAway, gone != nil || !isPaused else { return .nothing }
         if heard != beside, limits.history != nil { quiet = now }
         beside = heard
-        if gone == nil, question != nil, !isAsked, !isFull, textOut == nil || asking.isEmpty { return .ping }
+        if gone == nil, question != nil, !isAsked, textOut == nil || asking.isEmpty { return .ping }
         judge(now, limits)
         // What ends the socket, then what asks it.
         var ends = [gone].compactMap { $0 }, asks: [Instant] = []
         if gone == nil, question?.word != .due { ends = [deadline?.at, limits.history.map { quiet + $0 }].compactMap { $0 } }
         if ends.contains(where: { now >= $0 }) { return .drop }
         if gone == nil, limits.history == nil {
-            if question != nil {
-                // Its bytes come, and the pong is behind them.
-                if let last = asking.last, last.messages != messages, !isFull { asks.append(last.left + Self.again) }
-            } else if let answered {
-                // Where no ping can leave, the text has the time of its own.
-                if let asked = asking.first?.left ?? (isFull ? answered : nil) {
+            if question == nil, let answered {
+                if let asked = asking.first?.left {
                     asks.append(asked + reply)
                     if now >= asked + reply {
                         ask(.silence, now)
                         return .fence
                     }
                 }
-                if !isFull, !isAsked || asking.isEmpty { asks.append(answered + reply) }
+                if !isAsked || asking.isEmpty { asks.append(answered + reply) }
             }
         }
         if asks.contains(where: { now >= $0 }) { return .ping }
@@ -293,7 +284,7 @@ struct SocketWatch {
 
     /// Sets the deadline of the first ping that is out, and a new one where the last has passed and something came.
     private mutating func judge(_ now: Instant, _ limits: Limits) {
-        guard !asking.isEmpty || isFull && question != nil else { return deadline = nil }
+        guard !asking.isEmpty else { return deadline = nil }
         let word = question?.word ?? Word.none, end = question?.ends
         guard word != .due else { return }
         if let old = deadline, word == .none {

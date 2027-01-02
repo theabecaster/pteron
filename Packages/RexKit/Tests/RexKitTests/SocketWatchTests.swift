@@ -275,8 +275,8 @@ final class SocketWatchTests: XCTestCase {
 
     // MARK: Output and its pong
 
-    /// It is asked again every ten seconds, and any of these pings may be the one that is answered.
-    func testWhileItsBytesComeATypedSocketIsAskedAgain() {
+    /// A socket delivers in order: where one ping has no pong, a second one gets none sooner.
+    func testWhileItsBytesComeATypedSocketIsKeptAndNotAskedAgain() {
         var b = bench(.leaves, .answered, after: 6)
         XCTAssertTrue(b.isFenced)
         for _ in 0..<60 {
@@ -284,9 +284,26 @@ final class SocketWatchTests: XCTestCase {
             b.happens(.bytes)
         }
         XCTAssertFalse(b.isDropped)
-        XCTAssertEqual(b.pingsSent, SocketWatch.mostOut)
+        XCTAssertEqual(b.pingsSent, 2, "the text's, and its fence's")
         b.happens(.pong)
         if b.isFenced { b.happens(.pong) }
+        XCTAssertFalse(b.isFenced)
+        XCTAssertEqual(b.wrong, [])
+    }
+
+    /// However many pings have no pong yet.
+    func testEachQuestionIsAskedAtOnce() {
+        var b = bench(.leaves, .answered, after: 6)
+        for _ in 0..<60 {
+            b.pass(2)
+            b.happens(.bytes)
+        }
+        for event in [Event.reconnected, .wake, .reconnected, .reconnected, .wake] {
+            let sent = b.pingsSent
+            b.happens(event)
+            XCTAssertEqual(b.pingsSent, sent + 1, event.rawValue)
+        }
+        b.happens(.pong)
         XCTAssertFalse(b.isFenced)
         XCTAssertEqual(b.wrong, [])
     }

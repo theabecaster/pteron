@@ -283,13 +283,12 @@ socket to a host whose control connection has no welcome; it waits on
      where several panes share the link (The catch-up fence, below).
   2. No pong for as long again: the quiet fence goes up, so nothing more is typed blind (about 6 s
      after the key), and a second ping goes with it. An older one's pong may have passed a
-     prompt that the program wrote since.
+     prompt that the program wrote since. No third one follows: a socket delivers in order, so where a ping has no
+     pong, a later one gets none sooner.
   3. Still nothing when its time is over: the socket is dropped, about 23 s after the key. Nothing proves a
      dead one sooner. A message shows nothing before it is whole, which takes 8 s at 8 KB/s and longer where
      others share the link, and after an outage each connection recovers in its own time.
-  4. Bytes that come behind the fence keep the socket for as long as they come, and every 10 s another ping
-     leaves. At most four wait for their pong on a socket (`SocketWatch.mostOut`), whatever they were sent for: the
-     next one leaves when one of them has it.
+  4. Bytes that come behind the fence keep the socket for as long as they come.
 
   Text that is still out is the control connection's to ask after: 5 s without an answer (10 s on
   cellular), and it pings. Over HTTPS the pane's socket is pinged with it

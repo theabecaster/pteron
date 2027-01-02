@@ -314,40 +314,22 @@ final class SocketWatchOverlapTests: XCTestCase {
 
     // MARK: A ping that stays without an answer
 
-    /// The socket lives, as its output shows, and one ping was never answered. Another one is.
-    func testOutputBehindAnUnansweredPingIsAskedAgain() async {
-        let rig = await dead()
-        rig.pane.stream.send(text: "a")
-        let s = socket(rig)
-        s.ignoresPings = true
-        await rig.until(20) { !rig.pane.stream.isCurrent }
-        s.flow.down.isStuck = false
-        for i in 0..<60 { rig.clock.after(Double(i) * 5) { rig.server.write(10, in: "block:1") } }
-        // One more in that time.
-        await rig.clock.advance(by: 15)
-        XCTAssertFalse(s.isOver, "its bytes come")
-        s.ignoresPings = false
-        await rig.until(12) { rig.pane.stream.isCurrent }
-        XCTAssertTrue(rig.pane.stream.isCurrent)
-        XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
-        await rig.stop()
-    }
-
-    /// Its bytes come and no pong does, for as long as it likes: four questions wait for theirs, and the next one
-    /// leaves when one of them is back.
-    func testNoMoreThanFourPingsAreOut() async {
+    /// Its bytes come and no pong does, for as long as it likes: nothing more is asked. Once the pane comes back it is
+    /// asked at once all the same.
+    func testATypedSocketWhoseBytesComeIsNeitherCutNorAskedAgain() async {
         let rig = WeakRig(.sockets, .threeG)
         await rig.measured()
         let s = socket(rig)
-        s.flow.up.isStuck = true
+        s.ignoresPings = true
         rig.pane.stream.send(text: "a")
         await rig.until(20) { !rig.pane.stream.isCurrent }
-        for i in 0..<60 { rig.clock.after(Double(i) * 5) { rig.server.write(10, in: "block:1") } }
+        for i in 0..<50 { rig.clock.after(Double(i) * 5) { rig.server.write(10, in: "block:1") } }
         await rig.clock.advance(by: 250)
         XCTAssertFalse(s.isOver, "its bytes come")
-        XCTAssertEqual(s.pings.filter { $0.pong == nil }.count, 4)
-        s.flow.up.isStuck = false
-        await rig.until(5) { rig.pane.stream.isCurrent }
+        XCTAssertEqual(s.pings.filter { $0.pong == nil }.count, 2)
+        s.ignoresPings = false
+        rig.pane.stream.wake()
+        await rig.until(2) { rig.pane.stream.isCurrent }
         XCTAssertTrue(rig.pane.stream.isCurrent)
         XCTAssertEqual(rig.sockets(of: rig.pane).count, 1)
         await rig.stop()
