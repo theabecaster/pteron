@@ -157,7 +157,7 @@ final class SlowSyncTests: XCTestCase {
                 await l.steps.pass(140)
             } else {
                 rig.server.loadsAhead = { false }
-                await l.steps.pass()
+                rig.server.looksAgain()
             }
             await assertWhole(rig, stalls ? "eight seconds" : "nothing loads any more")
             if stalls { XCTAssertEqual(ServerConnection.holdStep * (l.steps.taken - before), ServerConnection.aheadHold) }
@@ -290,6 +290,33 @@ final class SlowSyncTests: XCTestCase {
         early.connectOn3G()
         await assertWhole(early.rig, "asked for while it connected")
         XCTAssertEqual(early.steps.taken, 0)
+    }
+
+    /// The wait for the loads ahead ends in the turn in which the person, the connection or another sync ends it.
+    func testTheWaitForTheLoadsAheadEndsWithItsReason() async throws {
+        for (n, why) in ["the person", "another sync"].enumerated() {
+            let l = try await Launch(), rig = l.rig
+            defer { l.stop() }
+            rig.server.loadsAhead = { true }
+            await l.held()
+            // Past the time a pane has to come on screen.
+            await l.steps.pass(20)
+            await l.steps.reached()
+            l.pane.stop()
+            await l.steps.pass()
+            let waits = await eventually { rig.fake.count("\(Self.terminal).title") == 2 && l.steps.waits }
+            XCTAssertTrue(waits, why)
+            let taken = l.steps.taken
+            if n == 0 {
+                rig.server.readNow()
+                await assertWhole(rig, why)
+            } else {
+                rig.server.scheduleResync(after: 0)
+                let again = await eventually { rig.fake.count("session.bootstrap") == 2 }
+                XCTAssertTrue(again, why)
+            }
+            XCTAssertEqual(l.steps.taken, taken, why)
+        }
     }
 
     /// Slow as the sync began, on Wi-Fi as on cellular: held until an answer is fast, in the middle of the wait. Then

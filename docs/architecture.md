@@ -1019,7 +1019,8 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
     any other time.
   - **Then the tabs of the open session load** ([terminal.md](terminal.md), Parking, Which panes are loaded ahead). While they
     do, or are about to, the sync reads the metadata of that session alone; the other sessions' and everything behind it wait,
-    for 8 s on a connection at most (`ServerConnection.loadsAhead`, `aheadHold`). `readNow` ends that wait too.
+    for 8 s on a connection at most (`ServerConnection.loadsAhead`, `aheadHold`). Nothing asks meanwhile: `TabsAhead` says when it
+    needs the link no more (`looksAgain`). `readNow` ends that wait too.
   - A fast link has no wait and another order: the creators' list first, and hosts, version and whoami one
     after the other.
 - **The keymap is read again only when it can have changed** (`KeymapStore.load(ifNot:hash:)`): not when
@@ -1045,7 +1046,7 @@ are asked too (`CellularOnly`): cellular has an address, and no Wi-Fi or wired i
 - **The panes off screen come back behind those on screen, and on a slow link one after another**
   (`SnapshotTurns`, `TerminalStream.takesTurn`): a start of a pane that streams unseen
   (`TerminalStream.isOnScreen` false), fresh or a RESUME, takes a turn. None begins before every
-  pane on screen is current, or those had ten seconds on this connection (`ShownFirstTests`); then they start together, or on a slow link each when the one before has its
+  pane on screen is current, or those had ten seconds (one timer, only while a start waits; `ShownFirstTests`); then they start together, or on a slow link each when the one before has its
   snapshot, or the answer to its RESUME, until the link is fast. A pane on screen never takes a turn and never waits, and a pane that comes on
   screen while it waits starts then. Only the fresh start of a pane nobody has opened takes none: `TabsAhead` counts those,
   and begins them only once the panes on screen are current. The turn is given back when the snapshot
